@@ -1,0 +1,450 @@
+export type AutomationMode = 'AUTOFILL' | 'APPROVAL' | 'RESTRICTED_AUTOMATION';
+
+export type ResumeParseStatus = 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+
+export type JobSourceType =
+  | 'GREENHOUSE'
+  | 'LEVER'
+  | 'ASHBY'
+  | 'WORKDAY'
+  | 'LINKEDIN'
+  | 'MANUAL';
+
+export type ATSPlatform =
+  | 'GREENHOUSE'
+  | 'LEVER'
+  | 'ASHBY'
+  | 'WORKDAY'
+  | 'LINKEDIN'
+  | 'SMARTRECRUITERS'
+  | 'WORKABLE'
+  | 'BAMBOOHR'
+  | 'ICIMS'
+  | 'RIPPLING'
+  | 'TALEO'
+  | 'JOBVITE'
+  | 'RECRUITEE'
+  | 'INDEED'
+  | 'WELLFOUND'
+  | 'NAUKRI'
+  | 'INTERNSHALA'
+  | 'DARWINBOX'
+  | 'ZOHO_RECRUIT'
+  | 'KEKA'
+  | 'GREYTHR'
+  | 'FRESHTEAM'
+  | 'TURBOHIRE'
+  | 'PYJAMAHR'
+  | 'SKILLATE'
+  | 'ZIMYO'
+  | 'FOUNDIT'
+  | 'UNSTOP'
+  | 'CUTSHORT'
+  | 'HIRIST'
+  | 'INSTAHYRE'
+  | 'SUPERSET'
+  | 'ORACLE_RECRUITING'
+  | 'SUCCESSFACTORS'
+  | 'EIGHTFOLD'
+  | 'APNA'
+  | 'SHINE'
+  | 'BREEZY'
+  | 'JAZZHR'
+  | 'PINPOINT'
+  | 'TEAMTAILOR'
+  | 'GEM'
+  | 'GOOGLE_FORMS'
+  | 'GENERIC'
+  | 'UNKNOWN';
+
+export type ApplicationStatus =
+  | 'SAVED'
+  | 'SHORTLISTED'
+  | 'READY_TO_APPLY'
+  | 'AWAITING_APPROVAL'
+  | 'APPLIED'
+  | 'INTERVIEW'
+  | 'ASSESSMENT'
+  | 'REJECTED'
+  | 'OFFER'
+  | 'WITHDRAWN';
+
+export interface UserSummary {
+  id: string;
+  email: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AiKeySummaryDto {
+  hasGeminiKey: boolean;
+  geminiMasked?: string;
+  geminiModel?: string;
+  hasGroqKey: boolean;
+  groqMasked?: string;
+  groqModel?: string;
+  hasNvidiaKey: boolean;
+  nvidiaMasked?: string;
+  nvidiaModel?: string;
+  hasOpenaiKey: boolean;
+  openaiMasked?: string;
+  openaiModel?: string;
+  openaiBaseUrl?: string;
+  hasAnyCustomKey: boolean;
+  usePersonalKeysOnly: boolean;
+}
+
+export interface UserSettingsDto {
+  automationMode: AutomationMode;
+  aiProvider: string;
+  preferences?: (Record<string, unknown> & { aiKeySummary?: AiKeySummaryDto }) | null;
+}
+
+export interface AuthTokensResponse {
+  accessToken: string;
+  refreshToken: string;
+  user: UserSummary;
+  settings?: UserSettingsDto;
+}
+
+export interface CandidatePreferences {
+  preferredJobLocations?: string[];
+  preferredEmploymentTypes?: string[];
+  preferredWorkModes?: string[];
+  targetRoles?: string[];
+  workAuthorization?: string;
+}
+
+export interface EducationDto {
+  id?: string;
+  institution: string;
+  degree: string;
+  fieldOfStudy?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  grade?: string | null;
+}
+
+export interface ExperienceDto {
+  id?: string;
+  company: string;
+  designation: string;
+  employmentType?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  isCurrent?: boolean;
+  description?: string | null;
+}
+
+export interface ProfileSkillDto {
+  name: string;
+  proficiency?: string | null;
+  yearsOfExperience?: number | null;
+}
+
+export interface ProjectDto {
+  id?: string;
+  title: string;
+  description?: string | null;
+  technologies?: string[];
+  projectUrl?: string | null;
+}
+
+export interface CertificationDto {
+  id?: string;
+  name: string;
+  issuer?: string | null;
+  issueDate?: string | null;
+  expiryDate?: string | null;
+  credentialUrl?: string | null;
+}
+
+export interface AchievementDto {
+  id?: string;
+  title: string;
+  description?: string | null;
+  date?: string | null;
+}
+
+export interface CandidateProfileDto {
+  id: string;
+  userId: string;
+  fullName: string;
+  email?: string | null;
+  phone?: string | null;
+  location?: string | null;
+  linkedinUrl?: string | null;
+  githubUrl?: string | null;
+  portfolioUrl?: string | null;
+  currentDesignation?: string | null;
+  experienceYears?: number | null;
+  expectedSalary?: string | null;
+  noticePeriod?: string | null;
+  preferences?: CandidatePreferences | null;
+  isDefault: boolean;
+  educations?: EducationDto[];
+  experiences?: ExperienceDto[];
+  skills?: ProfileSkillDto[];
+  projects?: ProjectDto[];
+  certifications?: CertificationDto[];
+  achievements?: AchievementDto[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ParsedResumeData {
+  fullName?: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  currentDesignation?: string;
+  linkedinUrl?: string;
+  githubUrl?: string;
+  portfolioUrl?: string;
+  skills: string[];
+  experienceYears?: number;
+  summary?: string;
+  educations: EducationDto[];
+  experiences: ExperienceDto[];
+  projects?: ProjectDto[];
+}
+
+export interface ResumeDto {
+  id: string;
+  userId: string;
+  profileId?: string | null;
+  fileName: string;
+  storagePath?: string;
+  fileType: string;
+  fileSize: number;
+  parsedText?: string | null;
+  parsedData?: ParsedResumeData | null;
+  parseStatus: ResumeParseStatus;
+  isDefault: boolean;
+  fileBase64?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JobDetails {
+  externalJobId?: string;
+  companyName: string;
+  title: string;
+  description: string;
+  location?: string;
+  employmentType?: string;
+  workMode?: string;
+  salaryMin?: number;
+  salaryMax?: number;
+  currency?: string;
+  applicationUrl: string;
+  sourcePlatform: JobSourceType;
+  postedAt?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface JobDto extends JobDetails {
+  id: string;
+  sourceId: string;
+  createdAt: string;
+  updatedAt: string;
+  match?: JobMatchDto | null;
+}
+
+export interface MatchScoreBreakdown {
+  skillsScore: number;
+  experienceScore: number;
+  locationScore: number;
+  employmentPreferenceScore: number;
+  weights: {
+    skills: number;
+    experience: number;
+    location: number;
+    employmentPreference: number;
+  };
+}
+
+export interface JobMatchDto {
+  id?: string;
+  jobId: string;
+  profileId: string;
+  matchScore: number;
+  matchedSkills: string[];
+  missingSkills: string[];
+  experienceCompatibility: string;
+  locationCompatibility: string;
+  scoreBreakdown: MatchScoreBreakdown;
+  explanation: string;
+}
+
+export type FormFieldType =
+  | 'text'
+  | 'email'
+  | 'tel'
+  | 'url'
+  | 'number'
+  | 'textarea'
+  | 'select'
+  | 'radio'
+  | 'checkbox'
+  | 'file'
+  | 'date';
+
+export interface FormField {
+  id: string;
+  name: string;
+  label: string;
+  type: FormFieldType;
+  required: boolean;
+  placeholder?: string;
+  options?: string[];
+  semanticKey?: string;
+  currentValue?: string | boolean;
+  selectorHint?: string;
+}
+
+export interface FormSchema {
+  platform: ATSPlatform;
+  formAction?: string;
+  screenText?: string;
+  fields: FormField[];
+  customQuestions: FormField[];
+  hasCaptcha: boolean;
+  requiresAuth: boolean;
+}
+
+export interface FieldFillDetail {
+  fieldId: string;
+  label: string;
+  value: string | boolean;
+  status: 'FILLED' | 'NEEDS_REVIEW' | 'MISSING_DATA' | 'UNSUPPORTED';
+  reason?: string;
+}
+
+export interface FillResult {
+  platform: ATSPlatform;
+  filledCount: number;
+  totalFields: number;
+  details: FieldFillDetail[];
+  missingFields: string[];
+  warnings: string[];
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  missingRequiredFields: string[];
+  warnings: string[];
+}
+
+export interface SubmissionResult {
+  submitted: boolean;
+  mode: AutomationMode;
+  status: 'SUBMITTED' | 'AWAITING_APPROVAL' | 'MANUAL_REQUIRED' | 'BLOCKED';
+  externalApplicationId?: string;
+  message: string;
+}
+
+export interface StepAdvanceResult {
+  advanced: boolean;
+  atFinalReview?: boolean;
+  reason?: string;
+}
+
+export interface FormStatusResult {
+  ready: boolean;
+  stepSignature: string;
+  atFinalReview?: boolean;
+  error?: string;
+}
+
+export interface TriggerActionResult {
+  triggered: boolean;
+  atFinalReview?: boolean;
+  error?: string;
+}
+
+export interface ATSAdapter {
+  readonly platform: ATSPlatform;
+  readonly displayName: string;
+  readonly supportsAutoSubmit: boolean;
+  detect(url: string, doc?: Document): Promise<boolean>;
+  prepareForm?(doc?: Document): Promise<boolean>;
+  getFormStatus?(doc?: Document): FormStatusResult;
+  triggerApply?(doc?: Document): TriggerActionResult;
+  triggerNextStep?(doc?: Document): TriggerActionResult;
+  extractJobDetails(url: string, doc?: Document): Promise<JobDetails>;
+  detectForm(doc?: Document, inspectOptions?: boolean): Promise<FormSchema>;
+  fillApplication(
+    profile: CandidateProfileDto,
+    resume: ResumeDto | null,
+    answers?: Record<string, string>,
+    doc?: Document,
+    onResolveOption?: (label: string, targetValue: string, options: string[]) => Promise<string | null>,
+  ): Promise<FillResult>;
+  advanceToNextStep?(doc?: Document): Promise<StepAdvanceResult>;
+  validateForm(doc?: Document): Promise<ValidationResult>;
+  submitApplication(
+    mode: AutomationMode,
+    explicitUserApproval: boolean,
+    doc?: Document,
+  ): Promise<SubmissionResult>;
+}
+
+export interface GeneratedAnswerResult {
+  question: string;
+  suggestedAnswer: string | null;
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+  missingInformation: string[];
+  groundedFacts: string[];
+  requiresUserInput: boolean;
+}
+
+export interface ApplicationAnswerDto {
+  id: string;
+  applicationId: string;
+  question: string;
+  questionType: string;
+  answer: string;
+  generatedByAi: boolean;
+  userApproved: boolean;
+  createdAt: string;
+}
+
+export interface ApplicationEventDto {
+  id: string;
+  applicationId: string;
+  eventType: string;
+  eventData?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface ApplicationDto {
+  id: string;
+  userId: string;
+  profileId: string;
+  jobId: string;
+  resumeId?: string | null;
+  status: ApplicationStatus;
+  applicationUrl: string;
+  sourcePlatform: string;
+  notes?: string | null;
+  followUpAt?: string | null;
+  interviewDetails?: Record<string, unknown> | null;
+  submittedAt?: string | null;
+  externalApplicationId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  job?: JobDto;
+  resume?: ResumeDto | null;
+  answers?: ApplicationAnswerDto[];
+  events?: ApplicationEventDto[];
+}
+
+export interface ATSSupportedPlatform {
+  platform: ATSPlatform;
+  name: string;
+  supportsPublicJobSync: boolean;
+  supportsAutofill: boolean;
+  supportsRestrictedAutoSubmit: boolean;
+  notes: string;
+}

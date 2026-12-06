@@ -1,0 +1,31 @@
+# Dependencies & caches
+node_modules/
+.npm/
+
+# Build & TypeScript outputs
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+apps/extension/dist/
+packages/*/dist/
+apps/api/dist/
+
+# Environment & secrets (keep .env.example)
+.env
+.env.*
+!.env.example
+
+# Uploads, logs, coverage & test artifacts
+uploads/
+apps/api/uploads/
+coverage/
+playwright-report/
+test-results/
+*.log
+npm-debug.log*
+
+# OS / IDE
+.DS_Store
+Thumbs.db

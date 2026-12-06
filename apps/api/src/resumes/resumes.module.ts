@@ -1,0 +1,264 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Injectable,
+  Module,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Res,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
+import { Prisma } from '@prisma/client';
+import * as path from 'path';
+import { ALLOWED_RESUME_EXTENSIONS, ALLOWED_RESUME_MIME_TYPES } from '@applypilot/config';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
+import { PrismaService } from '../prisma/prisma.module';
+import { QueueService } from '../queue/queue.module';
+import { LocalStorageService } from '../storage/storage.module';
+import { ResumeParserService } from './resume-parser.service';
+
+@Injectable()
+export class ResumesService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: LocalStorageService,
+    private readonly parser: ResumeParserService,
+    private readonly queueService: QueueService,
+  ) {}
+
+  async list(userId: string) {
+    return this.prisma.resume.findMany({
+      where: { userId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+    });
+  }
+
+  async getById(userId: string, id: string) {
+    const resume = await this.prisma.resume.findFirst({ where: { id, userId } });
+    if (!resume) throw new NotFoundException('Resume not found');
+    return resume;
+  }
+
+  async upload(
+    userId: string,
+    file: Express.Multer.File,
+    options: { profileId?: string; isDefault?: boolean },
+  ) {
+    if (!file) throw new BadRequestException('Resume file is required');
+
+    const ext = path.extname(file.originalname).toLowerCase();
+    const allowedExt = (ALLOWED_RESUME_EXTENSIONS as readonly string[]).includes(ext);
+    const allowedMime = (ALLOWED_RESUME_MIME_TYPES as readonly string[]).includes(file.mimetype);
+
+    if (!allowedExt && !allowedMime) {
+      throw new BadRequestException('Only PDF and DOCX resume files are supported');
+    }
+
+    const maxBytes = Number(process.env.MAX_RESUME_SIZE_MB || 10) * 1024 * 1024;
+    if (file.size > maxBytes) {
+      throw new BadRequestException(`Resume exceeds maximum size of ${process.env.MAX_RESUME_SIZE_MB || 10}MB`);
+    }
+
+    if (options.profileId) {
+      const profile = await this.prisma.candidateProfile.findFirst({
+        where: { id: options.profileId, userId },
+      });
+      if (!profile) throw new BadRequestException('Invalid profileId');
+    }
+
+    const stored = await this.storage.save(file.buffer, file.originalname, `resumes/${userId}`);
+    const fileType = ext === '.docx' ? 'docx' : 'pdf';
+
+    const existingCount = await this.prisma.resume.count({ where: { userId } });
+    const shouldBeDefault = options.isDefault ?? existingCount === 0;
+
+    const resume = await this.prisma.$transaction(async (tx) => {
+      if (shouldBeDefault) {
+        await tx.resume.updateMany({
+          where: { userId, isDefault: true },
+          data: { isDefault: false },
+        });
+      }
+      return tx.resume.create({
+        data: {
+          userId,
+          profileId: options.profileId || null,
+          fileName: file.originalname,
+          storagePath: stored.storagePath,
+          fileType,
+          fileSize: stored.size,
+          parseStatus: 'PENDING',
+          isDefault: shouldBeDefault,
+        },
+      });
+    });
+
+    await this.queueService.enqueueResumeParse(resume.id, userId);
+    return this.parseResume(userId, resume.id);
+  }
+
+  async parseResume(userId: string, id: string) {
+    const resume = await this.getById(userId, id);
+    await this.prisma.resume.update({
+      where: { id: resume.id },
+      data: { parseStatus: 'PROCESSING' },
+    });
+
+    try {
+      const buffer = await this.storage.read(resume.storagePath);
+      const parsedText = await this.parser.extractText(buffer, resume.fileType);
+      const parsedData = this.parser.parseStructuredText(parsedText);
+
+      return await this.prisma.resume.update({
+        where: { id: resume.id },
+        data: {
+          parsedText,
+          parsedData: parsedData as unknown as Prisma.InputJsonValue,
+          parseStatus: 'COMPLETED',
+        },
+      });
+    } catch (err) {
+      await this.prisma.resume.update({
+        where: { id: resume.id },
+        data: { parseStatus: 'FAILED' },
+      });
+      throw err;
+    }
+  }
+
+  async updateMeta(
+    userId: string,
+    id: string,
+    dto: { isDefault?: boolean; profileId?: string | null; fileName?: string },
+  ) {
+    await this.getById(userId, id);
+
+    if (dto.profileId) {
+      const profile = await this.prisma.candidateProfile.findFirst({
+        where: { id: dto.profileId, userId },
+      });
+      if (!profile) throw new BadRequestException('Invalid profileId');
+    }
+
+    const cleanFileName = dto.fileName?.trim();
+
+    return this.prisma.$transaction(async (tx) => {
+      if (dto.isDefault) {
+        await tx.resume.updateMany({
+          where: { userId, isDefault: true, id: { not: id } },
+          data: { isDefault: false },
+        });
+      }
+      return tx.resume.update({
+        where: { id },
+        data: {
+          ...(dto.isDefault !== undefined ? { isDefault: dto.isDefault } : {}),
+          ...(dto.profileId !== undefined ? { profileId: dto.profileId } : {}),
+          ...(cleanFileName ? { fileName: cleanFileName } : {}),
+        },
+      });
+    });
+  }
+
+  async getFileBuffer(userId: string, id: string) {
+    const resume = await this.getById(userId, id);
+    const buffer = await this.storage.read(resume.storagePath);
+    return { resume, buffer };
+  }
+
+  async remove(userId: string, id: string) {
+    const resume = await this.getById(userId, id);
+    await this.prisma.resume.delete({ where: { id: resume.id } });
+    await this.storage.delete(resume.storagePath);
+    return { deleted: true };
+  }
+}
+
+@ApiTags('Resumes')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller('resumes')
+export class ResumesController {
+  constructor(private readonly resumesService: ResumesService) {}
+
+  @Post('upload')
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+    }),
+  )
+  upload(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file: Express.Multer.File,
+    @Body() body: { profileId?: string; isDefault?: string },
+  ) {
+    return this.resumesService.upload(user.userId, file, {
+      profileId: body?.profileId || undefined,
+      isDefault: body?.isDefault === 'true',
+    });
+  }
+
+  @Get()
+  list(@CurrentUser() user: AuthenticatedUser) {
+    return this.resumesService.list(user.userId);
+  }
+
+  @Get(':id')
+  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.resumesService.getById(user.userId, id);
+  }
+
+  @Get(':id/file')
+  async downloadFile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { resume, buffer } = await this.resumesService.getFileBuffer(user.userId, id);
+    const mime =
+      resume.fileType === 'docx'
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : 'application/pdf';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', `inline; filename="${resume.fileName.replace(/"/g, '')}"`);
+    res.send(buffer);
+  }
+
+  @Patch(':id')
+  update(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body() body: { isDefault?: boolean; profileId?: string | null; fileName?: string },
+  ) {
+    return this.resumesService.updateMeta(user.userId, id, body);
+  }
+
+  @Delete(':id')
+  remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.resumesService.remove(user.userId, id);
+  }
+
+  @Post(':id/parse')
+  parse(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+    return this.resumesService.parseResume(user.userId, id);
+  }
+}
+
+@Module({
+  controllers: [ResumesController],
+  providers: [ResumesService, ResumeParserService],
+  exports: [ResumesService, ResumeParserService],
+})
+export class ResumesModule {}

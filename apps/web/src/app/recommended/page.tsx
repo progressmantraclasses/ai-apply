@@ -1,0 +1,158 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import type { CandidateProfileDto, GeneratedAnswerResult, JobDto, JobMatchDto } from '@applypilot/shared-types';
+import { AppGate } from '@/components/app-gate';
+import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
+import { apiFetch } from '@/lib/api';
+
+export default function RecommendedJobsPage() {
+  return (
+    <AppGate>
+      <RecommendedContent />
+    </AppGate>
+  );
+}
+
+function RecommendedContent() {
+  const [question, setQuestion] = useState('Why are you a strong fit for this role?');
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [answerResult, setAnswerResult] = useState<GeneratedAnswerResult | null>(null);
+
+  const { data: recommendations = [], isLoading } = useQuery({
+    queryKey: ['recommendations'],
+    queryFn: () =>
+      apiFetch<Array<{ job: JobDto; match: JobMatchDto }>>('/matching/recommendations'),
+  });
+
+  const { data: profiles = [] } = useQuery({
+    queryKey: ['profiles'],
+    queryFn: () => apiFetch<CandidateProfileDto[]>('/profiles'),
+  });
+
+  const generateMutation = useMutation({
+    mutationFn: async (jobId: string) => {
+      const profile = profiles.find((p) => p.isDefault) ?? profiles[0];
+      if (!profile) throw new Error('Create a candidate profile first');
+      return apiFetch<GeneratedAnswerResult>('/ai/generate-answer', {
+        method: 'POST',
+        body: JSON.stringify({
+          profileId: profile.id,
+          jobId,
+          question,
+        }),
+      });
+    },
+    onSuccess: (res) => setAnswerResult(res),
+  });
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">Recommended Jobs</h1>
+        <p className="text-sm text-muted-foreground">
+          Transparent rule-based & skill-weighted match scores grounded in your profile and default resume.
+        </p>
+      </div>
+
+      {isLoading ? (
+        <Skeleton className="h-64 w-full" />
+      ) : recommendations.length === 0 ? (
+        <Card className="p-8 text-center text-sm text-muted-foreground">
+          No recommendations available yet. Ensure you have a Candidate Profile and discovered jobs.
+        </Card>
+      ) : (
+        <div className="grid gap-4">
+          {recommendations.map(({ job, match }) => (
+            <Card key={job.id} className="p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold">{job.title}</h2>
+                  <p className="text-sm text-muted-foreground">
+                    {job.companyName} {job.location ? `• ${job.location}` : ''}
+                  </p>
+                </div>
+                <Badge tone={match.matchScore >= 75 ? 'green' : match.matchScore >= 50 ? 'amber' : 'red'}>
+                  Job Match: {match.matchScore}%
+                </Badge>
+              </div>
+
+              <p className="text-sm text-muted-foreground">{match.explanation}</p>
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">Matched Skills</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(match.matchedSkills ?? []).length ? (
+                      match.matchedSkills.map((s) => (
+                        <Badge key={s} tone="green">
+                          {s}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-xs text-muted-foreground">None matched</span>
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">Missing Skills</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(match.missingSkills ?? []).length ? (
+                      match.missingSkills.map((s) => (
+                        <Badge key={s} tone="amber">
+                          {s}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-xs text-muted-foreground">No skill gaps detected</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-border pt-3 flex flex-wrap items-center gap-2">
+                <Input
+                  className="max-w-md"
+                  value={selectedJobId === job.id ? question : 'Why are you a strong fit for this role?'}
+                  onFocus={() => setSelectedJobId(job.id)}
+                  onChange={(e) => {
+                    setSelectedJobId(job.id);
+                    setQuestion(e.target.value);
+                  }}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setSelectedJobId(job.id);
+                    generateMutation.mutate(job.id);
+                  }}
+                >
+                  Draft AI Answer
+                </Button>
+              </div>
+
+              {selectedJobId === job.id && answerResult && (
+                <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-1.5 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-xs">AI Draft ({answerResult.confidence})</span>
+                    {answerResult.requiresUserInput && (
+                      <Badge tone="amber">
+                        Missing: {answerResult.missingInformation.join(', ')}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-sm">
+                    {answerResult.suggestedAnswer ??
+                      'Information missing from your profile. Update Candidate Profile rather than fabricating an answer.'}
+                  </p>
+                </div>
+              )}
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,94 @@
+{
+  "manifest_version": 3,
+  "name": "ApplyPilot — AI Job Application Assistant",
+  "version": "0.1.0",
+  "description": "Detect supported ATS pages, view transparent job match scores, generate grounded answers, and autofill full forms with user approval.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "http://localhost:4000/*",
+    "https://*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ApplyPilot Assistant"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.greenhouse.io/*",
+        "https://*.lever.co/*",
+        "https://*.ashbyhq.com/*",
+        "https://*.myworkdayjobs.com/*",
+        "https://*.linkedin.com/jobs/*",
+        "https://*.smartrecruiters.com/*",
+        "https://*.workable.com/*",
+        "https://*.bamboohr.com/*",
+        "https://*.icims.com/*",
+        "https://*.rippling.com/*",
+        "https://*.taleo.net/*",
+        "https://*.jobvite.com/*",
+        "https://*.recruitee.com/*",
+        "https://*.indeed.com/*",
+        "https://*.indeed.co.in/*",
+        "https://in.indeed.com/*",
+        "https://wellfound.com/*",
+        "https://*.naukri.com/*",
+        "https://*.naukrigulf.com/*",
+        "https://internshala.com/*",
+        "https://*.darwinbox.in/*",
+        "https://*.darwinbox.com/*",
+        "https://*.zohorecruit.com/*",
+        "https://*.zohorecruit.in/*",
+        "https://recruit.zoho.com/*",
+        "https://recruit.zoho.in/*",
+        "https://*.keka.com/*",
+        "https://*.kekahire.com/*",
+        "https://*.greythr.com/*",
+        "https://*.freshteam.com/*",
+        "https://*.turbohire.co/*",
+        "https://*.pyjamahr.com/*",
+        "https://*.skillate.com/*",
+        "https://*.zimyo.com/*",
+        "https://*.zimyo.work/*",
+        "https://*.foundit.in/*",
+        "https://*.monsterindia.com/*",
+        "https://unstop.com/*",
+        "https://cutshort.io/*",
+        "https://*.hirist.tech/*",
+        "https://*.hirist.com/*",
+        "https://*.iimjobs.com/*",
+        "https://*.instahyre.com/*",
+        "https://*.joinsuperset.com/*",
+        "https://*.oraclecloud.com/*",
+        "https://*.successfactors.com/*",
+        "https://*.successfactors.eu/*",
+        "https://*.sapsf.com/*",
+        "https://*.sapsf.eu/*",
+        "https://jobs.sap.com/*",
+        "https://*.eightfold.ai/*",
+        "https://*.apna.co/*",
+        "https://*.workindia.in/*",
+        "https://*.shine.com/*",
+        "https://*.breezy.hr/*",
+        "https://*.applytojob.com/*",
+        "https://*.pinpointhq.com/*",
+        "https://*.teamtailor.com/*",
+        "https://jobs.gem.com/*",
+        "https://docs.google.com/forms/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

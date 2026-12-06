@@ -1,0 +1,13 @@
+{
+  "name": "@applypilot/shared-types",
+  "version": "0.1.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node -e \"console.log('shared-types ok')\""
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

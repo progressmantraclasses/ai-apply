@@ -1,0 +1,118 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import {
+  LayoutDashboard,
+  Compass,
+  Sparkles,
+  Briefcase,
+  FileText,
+  UserCircle,
+  ShieldCheck,
+  Plug,
+  Settings,
+  Sun,
+  Moon,
+  LogOut,
+  Menu,
+  X,
+} from 'lucide-react';
+import { useAuth, useTheme } from './providers';
+import { Button, cn } from './ui';
+
+const NAV_ITEMS = [
+  { href: '/', label: 'Overview', icon: LayoutDashboard },
+  { href: '/discover', label: 'Discover Jobs', icon: Compass },
+  { href: '/recommended', label: 'Recommended Jobs', icon: Sparkles },
+  { href: '/applications', label: 'Applications', icon: Briefcase },
+  { href: '/resumes', label: 'Resumes', icon: FileText },
+  { href: '/profile', label: 'Candidate Profile', icon: UserCircle },
+  { href: '/automation', label: 'Automation Settings', icon: ShieldCheck },
+  { href: '/integrations', label: 'Integrations', icon: Plug },
+  { href: '/settings', label: 'AI Keys & Settings', icon: Settings },
+];
+
+export function SidebarShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  return (
+    <div className="flex min-h-screen bg-background">
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-border bg-card transition-transform lg:static lg:translate-x-0',
+          mobileOpen ? 'translate-x-0' : '-translate-x-full',
+        )}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-border px-5">
+          <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
+              AP
+            </span>
+            <span>ApplyPilot</span>
+          </Link>
+          <button className="lg:hidden" onClick={() => setMobileOpen(false)} aria-label="Close navigation">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                onClick={() => setMobileOpen(false)}
+                className={cn(
+                  'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition',
+                  active
+                    ? 'bg-primary/10 text-primary'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-border p-3 space-y-2">
+          <div className="flex items-center justify-between px-2 py-1 text-xs text-muted-foreground">
+            <span className="truncate">{user?.email}</span>
+            <button
+              onClick={toggleTheme}
+              className="rounded-md p-1.5 hover:bg-muted text-foreground"
+              aria-label="Toggle color theme"
+            >
+              {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </button>
+          </div>
+          <Button variant="outline" size="sm" className="w-full justify-start" onClick={() => void logout()}>
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </Button>
+        </div>
+      </aside>
+
+      <div className="flex flex-1 flex-col min-w-0">
+        <header className="flex h-14 items-center justify-between border-b border-border bg-card px-4 lg:hidden">
+          <button onClick={() => setMobileOpen(true)} aria-label="Open navigation">
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="font-semibold text-sm">ApplyPilot</span>
+          <button onClick={toggleTheme} aria-label="Toggle color theme">
+            {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+          </button>
+        </header>
+        <main className="flex-1 p-6 max-w-7xl w-full mx-auto">{children}</main>
+      </div>
+    </div>
+  );
+}

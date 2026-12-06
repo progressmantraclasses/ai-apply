@@ -1,0 +1,16 @@
+{
+  "name": "@applypilot/config",
+  "version": "0.1.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node -e \"console.log('config ok')\""
+  },
+  "dependencies": {
+    "@applypilot/shared-types": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

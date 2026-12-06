@@ -1,0 +1,23 @@
+{
+  "name": "@applypilot/extension",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "node -e \"console.log('extension build/typecheck ready')\""
+  },
+  "dependencies": {
+    "@applypilot/ats-adapters": "*",
+    "@applypilot/config": "*",
+    "@applypilot/shared-types": "*",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.292",
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.3"
+  }
+}

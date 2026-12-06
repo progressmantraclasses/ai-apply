@@ -1,0 +1,183 @@
+'use client';
+
+import React from 'react';
+import Link from 'next/link';
+import { useQuery } from '@tanstack/react-query';
+import { AppGate } from '@/components/app-gate';
+import { Badge, Button, Card, Skeleton } from '@/components/ui';
+import { useAuth } from '@/components/providers';
+import { apiFetch } from '@/lib/api';
+
+interface OverviewResponse {
+  totalJobsDiscovered: number;
+  jobsMatched: number;
+  applicationsSubmitted: number;
+  interviews: number;
+  offers: number;
+  recentActivity: Array<{
+    id: string;
+    eventType: string;
+    createdAt: string;
+    application?: { job?: { title: string; companyName: string } };
+  }>;
+}
+
+export default function OverviewPage() {
+  return (
+    <AppGate>
+      <OverviewContent />
+    </AppGate>
+  );
+}
+
+function OverviewContent() {
+  const { user, settings } = useAuth();
+  const { data: overview, isLoading } = useQuery({
+    queryKey: ['overview'],
+    queryFn: () => apiFetch<OverviewResponse>('/applications/overview'),
+  });
+
+  const { data: recommendations = [] } = useQuery({
+    queryKey: ['recommendations'],
+    queryFn: () =>
+      apiFetch<
+        Array<{
+          job: { id: string; title: string; companyName: string; location?: string };
+          match: { matchScore: number; matchedSkills: string[]; missingSkills: string[] };
+        }>
+      >('/matching/recommendations'),
+  });
+
+  const stats = [
+    { label: 'Total Jobs Discovered', value: overview?.totalJobsDiscovered ?? 0 },
+    { label: 'Jobs Matched', value: overview?.jobsMatched ?? 0 },
+    { label: 'Applications Submitted', value: overview?.applicationsSubmitted ?? 0 },
+    { label: 'Interviews', value: overview?.interviews ?? 0 },
+    { label: 'Offers', value: overview?.offers ?? 0 },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
+          <p className="text-sm text-muted-foreground">
+            Welcome back, {user?.email}. Control center for your job discovery and ATS workflows.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge tone="blue">Mode: {settings?.automationMode ?? 'APPROVAL'}</Badge>
+          <Link href="/settings">
+            <Button variant="outline" size="sm">
+              API Keys ({settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? 'Connected ✓' : 'Add Key'})
+            </Button>
+          </Link>
+          <Link href="/discover">
+            <Button size="sm">Discover Jobs</Button>
+          </Link>
+        </div>
+      </div>
+
+      <Card className="p-5 flex flex-wrap items-center justify-between gap-4 border-primary/25 bg-primary/5">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <h2 className="font-semibold text-base">AI Engine & Personal API Keys (BYOK)</h2>
+            <Badge tone={settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? 'green' : 'amber'}>
+              {settings?.preferences?.aiKeySummary?.hasAnyCustomKey
+                ? 'Personal Key Active'
+                : 'No Personal Key Connected'}
+            </Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Connect your own Google Gemini, Groq, NVIDIA NIM, or OpenAI-compatible API key so all form autofill, dropdown resolution, job matching, and custom answers run on your own credentials.
+          </p>
+        </div>
+        <Link href="/settings">
+          <Button size="sm">Manage AI API Keys →</Button>
+        </Link>
+      </Card>
+
+      {isLoading ? (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {Array.from({ length: 5 }).map((_, idx) => (
+            <Skeleton key={idx} className="h-24 w-full" />
+          ))}
+        </div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {stats.map((stat) => (
+            <Card key={stat.label} className="p-4 space-y-1">
+              <p className="text-xs font-medium text-muted-foreground">{stat.label}</p>
+              <p className="text-2xl font-semibold">{stat.value}</p>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">Top Recommended Jobs</h2>
+            <Link href="/recommended" className="text-xs text-primary hover:underline">
+              View all
+            </Link>
+          </div>
+          {recommendations.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Complete your candidate profile or sync jobs in Discover Jobs to view ranked matches.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {recommendations.slice(0, 4).map(({ job, match }) => (
+                <div
+                  key={job.id}
+                  className="flex items-center justify-between rounded-lg border border-border p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-sm truncate">{job.title}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {job.companyName} {job.location ? `• ${job.location}` : ''}
+                    </p>
+                  </div>
+                  <Badge tone={match.matchScore >= 75 ? 'green' : 'amber'}>
+                    {match.matchScore}% Match
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
+        <Card className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">Recent Activity</h2>
+            <Link href="/applications" className="text-xs text-primary hover:underline">
+              Tracker
+            </Link>
+          </div>
+          {!overview?.recentActivity?.length ? (
+            <p className="text-sm text-muted-foreground">
+              No application activity yet. Save or shortlist a job to start tracking.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {overview.recentActivity.slice(0, 5).map((ev) => (
+                <div key={ev.id} className="flex items-center justify-between text-sm border-b border-border pb-2 last:border-0">
+                  <div>
+                    <p className="font-medium">{ev.eventType.replace(/_/g, ' ')}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {ev.application?.job?.title} — {ev.application?.job?.companyName}
+                    </p>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {new Date(ev.createdAt).toLocaleDateString()}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}

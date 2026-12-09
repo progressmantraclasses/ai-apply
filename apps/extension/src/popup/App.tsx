@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   ATSPlatform,
   AuthTokensResponse,
@@ -62,7 +62,19 @@ export function App() {
   const [aiAnswerResult, setAiAnswerResult] = useState<
     (GeneratedAnswerResult & { provider?: string; model?: string }) | null
   >(null);
+  const [chatMessages, setChatMessages] = useState<
+    Array<{
+      id: string;
+      role: 'user' | 'assistant';
+      content: string;
+      provider?: string;
+      model?: string;
+      missingData?: string[];
+    }>
+  >([]);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadWorkspace = async () => {
     const [me, profs, resList] = await Promise.all([
@@ -144,18 +156,25 @@ export function App() {
     }
   };
 
-  const askTabAiAnswer = async () => {
+  const askTabAiAnswer = async (overrideQuestion?: string) => {
+    const promptText = (overrideQuestion ?? aiQuestion).trim();
     if (!selectedProfileId) {
       setError('Select a candidate profile first');
       return;
     }
-    if (!aiQuestion.trim()) {
+    if (!promptText) {
       setError('Enter or paste a question from the tab');
       return;
     }
     setBusy(true);
     setError(null);
     setCopiedAnswer(false);
+    setAiQuestion('');
+    const userMsgId = `u_${Date.now()}`;
+    setChatMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: 'user', content: promptText },
+    ]);
     try {
       const res = await extensionApi<GeneratedAnswerResult & { provider?: string; model?: string }>(
         '/ai/generate-answer',
@@ -164,7 +183,7 @@ export function App() {
           body: JSON.stringify({
             profileId: selectedProfileId,
             jobId: savedJob?.id,
-            question: aiQuestion.trim(),
+            question: promptText,
             jobDescription:
               inspected?.jobDetails?.description ||
               (inspected?.jobDetails
@@ -174,7 +193,21 @@ export function App() {
         },
       );
       setAiAnswerResult(res);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `a_${Date.now()}`,
+          role: 'assistant',
+          content:
+            res.suggestedAnswer ??
+            'Not enough verified profile data to answer safely.',
+          provider: res.provider,
+          model: res.model,
+          missingData: res.missingInformation,
+        },
+      ]);
       if (res.provider) setAiProviderUsed(`${res.provider} (${res.model || ''})`);
+      setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'AI answer generation failed');
     } finally {
@@ -830,7 +863,7 @@ export function App() {
         </nav>
       )}
 
-      <main className="content">
+      <main className={`content${screen === 'AI_QA' ? ' chat-mode' : ''}`}>
         {error && (
           <div className="banner error" role="alert">
             <Icon name="alert" size={16} />
@@ -1204,83 +1237,177 @@ export function App() {
         )}
 
         {screen === 'AI_QA' && (
-          <div className="card">
-            <div className="row between">
-              <h2 className="card-title">Ask AI</h2>
-              <button
-                className="btn secondary sm"
-                type="button"
-                onClick={() => chrome.tabs.create({ url: `${WEB_URL}/settings` })}
-              >
-                <Icon name="key" size={12} /> Keys
-              </button>
-            </div>
-            {inspected?.jobDetails && (
-              <span className="badge">
-                {inspected.jobDetails.title} · {inspected.jobDetails.companyName}
-              </span>
-            )}
-            <p className="section-label">Quick questions</p>
-            <div className="chips">
-              {(
-                inspected?.formSchema?.customQuestions?.slice(0, 3).map((q) => q.label) || [
-                  'Why do you want to join this company?',
-                  'Describe your key project or internship experience.',
-                  'Why are you a strong fit for this role?',
-                ]
-              ).map((qText, i) => (
-                <button key={i} type="button" className="chip quick" onClick={() => setAiQuestion(qText)}>
-                  {qText.length > 44 ? `${qText.slice(0, 42)}…` : qText}
+          <>
+            <div className="chat-topbar">
+              <div className="chat-topbar-left">
+                <button
+                  className="icon-btn"
+                  type="button"
+                  title="Back"
+                  aria-label="Back"
+                  onClick={goBackToJob}
+                >
+                  <Icon name="arrow-left" size={15} />
                 </button>
-              ))}
-            </div>
-            <textarea
-              className="textarea"
-              rows={3}
-              value={aiQuestion}
-              onChange={(e) => setAiQuestion(e.target.value)}
-              placeholder="Type or paste any question from the current job tab…"
-            />
-            <button className="btn block" type="button" onClick={askTabAiAnswer} disabled={busy}>
-              {busy ? <span className="spinner" /> : <Icon name="sparkles" />}
-              {busy ? 'Generating…' : 'Generate answer'}
-            </button>
-            {aiAnswerResult && (
-              <div className="field-group">
-                <div className="row between">
-                  <span className="badge green">
-                    {aiAnswerResult.provider || 'AI'} ({aiAnswerResult.model || 'active'})
+                <span className="chat-title">Ask AI</span>
+                {inspected?.jobDetails && (
+                  <span className="chat-context-pill" title={`${inspected.jobDetails.title} · ${inspected.jobDetails.companyName}`}>
+                    · {inspected.jobDetails.companyName}
                   </span>
+                )}
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                {chatMessages.length > 0 && (
                   <button
                     className="btn secondary sm"
                     type="button"
-                    onClick={async () => {
-                      if (aiAnswerResult.suggestedAnswer) {
-                        await navigator.clipboard?.writeText(aiAnswerResult.suggestedAnswer);
-                        setCopiedAnswer(true);
-                      }
+                    onClick={() => {
+                      setChatMessages([]);
+                      setAiAnswerResult(null);
                     }}
                   >
-                    <Icon name={copiedAnswer ? 'check' : 'copy'} size={12} /> {copiedAnswer ? 'Copied' : 'Copy'}
+                    Clear
+                  </button>
+                )}
+                <button
+                  className="btn secondary sm"
+                  type="button"
+                  onClick={() => chrome.tabs.create({ url: `${WEB_URL}/settings` })}
+                >
+                  <Icon name="key" size={12} /> Keys
+                </button>
+              </div>
+            </div>
+
+            <div className="chat-thread">
+              {chatMessages.length === 0 ? (
+                <div className="chat-empty">
+                  <div className="chat-empty-head">
+                    <span className="chat-empty-icon">
+                      <Icon name="sparkles" size={16} />
+                    </span>
+                    <h2>What can I help answer?</h2>
+                    <p>
+                      {inspected?.jobDetails
+                        ? `Tailored to ${inspected.jobDetails.title} at ${inspected.jobDetails.companyName} using your profile.`
+                        : 'Answers are grounded strictly in your verified ApplyPilot profile and resume.'}
+                    </p>
+                  </div>
+                  <div className="prompt-list">
+                    {(
+                      inspected?.formSchema?.customQuestions?.slice(0, 3).map((q) => q.label) || [
+                        'Why do you want to join this company?',
+                        'Describe your key project or internship experience.',
+                        'Why are you a strong fit for this role?',
+                      ]
+                    ).map((qText, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        className="prompt-item"
+                        disabled={busy}
+                        onClick={() => void askTabAiAnswer(qText)}
+                      >
+                        <span>{qText}</span>
+                        <Icon name="arrow-up" size={14} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {chatMessages.map((msg) =>
+                    msg.role === 'user' ? (
+                      <div key={msg.id} className="msg-user">
+                        {msg.content}
+                      </div>
+                    ) : (
+                      <div key={msg.id} className="msg-assistant">
+                        <div className="msg-assistant-head">
+                          <span className="badge">
+                            {msg.provider || 'AI'} · {msg.model || 'active'}
+                          </span>
+                          <button
+                            className="btn secondary sm"
+                            type="button"
+                            onClick={async () => {
+                              await navigator.clipboard?.writeText(msg.content);
+                              setCopiedMsgId(msg.id);
+                              setTimeout(() => setCopiedMsgId(null), 1800);
+                            }}
+                          >
+                            <Icon name={copiedMsgId === msg.id ? 'check' : 'copy'} size={12} />
+                            {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        <div className="msg-assistant-body">{msg.content}</div>
+                        {msg.missingData && msg.missingData.length > 0 && (
+                          <div className="badge amber">
+                            Missing in profile: {msg.missingData.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    ),
+                  )}
+                  {busy && (
+                    <div className="row muted" style={{ fontSize: 12 }}>
+                      <span className="spinner" />
+                      <span>Drafting grounded answer…</span>
+                    </div>
+                  )}
+                  <div ref={chatEndRef} />
+                </>
+              )}
+            </div>
+
+            <div className="chat-composer-wrap">
+              <div className="chat-composer">
+                <textarea
+                  className="chat-input"
+                  rows={2}
+                  value={aiQuestion}
+                  onChange={(e) => setAiQuestion(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      if (!busy && aiQuestion.trim()) {
+                        void askTabAiAnswer();
+                      }
+                    }
+                  }}
+                  placeholder="Ask anything about this application…"
+                />
+                <div className="chat-composer-bar">
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="chat-meta-btn"
+                      onClick={() => chrome.tabs.create({ url: `${WEB_URL}/profile` })}
+                    >
+                      {profiles.find((p) => p.id === selectedProfileId)?.fullName || 'Profile'}
+                    </button>
+                    <button
+                      type="button"
+                      className="chat-meta-btn"
+                      onClick={startNewApplication}
+                      disabled={busy}
+                    >
+                      <Icon name="plus" size={11} /> New Job
+                    </button>
+                  </div>
+                  <button
+                    className="chat-send-btn"
+                    type="button"
+                    aria-label="Send question"
+                    disabled={busy || !aiQuestion.trim()}
+                    onClick={() => void askTabAiAnswer()}
+                  >
+                    {busy ? <span className="spinner" /> : <Icon name="arrow-up" size={15} />}
                   </button>
                 </div>
-                <textarea
-                  className="textarea"
-                  rows={6}
-                  value={aiAnswerResult.suggestedAnswer ?? 'Not enough verified profile data to answer safely.'}
-                  onChange={(e) => setAiAnswerResult({ ...aiAnswerResult, suggestedAnswer: e.target.value })}
-                />
               </div>
-            )}
-            <div className="action-row">
-              <button className="btn secondary" type="button" onClick={goBackToJob}>
-                Back
-              </button>
-              <button className="btn secondary" type="button" onClick={startNewApplication} disabled={busy}>
-                <Icon name="plus" size={14} /> New
-              </button>
             </div>
-          </div>
+          </>
         )}
 
         {screen === 'COMPLETED' && (
@@ -1345,14 +1472,17 @@ export function App() {
           </div>
         )}
       </main>
-      {user && <p className="footer-note">You review every application before it's submitted.</p>}
+      {user && screen !== 'AI_QA' && (
+        <footer className="footer-bar">You review every application before it&apos;s submitted.</footer>
+      )}
     </div>
   );
 }
 
 type IconName =
   | 'sparkles' | 'plus' | 'panel' | 'logout' | 'check' | 'check-circle' | 'alert' | 'info'
-  | 'shield' | 'key' | 'scan' | 'bolt' | 'target' | 'list' | 'refresh' | 'copy' | 'file';
+  | 'shield' | 'key' | 'scan' | 'bolt' | 'target' | 'list' | 'refresh' | 'copy' | 'file'
+  | 'arrow-left' | 'arrow-up';
 
 const ICON_PATHS: Record<IconName, string> = {
   sparkles: 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z',
@@ -1372,6 +1502,8 @@ const ICON_PATHS: Record<IconName, string> = {
   refresh: 'M20 11a8 8 0 10-2.3 5.7M20 4v7h-7',
   copy: 'M9 9h11v11H9zM5 15V4h11',
   file: 'M14 3H6a1 1 0 00-1 1v16a1 1 0 001 1h12a1 1 0 001-1V8l-5-5zM14 3v5h5',
+  'arrow-left': 'M19 12H5M12 19l-7-7 7-7',
+  'arrow-up': 'M12 19V5M5 12l7-7 7 7',
 };
 
 function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

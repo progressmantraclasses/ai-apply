@@ -1,7 +1,61 @@
 import { BadRequestException, Injectable, Logger, Module } from '@nestjs/common';
-import { CURATED_ATS_BOARD_TOKENS } from '@applypilot/config';
+import {
+  ADMIN_SYNC_ROLE_PRESETS,
+  CURATED_ATS_BOARD_TOKENS,
+  inferSyncGroup,
+} from '@applypilot/config';
 import type { JobDetails, JobSourceType } from '@applypilot/shared-types';
 import { detectATSAdapter } from '@applypilot/ats-adapters';
+
+const TRACKING_QUERY_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'ref',
+  'refid',
+  'source',
+  'gh_src',
+  'trk',
+  'trackingid',
+  'icid',
+  'fbclid',
+  'gclid',
+]);
+
+export function normalizeCanonicalJobUrl(rawUrl?: string | null): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    parsed.hash = '';
+    const kept = new URLSearchParams();
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (!TRACKING_QUERY_PARAMS.has(k.toLowerCase())) {
+        kept.append(k, v);
+      }
+    }
+    kept.sort();
+    parsed.search = kept.toString() ? `?${kept.toString()}` : '';
+    const hostPath = `${parsed.protocol}//${parsed.hostname.toLowerCase().replace(/^www\./, '')}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+    return hostPath;
+  } catch {
+    return clean.split('#')[0].replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+export function normalizeCompanyTitleKey(companyName?: string | null, title?: string | null): string {
+  const norm = (v?: string | null) =>
+    (v || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  const c = norm(companyName);
+  const t = norm(title);
+  if (!c || !t) return '';
+  return `${c}::${t}`;
+}
 
 function stripHtml(html: string): string {
   return html
@@ -647,10 +701,13 @@ export class JobSourcesService {
     job: JobDetails,
     filters: {
       keywords: string[];
+      categoryKeywordGroups: string[][];
       locations: string[];
       remoteOnly?: boolean;
       employmentType?: string;
       minSalary?: number;
+      postedAfterMs?: number;
+      postedBeforeMs?: number;
     },
   ): boolean {
     const titleLower = job.title.toLowerCase();
@@ -659,9 +716,16 @@ export class JobSourcesService {
     const locLower = (job.location || '').toLowerCase();
     const workModeLower = (job.workMode || '').toLowerCase();
     const empLower = (job.employmentType || '').toLowerCase();
+    const haystack = `${titleLower} ${companyLower} ${descLower} ${empLower}`;
+
+    if (filters.categoryKeywordGroups.length > 0) {
+      const matchesAnyCategory = filters.categoryKeywordGroups.some((group) =>
+        group.some((kw) => haystack.includes(kw)),
+      );
+      if (!matchesAnyCategory) return false;
+    }
 
     if (filters.keywords.length > 0) {
-      const haystack = `${titleLower} ${companyLower} ${descLower}`;
       const anyMatch = filters.keywords.some((kw) => haystack.includes(kw));
       if (!anyMatch) return false;
     }
@@ -683,7 +747,7 @@ export class JobSourcesService {
 
     if (filters.employmentType && filters.employmentType !== 'ALL') {
       if (filters.employmentType === 'INTERNSHIP') {
-        const isIntern = empLower.includes('intern') || /\bintern\b|\binternship\b/i.test(job.title);
+        const isIntern = empLower.includes('intern') || /\bintern\b|\binternship\b|\btrainee\b/i.test(job.title);
         if (!isIntern) return false;
       } else if (filters.employmentType === 'CONTRACT') {
         const isContract = empLower.includes('contract') || /\bcontract\b/i.test(job.title);
@@ -701,23 +765,36 @@ export class JobSourcesService {
       }
     }
 
+    if (filters.postedAfterMs !== undefined || filters.postedBeforeMs !== undefined) {
+      if (!job.postedAt) return false;
+      const postedMs = Date.parse(job.postedAt);
+      if (!Number.isFinite(postedMs)) return false;
+      if (filters.postedAfterMs !== undefined && postedMs < filters.postedAfterMs) return false;
+      if (filters.postedBeforeMs !== undefined && postedMs > filters.postedBeforeMs) return false;
+    }
+
     return true;
   }
 
   /**
    * Bulk-syncs jobs from one ATS platform (or all curated token ATS platforms) WITHOUT needing
-   * a manual link per job, applying keyword / location / remote / role-type filters across
-   * curated company boards in parallel. Internshala is strictly blocked.
+   * a manual link per job, applying role-category, custom keyword, date range, location, remote,
+   * and role-type filters while deduplicating across boards. Internshala is strictly blocked.
    */
   async syncBulkWithoutLink(input: {
     platform: string;
     boardTokens?: string[];
     careerUrl?: string;
     keyword?: string;
+    categories?: string[];
+    syncGroup?: string;
     location?: string;
     remoteOnly?: boolean;
     employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
     minSalary?: number;
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
     maxJobs?: number;
   }): Promise<{
     platform: string;
@@ -725,6 +802,7 @@ export class JobSourcesService {
     boardsSucceeded: number;
     fetchedTotal: number;
     matchedCount: number;
+    inBatchDuplicatesRemoved: number;
     jobs: JobDetails[];
     boardBreakdown: Array<{ platform: string; token: string; company: string; fetched: number; matched: number }>;
   }> {
@@ -787,13 +865,38 @@ export class JobSourcesService {
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+    const categoryIds = (input.categories || []).map((c) => c.trim().toUpperCase()).filter(Boolean);
+    const categoryKeywordGroups = ADMIN_SYNC_ROLE_PRESETS.filter((p) =>
+      categoryIds.includes(p.id),
+    ).map((p) => p.keywords.map((k) => k.toLowerCase()));
+
     const locations = (input.location || '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+
+    let postedAfterMs: number | undefined;
+    if (input.postedAfter?.trim()) {
+      const ts = Date.parse(input.postedAfter.trim());
+      if (Number.isFinite(ts)) postedAfterMs = ts;
+    } else if (typeof input.postedWithinDays === 'number' && input.postedWithinDays > 0) {
+      postedAfterMs = Date.now() - input.postedWithinDays * 24 * 60 * 60 * 1000;
+    }
+
+    let postedBeforeMs: number | undefined;
+    if (input.postedBefore?.trim()) {
+      const rawBefore = input.postedBefore.trim();
+      const iso = /^\d{4}-\d{2}-\d{2}$/.test(rawBefore) ? `${rawBefore}T23:59:59.999Z` : rawBefore;
+      const ts = Date.parse(iso);
+      if (Number.isFinite(ts)) postedBeforeMs = ts;
+    }
+
     const maxJobs = Math.min(Math.max(Number(input.maxJobs || 150), 1), 500);
 
     const matchedJobs: JobDetails[] = [];
+    const seenUrls = new Set<string>();
+    const seenCompanyTitles = new Set<string>();
+    let inBatchDuplicatesRemoved = 0;
     const boardBreakdown: Array<{
       platform: string;
       token: string;
@@ -833,25 +936,43 @@ export class JobSourcesService {
         const filtered = enriched.filter((j) =>
           this.matchesBulkFilters(j, {
             keywords,
+            categoryKeywordGroups,
             locations,
             remoteOnly: input.remoteOnly,
             employmentType: input.employmentType,
             minSalary: input.minSalary,
+            postedAfterMs,
+            postedBeforeMs,
           }),
         );
+
+        let uniqueMatchedForBoard = 0;
+        for (const item of filtered) {
+          const urlKey = normalizeCanonicalJobUrl(item.applicationUrl);
+          const ctKey = normalizeCompanyTitleKey(item.companyName, item.title);
+          if ((urlKey && seenUrls.has(urlKey)) || (ctKey && seenCompanyTitles.has(ctKey))) {
+            inBatchDuplicatesRemoved += 1;
+            continue;
+          }
+          if (urlKey) seenUrls.add(urlKey);
+          if (ctKey) seenCompanyTitles.add(ctKey);
+
+          uniqueMatchedForBoard += 1;
+          if (matchedJobs.length < maxJobs) {
+            matchedJobs.push({
+              ...item,
+              syncGroup: inferSyncGroup(item.title, item.description, input.syncGroup, categoryIds),
+            });
+          }
+        }
 
         boardBreakdown.push({
           platform: target.platform,
           token: target.token,
           company: target.company,
           fetched: enriched.length,
-          matched: filtered.length,
+          matched: uniqueMatchedForBoard,
         });
-
-        for (const item of filtered) {
-          if (matchedJobs.length >= maxJobs) break;
-          matchedJobs.push(item);
-        }
       });
     }
 
@@ -861,6 +982,7 @@ export class JobSourcesService {
       boardsSucceeded,
       fetchedTotal,
       matchedCount: matchedJobs.length,
+      inBatchDuplicatesRemoved,
       jobs: matchedJobs,
       boardBreakdown,
     };

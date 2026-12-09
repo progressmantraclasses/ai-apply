@@ -12,7 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { JobApplicationMode } from '@applypilot/shared-types';
+import type { JobApplicationMode, JobApprovalStatus } from '@applypilot/shared-types';
 import { adminFetch } from '@/lib/admin-api';
 import {
   ActionButton,
@@ -34,10 +34,14 @@ interface AdminJobRow {
   salaryMax: number | null;
   currency: string | null;
   atsPlatform: string | null;
+  syncGroup?: string | null;
+  approvalStatus?: JobApprovalStatus;
+  approvalNotes?: string | null;
   applicationMode: JobApplicationMode;
   applicationUrl: string;
   isBoardActive: boolean;
   communityFillCount: number;
+  postedAt?: string | null;
   expiresAt: string | null;
   createdAt: string;
   source?: { name: string; sourceType: string };
@@ -55,6 +59,10 @@ interface AdminJobsPageResponse {
     activeCount: number;
     expiredCount: number;
     recruiterCount: number;
+    pendingApprovalCount?: number;
+  };
+  facets?: {
+    syncGroups: Array<{ name: string; count: number }>;
   };
   queryTimeMs: number;
 }
@@ -76,9 +84,20 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
   const [limit, setLimit] = useState(15);
   const [searchInput, setSearchInput] = useState('');
   const [q, setQ] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'EXPIRED' | 'PAUSED'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | 'ACTIVE' | 'PENDING_APPROVAL' | 'REJECTED' | 'EXPIRED' | 'PAUSED'
+  >('ALL');
   const [feedFilter, setFeedFilter] = useState<'ALL' | 'RECRUITER' | 'EXTENSION' | 'ATS_SYNC'>('ALL');
+  const [groupFilter, setGroupFilter] = useState('');
   const [atsFilter, setAtsFilter] = useState('');
+  const [dateField, setDateField] = useState<'createdAt' | 'postedAt'>('createdAt');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [selectedJobIds, setSelectedJobIds] = useState<Record<string, boolean>>({});
+  const [bulkPreview, setBulkPreview] = useState<{
+    matchedCount: number;
+    sample: Array<{ id: string; title: string; companyName: string; syncGroup: string | null }>;
+  } | null>(null);
 
   // View / Edit modals
   const [viewingJob, setViewingJob] = useState<AdminJobDetailResponse | null>(null);
@@ -110,7 +129,16 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
       if (q) qs.set('q', q);
       if (statusFilter !== 'ALL') qs.set('status', statusFilter);
       if (feedFilter !== 'ALL') qs.set('feed', feedFilter);
+      if (groupFilter) qs.set('syncGroup', groupFilter);
       if (atsFilter) qs.set('atsPlatform', atsFilter);
+      if (dateFrom) {
+        qs.set('dateField', dateField);
+        qs.set('dateFrom', dateFrom);
+      }
+      if (dateTo) {
+        qs.set('dateField', dateField);
+        qs.set('dateTo', dateTo);
+      }
 
       const res = await adminFetch<AdminJobsPageResponse>(`/admin/jobs?${qs.toString()}`);
       setData(res);
@@ -122,7 +150,7 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
     } finally {
       setLoading(false);
     }
-  }, [atsFilter, feedFilter, limit, page, q, statusFilter]);
+  }, [atsFilter, dateField, dateFrom, dateTo, feedFilter, groupFilter, limit, page, q, statusFilter]);
 
   useEffect(() => {
     void loadJobs();
@@ -186,6 +214,107 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
     }
   };
 
+  const handleApproval = async (
+    job: AdminJobRow,
+    approvalStatus: 'APPROVED' | 'REJECTED',
+  ) => {
+    const notes =
+      approvalStatus === 'REJECTED'
+        ? prompt(`Optional rejection reason for "${job.title}":`) ?? ''
+        : undefined;
+    setBusy(true);
+    setNotice(null);
+    try {
+      await adminFetch(`/admin/jobs/${job.id}/approval`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          approvalStatus,
+          ...(notes ? { approvalNotes: notes } : {}),
+          activateBoard: approvalStatus === 'APPROVED',
+        }),
+      });
+      setNotice({
+        tone: 'success',
+        text:
+          approvalStatus === 'APPROVED'
+            ? `Approved "${job.title}" — live on Candidate Job Board and unlocked for Recruiter.`
+            : `Rejected "${job.title}" — hidden from candidates and locked for Recruiter.`,
+      });
+      if (viewingJob?.id === job.id) {
+        setViewingJob(null);
+      }
+      await loadJobs();
+    } catch (err) {
+      setNotice({ tone: 'danger', text: err instanceof Error ? err.message : 'Approval update failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const buildBulkDeletePayload = (dryRun: boolean) => {
+    const pickedIds = Object.keys(selectedJobIds).filter((id) => selectedJobIds[id]);
+    return {
+      ...(pickedIds.length > 0 ? { jobIds: pickedIds } : {}),
+      ...(groupFilter ? { syncGroup: groupFilter } : {}),
+      ...(atsFilter ? { atsPlatform: atsFilter } : {}),
+      ...(feedFilter !== 'ALL' ? { feed: feedFilter } : {}),
+      ...(statusFilter !== 'ALL' ? { status: statusFilter } : {}),
+      ...(dateFrom || dateTo ? { dateField } : {}),
+      ...(dateFrom ? { dateFrom } : {}),
+      ...(dateTo ? { dateTo } : {}),
+      dryRun,
+    };
+  };
+
+  const handlePreviewBulkDelete = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await adminFetch<{
+        matchedCount: number;
+        sample: Array<{ id: string; title: string; companyName: string; syncGroup: string | null }>;
+      }>('/admin/jobs/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify(buildBulkDeletePayload(true)),
+      });
+      setBulkPreview(res);
+    } catch (err) {
+      setBulkPreview(null);
+      setNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Select at least one Group, Date Range, Feed, Status, or row checkbox first.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExecuteBulkDelete = async () => {
+    if (!bulkPreview || bulkPreview.matchedCount === 0) return;
+    if (!confirm(`Permanently delete ${bulkPreview.matchedCount} matching job(s) from the Job Board?`)) {
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await adminFetch<{ deletedCount: number }>('/admin/jobs/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify(buildBulkDeletePayload(false)),
+      });
+      setBulkPreview(null);
+      setSelectedJobIds({});
+      setNotice({
+        tone: 'success',
+        text: `Deleted ${res.deletedCount} matching job(s) cleanly.`,
+      });
+      await loadJobs();
+    } catch (err) {
+      setNotice({ tone: 'danger', text: err instanceof Error ? err.message : 'Bulk delete failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const deleteJob = async (job: AdminJobRow) => {
     if (!confirm(`Delete "${job.title}" at ${job.companyName}?`)) return;
     setBusy(true);
@@ -216,7 +345,7 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
       )}
 
       {/* Board Metrics Bar */}
-      <Panel className="grid divide-y divide-zinc-800/80 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+      <Panel className="grid divide-y divide-zinc-800/80 sm:grid-cols-5 sm:divide-x sm:divide-y-0">
         <div className="p-4">
           <p className="text-[11px] text-zinc-500">Total Jobs</p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-white">{data?.total ?? 0}</p>
@@ -225,6 +354,12 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
           <p className="text-[11px] text-zinc-500">Active on Board</p>
           <p className="mt-1 text-xl font-semibold tabular-nums text-emerald-400">
             {data?.stats?.activeCount ?? 0}
+          </p>
+        </div>
+        <div className="p-4">
+          <p className="text-[11px] text-zinc-500">Pending Approval</p>
+          <p className="mt-1 text-xl font-semibold tabular-nums text-amber-400">
+            {data?.stats?.pendingApprovalCount ?? 0}
           </p>
         </div>
         <div className="p-4">
@@ -240,6 +375,24 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
           </p>
         </div>
       </Panel>
+
+      {(data?.stats?.pendingApprovalCount ?? 0) > 0 && statusFilter !== 'PENDING_APPROVAL' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span>
+            <strong>{data?.stats?.pendingApprovalCount}</strong> recruiter job posting(s) are waiting for Admin approval before going live & unlocking applicant access.
+          </span>
+          <ActionButton
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setStatusFilter('PENDING_APPROVAL');
+              setPage(1);
+            }}
+          >
+            Review Pending Jobs →
+          </ActionButton>
+        </div>
+      )}
 
       {/* Multi-Page Job Listings Table */}
       <Panel className="overflow-hidden">
@@ -283,15 +436,35 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
               </select>
 
               <select
+                value={groupFilter}
+                onChange={(e) => {
+                  setGroupFilter(e.target.value);
+                  setBulkPreview(null);
+                  setPage(1);
+                }}
+                className="h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200"
+              >
+                <option value="">Group: All</option>
+                {(data?.facets?.syncGroups ?? []).map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.name} ({g.count})
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={statusFilter}
                 onChange={(e) => {
                   setStatusFilter(e.target.value as typeof statusFilter);
+                  setBulkPreview(null);
                   setPage(1);
                 }}
                 className="h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-200"
               >
                 <option value="ALL">Status: All</option>
-                <option value="ACTIVE">Active</option>
+                <option value="ACTIVE">Active (Approved)</option>
+                <option value="PENDING_APPROVAL">Pending Approval</option>
+                <option value="REJECTED">Rejected</option>
                 <option value="EXPIRED">Expired</option>
                 <option value="PAUSED">Paused</option>
               </select>
@@ -329,6 +502,107 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
             </div>
           </div>
 
+          {/* Date Range Filter + Bulk Delete Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={dateField}
+                onChange={(e) => {
+                  setDateField(e.target.value as 'createdAt' | 'postedAt');
+                  setBulkPreview(null);
+                }}
+                className="h-7 rounded border border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-200"
+              >
+                <option value="createdAt">Synced Date</option>
+                <option value="postedAt">Posted Date</option>
+              </select>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value);
+                  setBulkPreview(null);
+                  setPage(1);
+                }}
+                className="h-7 rounded border border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-200"
+              />
+              <span className="text-zinc-500">to</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value);
+                  setBulkPreview(null);
+                  setPage(1);
+                }}
+                className="h-7 rounded border border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-200"
+              />
+              {(dateFrom || dateTo || groupFilter || statusFilter !== 'ALL' || feedFilter !== 'ALL' || atsFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupFilter('');
+                    setStatusFilter('ALL');
+                    setFeedFilter('ALL');
+                    setAtsFilter('');
+                    setDateFrom('');
+                    setDateTo('');
+                    setSelectedJobIds({});
+                    setBulkPreview(null);
+                    setPage(1);
+                  }}
+                  className="text-[11px] text-zinc-400 hover:text-white underline"
+                >
+                  Reset filters
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <ActionButton
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void handlePreviewBulkDelete()}
+              >
+                <Trash2 className="h-3.5 w-3.5 text-red-400" />
+                Bulk Delete by Group / Date
+              </ActionButton>
+            </div>
+          </div>
+
+          {bulkPreview && (
+            <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-red-200">
+                  <strong>{bulkPreview.matchedCount}</strong> job(s) match your active filters / selection.
+                </span>
+                <div className="flex items-center gap-2">
+                  <ActionButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setBulkPreview(null)}
+                  >
+                    Cancel
+                  </ActionButton>
+                  <ActionButton
+                    variant="danger"
+                    size="sm"
+                    disabled={busy || bulkPreview.matchedCount === 0}
+                    onClick={() => void handleExecuteBulkDelete()}
+                  >
+                    Confirm Delete ({bulkPreview.matchedCount})
+                  </ActionButton>
+                </div>
+              </div>
+              {bulkPreview.sample.length > 0 && (
+                <div className="text-[11px] text-red-300/90 space-y-0.5">
+                  Sample: {bulkPreview.sample.map((s) => `${s.title} (${s.companyName}${s.syncGroup ? ` · ${s.syncGroup}` : ''})`).join(', ')}
+                </div>
+              )}
+            </div>
+          )}
+
           {data ? (
             <div className="flex items-center justify-between text-[11px] text-zinc-500">
               <span>
@@ -343,33 +617,63 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-zinc-800/80 bg-zinc-950/40 text-zinc-400">
-                <th className="py-2.5 pl-4 pr-3 font-medium">Job / Company</th>
-                <th className="py-2.5 pr-3 font-medium">ATS / Source</th>
+                <th className="py-2.5 pl-4 pr-2 w-8">
+                  <input
+                    type="checkbox"
+                    checked={
+                      Boolean(data?.items?.length) &&
+                      data!.items.every((j) => selectedJobIds[j.id])
+                    }
+                    onChange={(e) => {
+                      const next: Record<string, boolean> = {};
+                      if (e.target.checked && data?.items) {
+                        data.items.forEach((j) => {
+                          next[j.id] = true;
+                        });
+                      }
+                      setSelectedJobIds(next);
+                      setBulkPreview(null);
+                    }}
+                  />
+                </th>
+                <th className="py-2.5 pr-3 font-medium">Job / Company</th>
+                <th className="py-2.5 pr-3 font-medium">Group / ATS</th>
                 <th className="py-2.5 pr-3 font-medium">Stipend / Mode</th>
                 <th className="py-2.5 pr-3 font-medium">Engagement</th>
-                <th className="py-2.5 pr-3 font-medium">Deadline / Status</th>
+                <th className="py-2.5 pr-3 font-medium">Approval / Deadline</th>
                 <th className="py-2.5 pr-4 text-right font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/70">
               {loading && !data ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-zinc-500">
+                  <td colSpan={7} className="py-8 text-center text-zinc-500">
                     Loading jobs...
                   </td>
                 </tr>
               ) : !data?.items?.length ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-zinc-500">
+                  <td colSpan={7} className="py-8 text-center text-zinc-500">
                     No jobs match the current filters.
                   </td>
                 </tr>
               ) : (
                 data.items.map((job) => {
                   const expired = Boolean(job.expiresAt && new Date(job.expiresAt).getTime() <= Date.now());
+                  const approval = job.approvalStatus ?? 'APPROVED';
                   return (
                     <tr key={job.id} className="transition hover:bg-zinc-800/30">
-                      <td className="py-3 pl-4 pr-3 max-w-xs">
+                      <td className="py-3 pl-4 pr-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(selectedJobIds[job.id])}
+                          onChange={(e) => {
+                            setSelectedJobIds((prev) => ({ ...prev, [job.id]: e.target.checked }));
+                            setBulkPreview(null);
+                          }}
+                        />
+                      </td>
+                      <td className="py-3 pr-3 max-w-xs">
                         <button
                           type="button"
                           onClick={() => void openView(job.id)}
@@ -384,10 +688,15 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
                           </div>
                         </button>
                       </td>
-                      <td className="py-3 pr-3">
-                        <StatusPill tone="info">
-                          {job.atsPlatform || job.source?.sourceType || 'MANUAL'}
-                        </StatusPill>
+                      <td className="py-3 pr-3 space-y-1">
+                        <div>
+                          <StatusPill tone="info">
+                            {job.atsPlatform || job.source?.sourceType || 'MANUAL'}
+                          </StatusPill>
+                        </div>
+                        {job.syncGroup && (
+                          <div className="text-[11px] text-zinc-400">{job.syncGroup}</div>
+                        )}
                       </td>
                       <td className="py-3 pr-3">
                         <div className="tabular-nums text-zinc-200">
@@ -400,18 +709,44 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
                       <td className="py-3 pr-3 tabular-nums text-zinc-400">
                         {job._count?.applications ?? 0} apps · {job.communityFillCount} fills
                       </td>
-                      <td className="py-3 pr-3">
-                        <StatusPill tone={expired ? 'danger' : job.isBoardActive ? 'success' : 'warning'} dot>
-                          {expired ? 'Expired' : job.isBoardActive ? 'Active' : 'Paused'}
-                        </StatusPill>
-                        {job.expiresAt && (
-                          <div className="mt-0.5 text-[11px] tabular-nums text-zinc-500">
-                            {new Date(job.expiresAt).toLocaleDateString('en-IN')}
-                          </div>
+                      <td className="py-3 pr-3 space-y-1">
+                        {approval === 'PENDING_APPROVAL' ? (
+                          <StatusPill tone="warning" dot>Pending Approval</StatusPill>
+                        ) : approval === 'REJECTED' ? (
+                          <StatusPill tone="danger" dot>Rejected</StatusPill>
+                        ) : (
+                          <StatusPill tone={expired ? 'danger' : job.isBoardActive ? 'success' : 'warning'} dot>
+                            {expired ? 'Expired' : job.isBoardActive ? 'Live' : 'Paused'}
+                          </StatusPill>
                         )}
+                        <div className="text-[11px] tabular-nums text-zinc-500">
+                          {new Date(job.postedAt || job.createdAt).toLocaleDateString('en-IN')}
+                        </div>
                       </td>
                       <td className="py-3 pr-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          {approval !== 'APPROVED' && (
+                            <ActionButton
+                              variant="secondary"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void handleApproval(job, 'APPROVED')}
+                              title="Approve job on Job Board"
+                            >
+                              Approve
+                            </ActionButton>
+                          )}
+                          {approval === 'PENDING_APPROVAL' && (
+                            <ActionButton
+                              variant="ghost"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => void handleApproval(job, 'REJECTED')}
+                              title="Reject job"
+                            >
+                              Reject
+                            </ActionButton>
+                          )}
                           <ActionButton variant="ghost" size="sm" onClick={() => void openView(job.id)} title="View">
                             <Eye className="h-3.5 w-3.5" />
                           </ActionButton>

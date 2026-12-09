@@ -316,6 +316,8 @@ export interface CustomQuestionField {
   placeholder?: string;
 }
 
+export type JobApprovalStatus = 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED';
+
 export interface JobDetails {
   externalJobId?: string;
   companyName: string;
@@ -336,6 +338,10 @@ export interface JobDetails {
   postedAt?: string;
   expiresAt?: string | null;
   isBoardActive?: boolean;
+  approvalStatus?: JobApprovalStatus;
+  approvalNotes?: string | null;
+  approvedAt?: string | null;
+  syncGroup?: string | null;
   communityFillCount?: number;
   lastFilledAt?: string | null;
   capturedViaExtension?: boolean;

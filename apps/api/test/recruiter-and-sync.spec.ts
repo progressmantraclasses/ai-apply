@@ -1,9 +1,11 @@
 import { BadRequestException, ForbiddenException, type ExecutionContext } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ADMIN_SYNC_ATS_PLATFORMS, isCompanyWorkEmail } from '@applypilot/config';
+import { AdminService } from '../src/admin/admin.module';
 import { AuthService } from '../src/auth/auth.service';
 import { RecruiterGuard } from '../src/auth/recruiter.guard';
 import { JobSourcesService } from '../src/job-sources/job-sources.module';
+import { JobsService } from '../src/jobs/jobs.module';
 import { MailerService } from '../src/mailer/mailer.module';
 import { RecruiterService } from '../src/recruiter/recruiter.module';
 import type { PrismaService } from '../src/prisma/prisma.module';
@@ -198,6 +200,7 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
           description: 'Need TypeScript, NestJS, PostgreSQL and Docker',
           location: 'Remote',
           workMode: 'Remote',
+          approvalStatus: 'APPROVED',
           recruiterUserId: 'rec-1',
           recruiter: { companyDomain: 'zestai.in' },
         })),
@@ -549,5 +552,249 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     });
     expect(verified2.isNewUser).toBe(false);
     expect(users[1].lastClientSurface).toBe('WEB');
+  });
+
+  it('JobSourcesService supports intern category presets, posted date filters, and zero-duplicate batch sync', async () => {
+    const jobSources = new JobSourcesService();
+    const now = Date.now();
+    const twoDaysAgo = new Date(now - 2 * 86400_000).toISOString();
+    const twentyDaysAgo = new Date(now - 20 * 86400_000).toISOString();
+
+    jest.spyOn(jobSources, 'fetchPublicBoard').mockImplementation(async (_plat, token) => [
+      {
+        externalJobId: `${token}-1`,
+        companyName: 'Razorpay',
+        title: 'AI / ML Engineer Intern',
+        description: 'Build LLM pipelines',
+        location: 'Bengaluru',
+        applicationUrl: 'https://boards.greenhouse.io/razorpay/jobs/101?utm_source=linkedin',
+        sourcePlatform: 'GREENHOUSE',
+        atsPlatform: 'GREENHOUSE',
+        postedAt: twoDaysAgo,
+      },
+      {
+        externalJobId: `${token}-1-dupe`,
+        companyName: 'Razorpay',
+        title: 'AI / ML Engineer Intern',
+        description: 'Duplicate listing from secondary feed with tracking ref',
+        location: 'Bengaluru',
+        applicationUrl: 'https://boards.greenhouse.io/razorpay/jobs/101?ref=arbeitnow',
+        sourcePlatform: 'GREENHOUSE',
+        atsPlatform: 'GREENHOUSE',
+        postedAt: twoDaysAgo,
+      },
+      {
+        externalJobId: `${token}-2`,
+        companyName: 'Razorpay',
+        title: 'Product Analyst Intern',
+        description: 'SQL and funnel analytics',
+        location: 'Remote',
+        applicationUrl: 'https://boards.greenhouse.io/razorpay/jobs/102',
+        sourcePlatform: 'GREENHOUSE',
+        atsPlatform: 'GREENHOUSE',
+        postedAt: twentyDaysAgo,
+      },
+    ]);
+
+    const res = await jobSources.syncBulkWithoutLink({
+      platform: 'GREENHOUSE',
+      boardTokens: ['razorpay'],
+      categories: ['AIML_INTERN', 'PRODUCT_ANALYST_INTERN'],
+      employmentType: 'INTERNSHIP',
+      postedWithinDays: 7,
+    });
+
+    // Old Product Analyst Intern (20 days ago) excluded by 7-day date filter, duplicate AI/ML URL removed!
+    expect(res.matchedCount).toBe(1);
+    expect(res.inBatchDuplicatesRemoved).toBe(1);
+    expect(res.jobs[0].title).toBe('AI / ML Engineer Intern');
+    expect(res.jobs[0].syncGroup).toBe('AI / ML Intern');
+  });
+
+  it('JobsService.saveScrapedJobs prevents DB duplicates across re-syncs', async () => {
+    const stored: Array<Record<string, any>> = [];
+    const prisma = {
+      jobSource: {
+        findFirst: jest.fn(async () => ({ id: 'src-gh', sourceType: 'GREENHOUSE', name: 'GREENHOUSE' })),
+      },
+      job: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          if (where?.canonicalKey) {
+            return stored.find((j) => j.canonicalKey === where.canonicalKey) ?? null;
+          }
+          if (where?.applicationUrl) {
+            return stored.find((j) => j.applicationUrl === where.applicationUrl) ?? null;
+          }
+          if (where?.companyName?.equals && where?.title?.equals) {
+            return (
+              stored.find(
+                (j) =>
+                  j.companyName.toLowerCase() === where.companyName.equals.toLowerCase() &&
+                  j.title.toLowerCase() === where.title.equals.toLowerCase(),
+              ) ?? null
+            );
+          }
+          return null;
+        }),
+        findUnique: jest.fn(async ({ where }: any) => {
+          if (where?.sourceId_externalJobId) {
+            return (
+              stored.find(
+                (j) =>
+                  j.sourceId === where.sourceId_externalJobId.sourceId &&
+                  j.externalJobId === where.sourceId_externalJobId.externalJobId,
+              ) ?? null
+            );
+          }
+          return null;
+        }),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: `job-${stored.length + 1}`, ...data, source: { sourceType: 'GREENHOUSE' } };
+          stored.push(row);
+          return row;
+        }),
+        update: jest.fn(async ({ where, data }: any) => {
+          const row = stored.find((j) => j.id === where.id)!;
+          Object.assign(row, data);
+          return row;
+        }),
+      },
+    } as unknown as PrismaService;
+
+    const jobsService = new JobsService(prisma, {} as JobSourcesService);
+    const first = await jobsService.saveScrapedJobs([
+      {
+        externalJobId: 'gh-501',
+        companyName: 'Linear',
+        title: 'Software Engineering Intern',
+        description: 'TypeScript',
+        applicationUrl: 'https://boards.greenhouse.io/linear/jobs/501?utm_source=gh',
+        sourcePlatform: 'GREENHOUSE',
+        atsPlatform: 'GREENHOUSE',
+        syncGroup: 'Software Engineering Intern',
+      },
+    ]);
+    expect(first.insertedCount).toBe(1);
+    expect(first.duplicateSkippedCount).toBe(0);
+
+    // Re-syncing exact same role with different tracking params skips DB duplicate!
+    const second = await jobsService.saveScrapedJobs([
+      {
+        externalJobId: 'different-ext-id',
+        companyName: 'Linear',
+        title: 'Software Engineering Intern',
+        description: 'TypeScript',
+        applicationUrl: 'https://boards.greenhouse.io/linear/jobs/501?ref=remotive',
+        sourcePlatform: 'GREENHOUSE',
+        atsPlatform: 'GREENHOUSE',
+        syncGroup: 'Software Engineering Intern',
+      },
+    ]);
+    expect(second.insertedCount).toBe(0);
+    expect(second.duplicateSkippedCount).toBe(1);
+    expect(stored).toHaveLength(1);
+  });
+
+  it('Recruiter jobs require Admin approval before Recruiter can delete, edit live, or inspect applications, and Admin supports bulk delete by group/date', async () => {
+    const dbJobs: Array<Record<string, any>> = [];
+    const prisma = {
+      user: {
+        findUnique: jest.fn(async () => ({
+          id: 'rec-1',
+          email: 'hr@zestai.in',
+          role: 'RECRUITER',
+          companyDomain: 'zestai.in',
+          companyName: 'ZestAI',
+          displayName: 'HR',
+        })),
+      },
+      jobSource: {
+        findFirst: jest.fn(async () => ({ id: 'src-manual', sourceType: 'MANUAL', name: 'MANUAL' })),
+      },
+      job: {
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: `job-${dbJobs.length + 1}`, createdAt: new Date(), ...data, _count: { applications: 0 } };
+          dbJobs.push(row);
+          return row;
+        }),
+        findUnique: jest.fn(async ({ where }: any) => {
+          const row = dbJobs.find((j) => j.id === where.id);
+          return row ? { ...row, recruiter: { companyDomain: 'zestai.in' } } : null;
+        }),
+        update: jest.fn(async ({ where, data }: any) => {
+          const row = dbJobs.find((j) => j.id === where.id)!;
+          Object.assign(row, data);
+          return row;
+        }),
+        delete: jest.fn(async ({ where }: any) => {
+          const idx = dbJobs.findIndex((j) => j.id === where.id);
+          if (idx >= 0) dbJobs.splice(idx, 1);
+          return { id: where.id };
+        }),
+        count: jest.fn(async ({ where }: any) =>
+          dbJobs.filter((j) => !where?.AND?.some((c: any) => c.syncGroup) || where.AND.some((c: any) => c.syncGroup === j.syncGroup)).length,
+        ),
+        findMany: jest.fn(async () => dbJobs),
+        deleteMany: jest.fn(async ({ where }: any) => {
+          const before = dbJobs.length;
+          const groupCond = where?.AND?.find((c: any) => c.syncGroup)?.syncGroup;
+          for (let i = dbJobs.length - 1; i >= 0; i--) {
+            if (!groupCond || dbJobs[i].syncGroup === groupCond) {
+              dbJobs.splice(i, 1);
+            }
+          }
+          return { count: before - dbJobs.length };
+        }),
+      },
+      application: {
+        findMany: jest.fn(async () => []),
+      },
+    } as unknown as PrismaService;
+
+    const recruiter = new RecruiterService(prisma);
+    const admin = new AdminService(prisma);
+
+    const posted = (await recruiter.postJob('rec-1', {
+      title: 'Mobile App Intern',
+      description: 'Flutter and Kotlin mobile internship',
+      salaryMin: 25000,
+      applicationMode: 'OUR_PLATFORM',
+    })) as Record<string, any>;
+
+    expect(posted.approvalStatus).toBe('PENDING_APPROVAL');
+    expect(posted.isBoardActive).toBe(false);
+
+    // Before Admin approves, recruiter CANNOT delete or inspect applicants!
+    await expect(recruiter.deleteJob('rec-1', posted.id)).rejects.toThrow(ForbiddenException);
+    await expect(recruiter.getJobApplicants('rec-1', posted.id)).rejects.toThrow(ForbiddenException);
+
+    // Admin approves job on Job Board -> unlocks recruiter actions & publishes live!
+    const approved = await admin.approveOrRejectAdminJob('admin-1', posted.id, {
+      approvalStatus: 'APPROVED',
+      activateBoard: true,
+    });
+    expect(approved.approvalStatus).toBe('APPROVED');
+    expect(approved.isBoardActive).toBe(true);
+
+    const applicantsAfterApproval = await recruiter.getJobApplicants('rec-1', posted.id);
+    expect(applicantsAfterApproval.job.id).toBe(posted.id);
+
+    // Bulk delete safety check: rejects empty filter
+    await expect(admin.bulkDeleteAdminJobs({})).rejects.toThrow(BadRequestException);
+
+    const dryRun = await admin.bulkDeleteAdminJobs({
+      syncGroup: 'Recruiter Direct',
+      dateFrom: '2020-01-01',
+      dryRun: true,
+    });
+    expect(dryRun.matchedCount).toBe(1);
+
+    const deletedBulk = await admin.bulkDeleteAdminJobs({
+      syncGroup: 'Recruiter Direct',
+      dateFrom: '2020-01-01',
+      dryRun: false,
+    });
+    expect(deletedBulk.deletedCount).toBe(1);
+    expect(dbJobs).toHaveLength(0);
   });
 });

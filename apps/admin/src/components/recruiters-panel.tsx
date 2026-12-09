@@ -14,7 +14,7 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import type { CustomQuestionField } from '@applypilot/shared-types';
+import type { CustomQuestionField, JobApprovalStatus } from '@applypilot/shared-types';
 import { adminFetch } from '@/lib/admin-api';
 import {
   ActionButton,
@@ -67,6 +67,7 @@ interface RecruiterJobSummary {
   applicationMode: string;
   applicationUrl: string;
   isBoardActive: boolean;
+  approvalStatus?: JobApprovalStatus;
   expiresAt: string | null;
   createdAt: string;
   customQuestions?: CustomQuestionField[] | null;
@@ -118,6 +119,8 @@ interface AdminJobDetailResponse {
   applicationMode: string;
   applicationUrl: string;
   isBoardActive: boolean;
+  approvalStatus?: JobApprovalStatus;
+  approvalNotes?: string | null;
   expiresAt: string | null;
   createdAt: string;
   customQuestions?: CustomQuestionField[] | null;
@@ -320,6 +323,37 @@ export function AdminRecruitersPanel({
     }
   };
 
+  const updateJobApproval = async (
+    jobId: string,
+    approvalStatus: 'APPROVED' | 'REJECTED',
+  ) => {
+    setNotice(null);
+    try {
+      await adminFetch(`/admin/jobs/${jobId}/approval`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          approvalStatus,
+          activateBoard: approvalStatus === 'APPROVED',
+        }),
+      });
+      setNotice({
+        tone: 'success',
+        text:
+          approvalStatus === 'APPROVED'
+            ? 'Job approved — live on Job Board and unlocked for Recruiter.'
+            : 'Job rejected — hidden from candidates and locked for Recruiter.',
+      });
+      if (selectedJobId) await loadJobPage(selectedJobId);
+      if (selectedRecruiterId) await loadRecruiterPage(selectedRecruiterId);
+      await loadDirectory();
+    } catch (err) {
+      setNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to update job approval.',
+      });
+    }
+  };
+
   // ==========================================================
   // LEVEL 3 PAGE: Recruiter Job -> Questions + Candidate Apps
   // ==========================================================
@@ -386,10 +420,36 @@ export function AdminRecruitersPanel({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg font-semibold text-white">{jobDetail.title}</h2>
-                <StatusPill tone={jobDetail.isBoardActive ? 'success' : 'warning'} dot>
-                  {jobDetail.isBoardActive ? 'Active' : 'Paused'}
-                </StatusPill>
+                {jobDetail.approvalStatus === 'PENDING_APPROVAL' ? (
+                  <StatusPill tone="warning" dot>Pending Admin Approval</StatusPill>
+                ) : jobDetail.approvalStatus === 'REJECTED' ? (
+                  <StatusPill tone="danger" dot>Rejected</StatusPill>
+                ) : (
+                  <StatusPill tone={jobDetail.isBoardActive ? 'success' : 'warning'} dot>
+                    {jobDetail.isBoardActive ? 'Approved · Live' : 'Approved · Paused'}
+                  </StatusPill>
+                )}
                 <StatusPill tone="info">{jobDetail.applicationMode}</StatusPill>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {jobDetail.approvalStatus !== 'APPROVED' && (
+                  <ActionButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => void updateJobApproval(jobDetail.id, 'APPROVED')}
+                  >
+                    Approve & Unlock Recruiter
+                  </ActionButton>
+                )}
+                {jobDetail.approvalStatus !== 'REJECTED' && (
+                  <ActionButton
+                    variant="danger"
+                    size="sm"
+                    onClick={() => void updateJobApproval(jobDetail.id, 'REJECTED')}
+                  >
+                    Reject Job
+                  </ActionButton>
+                )}
               </div>
               <p className="mt-1 text-xs text-zinc-400">
                 {jobDetail.companyName} · {jobDetail.location || 'Remote'} ·{' '}
@@ -722,11 +782,15 @@ export function AdminRecruitersPanel({
                         {job._count.applications}
                       </td>
                       <td className="px-4 py-3">
-                        {expired ? (
+                        {job.approvalStatus === 'PENDING_APPROVAL' ? (
+                          <StatusPill tone="warning" dot>Pending Approval</StatusPill>
+                        ) : job.approvalStatus === 'REJECTED' ? (
+                          <StatusPill tone="danger" dot>Rejected</StatusPill>
+                        ) : expired ? (
                           <StatusPill tone="danger">Expired</StatusPill>
                         ) : job.isBoardActive ? (
                           <StatusPill tone="success" dot>
-                            Active
+                            Live
                           </StatusPill>
                         ) : (
                           <StatusPill tone="warning">Paused</StatusPill>

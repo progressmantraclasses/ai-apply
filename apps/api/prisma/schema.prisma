@@ -63,6 +63,12 @@ enum JobApplicationMode {
   OUR_PLATFORM
 }
 
+enum JobApprovalStatus {
+  APPROVED
+  PENDING_APPROVAL
+  REJECTED
+}
+
 enum AuthProvider {
   LOCAL
   GOOGLE
@@ -419,6 +425,12 @@ model Job {
   postedAt           DateTime?          @map("posted_at")
   expiresAt          DateTime?          @map("expires_at")
   isBoardActive      Boolean            @default(true) @map("is_board_active")
+  approvalStatus     JobApprovalStatus  @default(APPROVED) @map("approval_status")
+  approvedAt         DateTime?          @map("approved_at")
+  approvedByAdminId  String?            @map("approved_by_admin_id") @db.Uuid
+  approvalNotes      String?            @map("approval_notes") @db.Text
+  syncGroup          String?            @map("sync_group")
+  canonicalKey       String?            @unique @map("canonical_key")
   atsPlatform        String?            @map("ats_platform")
   communityFillCount Int                @default(0) @map("community_fill_count")
   lastFilledAt       DateTime?          @map("last_filled_at")
@@ -438,6 +450,9 @@ model Job {
   @@unique([sourceId, externalJobId])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([isBoardActive, expiresAt])
+  @@index([approvalStatus, isBoardActive])
+  @@index([syncGroup, createdAt(sort: Desc)])
+  @@index([postedAt(sort: Desc)])
   @@index([atsPlatform, isBoardActive])
   @@index([recruiterUserId, createdAt(sort: Desc)])
   @@map("jobs")

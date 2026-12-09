@@ -12,7 +12,11 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import type { JobDetails } from '@applypilot/shared-types';
-import { ADMIN_SYNC_ATS_PLATFORMS, CURATED_ATS_BOARD_TOKENS } from '@applypilot/config';
+import {
+  ADMIN_SYNC_ATS_PLATFORMS,
+  ADMIN_SYNC_ROLE_PRESETS,
+  CURATED_ATS_BOARD_TOKENS,
+} from '@applypilot/config';
 import { adminFetch } from '@/lib/admin-api';
 import { ActionButton, Panel, StatusPill } from './ui';
 
@@ -23,6 +27,9 @@ interface BulkSyncResponse {
   fetchedTotal: number;
   matchedCount: number;
   syncedCount?: number;
+  insertedCount?: number;
+  duplicateSkippedCount?: number;
+  inBatchDuplicatesRemoved?: number;
   jobs?: JobDetails[];
   boardBreakdown: Array<{
     platform: string;
@@ -51,9 +58,14 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
   const [scrapePlatform, setScrapePlatform] = useState('ALL_OPEN_FEEDS');
   const [careerUrlInput, setCareerUrlInput] = useState('');
   const [customTokens, setCustomTokens] = useState('');
+  const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
+  const [syncGroupInput, setSyncGroupInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [location, setLocation] = useState('');
   const [employmentType, setEmploymentType] = useState<'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT'>('ALL');
+  const [postedWithinDays, setPostedWithinDays] = useState<string>('');
+  const [postedAfter, setPostedAfter] = useState<string>('');
+  const [postedBefore, setPostedBefore] = useState<string>('');
   const [remoteOnly, setRemoteOnly] = useState(false);
   const [minSalary, setMinSalary] = useState('');
   const [maxJobs, setMaxJobs] = useState('100');
@@ -79,6 +91,18 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
       ? Object.values(CURATED_ATS_BOARD_TOKENS).flat()
       : CURATED_ATS_BOARD_TOKENS[scrapePlatform] || [];
 
+  const toggleCategory = (presetId: string) => {
+    setSelectedCategories((prev) => {
+      const next = prev.includes(presetId)
+        ? prev.filter((id) => id !== presetId)
+        : [...prev, presetId];
+      if (next.length > 0 && employmentType === 'ALL') {
+        setEmploymentType('INTERNSHIP');
+      }
+      return next;
+    });
+  };
+
   const buildPayload = () => {
     const parsedTokens = customTokens
       .split(',')
@@ -89,11 +113,16 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
       platform: scrapePlatform,
       ...(parsedTokens.length > 0 ? { boardTokens: parsedTokens } : {}),
       ...(careerUrlInput.trim() ? { careerUrl: careerUrlInput.trim() } : {}),
+      ...(selectedCategories.length > 0 ? { categories: selectedCategories } : {}),
+      ...(syncGroupInput.trim() ? { syncGroup: syncGroupInput.trim() } : {}),
       ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
       ...(location.trim() ? { location: location.trim() } : {}),
       remoteOnly,
       employmentType,
       ...(minSalary.trim() ? { minSalary: Number(minSalary.trim()) } : {}),
+      ...(postedWithinDays ? { postedWithinDays: Number(postedWithinDays) } : {}),
+      ...(postedAfter.trim() ? { postedAfter: postedAfter.trim() } : {}),
+      ...(postedBefore.trim() ? { postedBefore: postedBefore.trim() } : {}),
       maxJobs: Number(maxJobs || 100),
     };
   };
@@ -140,7 +169,7 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
       setSyncBreakdown(res);
       setNotice({
         tone: 'success',
-        text: `Scraped ${res.fetchedTotal} and synced ${res.syncedCount ?? 0} matching job(s) directly to Job Board!`,
+        text: `Scraped ${res.fetchedTotal} and synced ${res.insertedCount ?? res.syncedCount ?? 0} new job(s) (${res.duplicateSkippedCount ?? 0} duplicates skipped automatically)!`,
       });
       onSynced?.();
     } catch (err) {
@@ -162,13 +191,19 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
     setBusyMode('save-selected');
     setNotice(null);
     try {
-      const res = await adminFetch<{ syncedCount: number }>('/admin/jobs/sync-scraped', {
-        method: 'POST',
-        body: JSON.stringify({ jobs }),
-      });
+      const res = await adminFetch<{ syncedCount: number; insertedCount?: number; duplicateSkippedCount?: number }>(
+        '/admin/jobs/sync-scraped',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            jobs,
+            ...(syncGroupInput.trim() ? { syncGroup: syncGroupInput.trim() } : {}),
+          }),
+        },
+      );
       setNotice({
         tone: 'success',
-        text: `Synced ${res.syncedCount} selected scraped job(s) into the live Job Board!`,
+        text: `Synced ${res.insertedCount ?? res.syncedCount} new job(s) (${res.duplicateSkippedCount ?? 0} duplicates skipped)!`,
       });
       setPreviewData(null);
       onSynced?.();
@@ -256,6 +291,55 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
         </div>
 
         <form onSubmit={handleScrapePreview} className="space-y-4">
+          {/* Role Category Presets (Software Eng Intern, AI/ML, Mobile App, Data Analyst, Product Analyst, Product Intern) */}
+          <div className="rounded-md border border-zinc-800/90 bg-zinc-950/60 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-zinc-300">
+                Quick Internship / Role Category Filters (multi-select, zero-duplicate sync)
+              </span>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategories(ADMIN_SYNC_ROLE_PRESETS.map((p) => p.id));
+                    setEmploymentType('INTERNSHIP');
+                  }}
+                  className="text-sky-400 hover:underline"
+                >
+                  Select All Intern Roles
+                </button>
+                {selectedCategories.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategories([])}
+                    className="text-zinc-400 hover:text-white"
+                  >
+                    Clear ({selectedCategories.length})
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {ADMIN_SYNC_ROLE_PRESETS.map((preset) => {
+                const active = selectedCategories.includes(preset.id);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => toggleCategory(preset.id)}
+                    className={
+                      active
+                        ? 'rounded-full border border-emerald-500/60 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition'
+                        : 'rounded-full border border-zinc-800 bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200 transition'
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid gap-3 md:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">
@@ -276,13 +360,82 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
 
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">
-                Keywords / Skills (comma-separated)
+                Custom Keywords / Skills (comma-separated)
               </label>
               <input
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
-                placeholder="e.g. React, Backend, Intern, Python"
+                placeholder="e.g. Python, React, TensorFlow, SQL"
                 className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Custom Sync Group Label (optional — for group delete)
+              </label>
+              <input
+                value={syncGroupInput}
+                onChange={(e) => setSyncGroupInput(e.target.value)}
+                placeholder="Auto by role or e.g. Dec-2026 Intern Drive"
+                className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100"
+              />
+            </div>
+          </div>
+
+          {/* Date Range + Role Type + Location Filters */}
+          <div className="grid gap-3 md:grid-cols-5">
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Posted Date Window
+              </label>
+              <select
+                value={postedWithinDays}
+                onChange={(e) => {
+                  setPostedWithinDays(e.target.value);
+                  if (e.target.value) {
+                    setPostedAfter('');
+                    setPostedBefore('');
+                  }
+                }}
+                className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100"
+              >
+                <option value="">All Dates</option>
+                <option value="1">Last 24 Hours</option>
+                <option value="3">Last 3 Days</option>
+                <option value="7">Last 7 Days</option>
+                <option value="14">Last 14 Days</option>
+                <option value="30">Last 30 Days</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Posted From Date
+              </label>
+              <input
+                type="date"
+                value={postedAfter}
+                onChange={(e) => {
+                  setPostedAfter(e.target.value);
+                  if (e.target.value) setPostedWithinDays('');
+                }}
+                className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-zinc-400">
+                Posted To Date
+              </label>
+              <input
+                type="date"
+                value={postedBefore}
+                onChange={(e) => {
+                  setPostedBefore(e.target.value);
+                  if (e.target.value) setPostedWithinDays('');
+                }}
+                className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100"
               />
             </div>
 
@@ -293,13 +446,11 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
               <input
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                placeholder="e.g. India, Worldwide, Remote, Europe"
+                placeholder="e.g. India, Remote, Bengaluru"
                 className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100"
               />
             </div>
-          </div>
 
-          <div className="grid gap-3 md:grid-cols-4">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">
                 Employment Type
@@ -319,7 +470,9 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
                 <option value="CONTRACT">Contract Roles Only</option>
               </select>
             </div>
+          </div>
 
+          <div className="grid gap-3 md:grid-cols-3">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-zinc-400">
                 Min Salary / Stipend (optional)

@@ -17,10 +17,17 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Prisma } from '@prisma/client';
 import type { BillingCycle, PlanCode } from '@applypilot/shared-types';
-import { ADMIN_SYNC_ATS_PLATFORMS, CURATED_ATS_BOARD_TOKENS, resolvePlanPricing } from '@applypilot/config';
 import {
+  ADMIN_SYNC_ATS_PLATFORMS,
+  ADMIN_SYNC_ROLE_PRESETS,
+  CURATED_ATS_BOARD_TOKENS,
+  resolvePlanPricing,
+} from '@applypilot/config';
+import {
+  adminBulkDeleteJobsSchema,
   adminBulkSyncAtsSchema,
   adminGrantPlanSchema,
+  adminJobApprovalSchema,
   adminSyncAtsSchema,
   adminSyncScrapedJobsSchema,
   adminUpdateJobSchema,
@@ -1182,46 +1189,67 @@ export class AdminService {
     };
   }
 
-  async listAdminJobs(params: {
-    page?: number | string;
-    limit?: number | string;
+  private buildAdminJobWhere(params: {
     q?: string;
     atsPlatform?: string;
     status?: string;
+    approvalStatus?: string;
+    syncGroup?: string;
     applicationMode?: string;
     feed?: string;
-  }) {
-    const started = Date.now();
-    const page = Math.max(1, Number(params.page || 1));
-    const limit = clampLimit(params.limit, 15, 50);
-    const q = params.q?.trim();
+    dateField?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    olderThanDays?: number;
+    jobIds?: string[];
+  }): Prisma.JobWhereInput {
     const now = new Date();
-
+    const q = params.q?.trim();
     const conditions: Prisma.JobWhereInput[] = [];
+
+    if (params.jobIds && params.jobIds.length > 0) {
+      conditions.push({ id: { in: params.jobIds } });
+    }
     if (q) {
       conditions.push({
         OR: [
           { title: { contains: q, mode: 'insensitive' } },
           { companyName: { contains: q, mode: 'insensitive' } },
           { location: { contains: q, mode: 'insensitive' } },
+          { syncGroup: { contains: q, mode: 'insensitive' } },
         ],
       });
     }
     if (params.atsPlatform?.trim()) {
       conditions.push({ atsPlatform: params.atsPlatform.trim().toUpperCase() });
     }
+    if (params.syncGroup?.trim() && params.syncGroup !== 'ALL') {
+      conditions.push({ syncGroup: params.syncGroup.trim() });
+    }
     if (params.applicationMode === 'OUR_PLATFORM' || params.applicationMode === 'EXTERNAL_PORTAL') {
       conditions.push({ applicationMode: params.applicationMode });
+    }
+    if (
+      params.approvalStatus === 'APPROVED' ||
+      params.approvalStatus === 'PENDING_APPROVAL' ||
+      params.approvalStatus === 'REJECTED'
+    ) {
+      conditions.push({ approvalStatus: params.approvalStatus });
     }
     if (params.status === 'ACTIVE') {
       conditions.push({
         isBoardActive: true,
+        approvalStatus: 'APPROVED',
         OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
       });
     } else if (params.status === 'EXPIRED') {
       conditions.push({ expiresAt: { lte: now } });
     } else if (params.status === 'PAUSED') {
-      conditions.push({ isBoardActive: false });
+      conditions.push({ isBoardActive: false, approvalStatus: 'APPROVED' });
+    } else if (params.status === 'PENDING_APPROVAL') {
+      conditions.push({ approvalStatus: 'PENDING_APPROVAL' });
+    } else if (params.status === 'REJECTED') {
+      conditions.push({ approvalStatus: 'REJECTED' });
     }
 
     if (params.feed === 'RECRUITER') {
@@ -1232,27 +1260,79 @@ export class AdminService {
       conditions.push({ recruiterUserId: null, source: { sourceType: { not: 'MANUAL' } } });
     }
 
-    const where: Prisma.JobWhereInput = conditions.length ? { AND: conditions } : {};
+    const col = params.dateField === 'postedAt' ? 'postedAt' : 'createdAt';
+    const range: Prisma.DateTimeFilter = {};
+    if (params.dateFrom?.trim()) {
+      const fromTs = Date.parse(params.dateFrom.trim());
+      if (Number.isFinite(fromTs)) range.gte = new Date(fromTs);
+    }
+    if (params.dateTo?.trim()) {
+      const raw = params.dateTo.trim();
+      const iso = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? `${raw}T23:59:59.999Z` : raw;
+      const toTs = Date.parse(iso);
+      if (Number.isFinite(toTs)) range.lte = new Date(toTs);
+    }
+    if (typeof params.olderThanDays === 'number' && Number.isFinite(params.olderThanDays)) {
+      const cutoff = new Date(Date.now() - params.olderThanDays * 24 * 60 * 60 * 1000);
+      range.lt = cutoff;
+    }
+    if (Object.keys(range).length > 0) {
+      conditions.push({ [col]: range });
+    }
 
-    const [items, total, activeCount, expiredCount, recruiterCount] = await Promise.all([
-      this.prisma.job.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          source: { select: { name: true, sourceType: true } },
-          recruiter: { select: { id: true, email: true, companyDomain: true, companyName: true } },
-          _count: { select: { applications: true, automationSessions: true } },
-        },
-      }),
-      this.prisma.job.count({ where }),
-      this.prisma.job.count({
-        where: { isBoardActive: true, OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
-      }),
-      this.prisma.job.count({ where: { expiresAt: { lte: now } } }),
-      this.prisma.job.count({ where: { recruiterUserId: { not: null } } }),
-    ]);
+    return conditions.length ? { AND: conditions } : {};
+  }
+
+  async listAdminJobs(params: {
+    page?: number | string;
+    limit?: number | string;
+    q?: string;
+    atsPlatform?: string;
+    status?: string;
+    approvalStatus?: string;
+    syncGroup?: string;
+    applicationMode?: string;
+    feed?: string;
+    dateField?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }) {
+    const started = Date.now();
+    const page = Math.max(1, Number(params.page || 1));
+    const limit = clampLimit(params.limit, 15, 50);
+    const now = new Date();
+    const where = this.buildAdminJobWhere(params);
+
+    const [items, total, activeCount, expiredCount, recruiterCount, pendingApprovalCount, groupRows] =
+      await Promise.all([
+        this.prisma.job.findMany({
+          where,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: (page - 1) * limit,
+          take: limit,
+          include: {
+            source: { select: { name: true, sourceType: true } },
+            recruiter: { select: { id: true, email: true, companyDomain: true, companyName: true } },
+            _count: { select: { applications: true, automationSessions: true } },
+          },
+        }),
+        this.prisma.job.count({ where }),
+        this.prisma.job.count({
+          where: {
+            isBoardActive: true,
+            approvalStatus: 'APPROVED',
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+        }),
+        this.prisma.job.count({ where: { expiresAt: { lte: now } } }),
+        this.prisma.job.count({ where: { recruiterUserId: { not: null } } }),
+        this.prisma.job.count({ where: { approvalStatus: 'PENDING_APPROVAL' } }),
+        this.prisma.job.groupBy({
+          by: ['syncGroup'],
+          where: { syncGroup: { not: null } },
+          _count: { _all: true },
+        }),
+      ]);
 
     return {
       items,
@@ -1260,7 +1340,13 @@ export class AdminService {
       page,
       limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
-      stats: { activeCount, expiredCount, recruiterCount },
+      stats: { activeCount, expiredCount, recruiterCount, pendingApprovalCount },
+      facets: {
+        syncGroups: groupRows
+          .filter((g) => Boolean(g.syncGroup))
+          .map((g) => ({ name: g.syncGroup as string, count: g._count._all }))
+          .sort((a, b) => b.count - a.count),
+      },
       queryTimeMs: Date.now() - started,
     };
   }
@@ -1317,7 +1403,10 @@ export class AdminService {
       salaryMax?: number | null;
       currency?: string | null;
       atsPlatform?: string | null;
+      syncGroup?: string | null;
       isBoardActive?: boolean;
+      approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED';
+      approvalNotes?: string | null;
       applicationMode?: 'OUR_PLATFORM' | 'EXTERNAL_PORTAL';
       applicationUrl?: string;
       expiresAt?: string | null;
@@ -1333,6 +1422,19 @@ export class AdminService {
           : null
         : undefined;
 
+    const approvalPatch: Prisma.JobUpdateInput =
+      dto.approvalStatus !== undefined
+        ? {
+            approvalStatus: dto.approvalStatus,
+            ...(dto.approvalStatus === 'APPROVED'
+              ? {
+                  approvedAt: existing.approvedAt ?? new Date(),
+                  isBoardActive: dto.isBoardActive ?? true,
+                }
+              : { isBoardActive: false }),
+          }
+        : {};
+
     const updated = await this.prisma.job.update({
       where: { id: jobId },
       data: {
@@ -1346,10 +1448,15 @@ export class AdminService {
         ...(dto.salaryMax !== undefined ? { salaryMax: dto.salaryMax } : {}),
         ...(dto.currency !== undefined ? { currency: dto.currency } : {}),
         ...(dto.atsPlatform !== undefined ? { atsPlatform: dto.atsPlatform } : {}),
-        ...(dto.isBoardActive !== undefined ? { isBoardActive: dto.isBoardActive } : {}),
+        ...(dto.syncGroup !== undefined ? { syncGroup: dto.syncGroup } : {}),
+        ...(dto.isBoardActive !== undefined && dto.approvalStatus === undefined
+          ? { isBoardActive: dto.isBoardActive }
+          : {}),
+        ...(dto.approvalNotes !== undefined ? { approvalNotes: dto.approvalNotes } : {}),
         ...(dto.applicationMode !== undefined ? { applicationMode: dto.applicationMode } : {}),
         ...(dto.applicationUrl !== undefined ? { applicationUrl: dto.applicationUrl } : {}),
         ...(parsedExpires !== undefined ? { expiresAt: parsedExpires } : {}),
+        ...approvalPatch,
       },
       include: {
         source: { select: { name: true, sourceType: true } },
@@ -1358,6 +1465,90 @@ export class AdminService {
     });
     await this.invalidateGodViewCache();
     return updated;
+  }
+
+  async approveOrRejectAdminJob(
+    adminUserId: string,
+    jobId: string,
+    dto: {
+      approvalStatus: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED';
+      approvalNotes?: string | null;
+      activateBoard?: boolean;
+    },
+  ) {
+    const existing = await this.prisma.job.findUnique({ where: { id: jobId } });
+    if (!existing) throw new NotFoundException('Job not found');
+
+    const now = new Date();
+    const isApproved = dto.approvalStatus === 'APPROVED';
+    const notExpired = !existing.expiresAt || existing.expiresAt.getTime() > now.getTime();
+
+    const updated = await this.prisma.job.update({
+      where: { id: jobId },
+      data: {
+        approvalStatus: dto.approvalStatus,
+        approvedAt: isApproved ? now : null,
+        approvedByAdminId: isApproved ? adminUserId : null,
+        ...(dto.approvalNotes !== undefined ? { approvalNotes: dto.approvalNotes?.trim() || null } : {}),
+        isBoardActive: isApproved ? (dto.activateBoard ?? notExpired) : false,
+      },
+      include: {
+        source: { select: { name: true, sourceType: true } },
+        recruiter: { select: { id: true, email: true, companyDomain: true, companyName: true } },
+        _count: { select: { applications: true, automationSessions: true } },
+      },
+    });
+    await this.invalidateGodViewCache();
+    return updated;
+  }
+
+  async bulkDeleteAdminJobs(dto: {
+    syncGroup?: string;
+    atsPlatform?: string;
+    feed?: 'ALL' | 'RECRUITER' | 'EXTENSION' | 'ATS_SYNC';
+    status?: 'ALL' | 'ACTIVE' | 'EXPIRED' | 'PAUSED' | 'PENDING_APPROVAL' | 'REJECTED';
+    approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED';
+    dateField?: 'createdAt' | 'postedAt';
+    dateFrom?: string;
+    dateTo?: string;
+    olderThanDays?: number;
+    jobIds?: string[];
+    dryRun?: boolean;
+  }) {
+    const hasFilter =
+      Boolean(dto.syncGroup?.trim() && dto.syncGroup !== 'ALL') ||
+      Boolean(dto.atsPlatform?.trim()) ||
+      Boolean(dto.feed && dto.feed !== 'ALL') ||
+      Boolean(dto.status && dto.status !== 'ALL') ||
+      Boolean(dto.approvalStatus) ||
+      Boolean(dto.dateFrom?.trim()) ||
+      Boolean(dto.dateTo?.trim()) ||
+      dto.olderThanDays !== undefined ||
+      Boolean(dto.jobIds && dto.jobIds.length > 0);
+
+    if (!hasFilter) {
+      throw new BadRequestException(
+        'Select at least one group, feed, status, date range, or job ID filter before bulk deleting.',
+      );
+    }
+
+    const where = this.buildAdminJobWhere(dto);
+    if (dto.dryRun) {
+      const [matchedCount, sample] = await Promise.all([
+        this.prisma.job.count({ where }),
+        this.prisma.job.findMany({
+          where,
+          take: 5,
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, title: true, companyName: true, syncGroup: true, createdAt: true },
+        }),
+      ]);
+      return { dryRun: true, matchedCount, deletedCount: 0, sample };
+    }
+
+    const res = await this.prisma.job.deleteMany({ where });
+    await this.invalidateGodViewCache();
+    return { dryRun: false, deletedCount: res.count, matchedCount: res.count };
   }
 
   async deleteAdminJob(jobId: string) {
@@ -1373,6 +1564,7 @@ export class AdminService {
     boardToken?: string;
     careerUrl?: string;
     companyName?: string;
+    syncGroup?: string;
   }) {
     if (!this.jobsService) {
       throw new BadRequestException('Jobs sync service unavailable.');
@@ -1387,10 +1579,15 @@ export class AdminService {
     boardTokens?: string[];
     careerUrl?: string;
     keyword?: string;
+    categories?: string[];
+    syncGroup?: string;
     location?: string;
     remoteOnly?: boolean;
     employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
     minSalary?: number;
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
     maxJobs?: number;
   }) {
     if (!this.jobsService) {
@@ -1406,10 +1603,15 @@ export class AdminService {
     boardTokens?: string[];
     careerUrl?: string;
     keyword?: string;
+    categories?: string[];
+    syncGroup?: string;
     location?: string;
     remoteOnly?: boolean;
     employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
     minSalary?: number;
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
     maxJobs?: number;
   }) {
     if (!this.jobsService) {
@@ -1418,11 +1620,11 @@ export class AdminService {
     return this.jobsService.scrapePreview(dto);
   }
 
-  async syncScrapedJobsList(jobs: JobDetails[]) {
+  async syncScrapedJobsList(jobs: JobDetails[], syncGroup?: string) {
     if (!this.jobsService) {
       throw new BadRequestException('Jobs sync service unavailable.');
     }
-    const res = await this.jobsService.saveScrapedJobs(jobs);
+    const res = await this.jobsService.saveScrapedJobs(jobs, syncGroup);
     await this.invalidateGodViewCache();
     return res;
   }
@@ -1477,6 +1679,7 @@ export class AdminService {
               applicationMode: true,
               salaryMin: true,
               isBoardActive: true,
+              approvalStatus: true,
               expiresAt: true,
               _count: { select: { applications: true } },
             },
@@ -1816,6 +2019,7 @@ export class AdminController {
       excluded: ['INTERNSHALA'],
       platforms: ADMIN_SYNC_ATS_PLATFORMS,
       curatedBoards: CURATED_ATS_BOARD_TOKENS,
+      rolePresets: ADMIN_SYNC_ROLE_PRESETS,
     };
   }
 
@@ -1826,8 +2030,13 @@ export class AdminController {
     @Query('q') q?: string,
     @Query('atsPlatform') atsPlatform?: string,
     @Query('status') status?: string,
+    @Query('approvalStatus') approvalStatus?: string,
+    @Query('syncGroup') syncGroup?: string,
     @Query('applicationMode') applicationMode?: string,
     @Query('feed') feed?: string,
+    @Query('dateField') dateField?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
   ) {
     return this.adminService.listAdminJobs({
       page,
@@ -1835,8 +2044,13 @@ export class AdminController {
       q,
       atsPlatform,
       status,
+      approvalStatus,
+      syncGroup,
       applicationMode,
       feed,
+      dateField,
+      dateFrom,
+      dateTo,
     });
   }
 
@@ -1854,6 +2068,36 @@ export class AdminController {
     return this.adminService.updateAdminJob(id, body);
   }
 
+  @Patch('jobs/:id/approval')
+  approveJob(
+    @CurrentUser() admin: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(adminJobApprovalSchema))
+    body: { approvalStatus: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED'; approvalNotes?: string | null; activateBoard?: boolean },
+  ) {
+    return this.adminService.approveOrRejectAdminJob(admin.userId, id, body);
+  }
+
+  @Post('jobs/bulk-delete')
+  bulkDeleteJobs(
+    @Body(new ZodValidationPipe(adminBulkDeleteJobsSchema))
+    body: {
+      syncGroup?: string;
+      atsPlatform?: string;
+      feed?: 'ALL' | 'RECRUITER' | 'EXTENSION' | 'ATS_SYNC';
+      status?: 'ALL' | 'ACTIVE' | 'EXPIRED' | 'PAUSED' | 'PENDING_APPROVAL' | 'REJECTED';
+      approvalStatus?: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED';
+      dateField?: 'createdAt' | 'postedAt';
+      dateFrom?: string;
+      dateTo?: string;
+      olderThanDays?: number;
+      jobIds?: string[];
+      dryRun?: boolean;
+    },
+  ) {
+    return this.adminService.bulkDeleteAdminJobs(body);
+  }
+
   @Delete('jobs/:id')
   deleteJob(@Param('id') id: string) {
     return this.adminService.deleteAdminJob(id);
@@ -1862,7 +2106,7 @@ export class AdminController {
   @Post('jobs/sync')
   syncJobs(
     @Body(new ZodValidationPipe(adminSyncAtsSchema))
-    body: { platform: string; boardToken?: string; careerUrl?: string; companyName?: string },
+    body: { platform: string; boardToken?: string; careerUrl?: string; companyName?: string; syncGroup?: string },
   ) {
     return this.adminService.syncJobsFromAts(body);
   }
@@ -1875,10 +2119,15 @@ export class AdminController {
       boardTokens?: string[];
       careerUrl?: string;
       keyword?: string;
+      categories?: string[];
+      syncGroup?: string;
       location?: string;
       remoteOnly?: boolean;
       employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
       minSalary?: number;
+      postedAfter?: string;
+      postedBefore?: string;
+      postedWithinDays?: number;
       maxJobs?: number;
     },
   ) {
@@ -1893,10 +2142,15 @@ export class AdminController {
       boardTokens?: string[];
       careerUrl?: string;
       keyword?: string;
+      categories?: string[];
+      syncGroup?: string;
       location?: string;
       remoteOnly?: boolean;
       employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
       minSalary?: number;
+      postedAfter?: string;
+      postedBefore?: string;
+      postedWithinDays?: number;
       maxJobs?: number;
     },
   ) {
@@ -1906,9 +2160,9 @@ export class AdminController {
   @Post('jobs/sync-scraped')
   syncScraped(
     @Body(new ZodValidationPipe(adminSyncScrapedJobsSchema))
-    body: { jobs: JobDetails[] },
+    body: { jobs: JobDetails[]; syncGroup?: string },
   ) {
-    return this.adminService.syncScrapedJobsList(body.jobs);
+    return this.adminService.syncScrapedJobsList(body.jobs, body.syncGroup);
   }
 
   @Get('recruiters')

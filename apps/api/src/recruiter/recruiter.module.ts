@@ -305,9 +305,11 @@ export class RecruiterService {
         applicationMode: dto.applicationMode,
         applicationUrl: appUrl,
         atsPlatform: 'RECRUITER_DIRECT',
+        syncGroup: 'Recruiter Direct',
+        approvalStatus: 'PENDING_APPROVAL',
         postedAt: new Date(),
         expiresAt: parsedExpires,
-        isBoardActive: parsedExpires.getTime() > Date.now(),
+        isBoardActive: false,
         customQuestions: questions as unknown as Prisma.InputJsonValue,
         metadata: {
           postedByRecruiterEmail: recruiter.email,
@@ -336,7 +338,18 @@ export class RecruiterService {
     if (recruiter.role !== 'ADMIN' && job.recruiterUserId !== recruiter.id && !sameDomain) {
       throw new ForbiddenException('You can only manage jobs posted by your company.');
     }
-    return job;
+    return { job, actorRole: recruiter.role };
+  }
+
+  private assertJobApprovedForRecruiter(
+    job: { approvalStatus?: string | null },
+    actorRole: string,
+  ) {
+    if (actorRole !== 'ADMIN' && job.approvalStatus !== 'APPROVED') {
+      throw new ForbiddenException(
+        'This job is awaiting Admin approval (or was rejected). Deletion, live changes, and applicant access are enabled only after Admin approves the job on the Job Board.',
+      );
+    }
   }
 
   async updateJob(
@@ -358,7 +371,8 @@ export class RecruiterService {
       customQuestions?: CustomQuestionField[] | null;
     },
   ) {
-    await this.verifyJobOwnership(userId, jobId);
+    const { job, actorRole } = await this.verifyJobOwnership(userId, jobId);
+    this.assertJobApprovedForRecruiter(job, actorRole);
     if (dto.salaryMin !== undefined && dto.salaryMin < MIN_RECRUITER_STIPEND_INR) {
       throw new BadRequestException(
         `Minimum stipend / salary must be at least ₹${MIN_RECRUITER_STIPEND_INR.toLocaleString('en-IN')}.`,
@@ -400,13 +414,15 @@ export class RecruiterService {
   }
 
   async deleteJob(userId: string, jobId: string) {
-    await this.verifyJobOwnership(userId, jobId);
+    const { job, actorRole } = await this.verifyJobOwnership(userId, jobId);
+    this.assertJobApprovedForRecruiter(job, actorRole);
     await this.prisma.job.delete({ where: { id: jobId } });
     return { deleted: true, id: jobId };
   }
 
   async getJobApplicants(userId: string, jobId: string) {
-    const job = await this.verifyJobOwnership(userId, jobId);
+    const { job, actorRole } = await this.verifyJobOwnership(userId, jobId);
+    this.assertJobApprovedForRecruiter(job, actorRole);
     const applications = await this.prisma.application.findMany({
       where: { jobId },
       orderBy: { createdAt: 'desc' },
@@ -549,10 +565,11 @@ export class RecruiterService {
     }> = [];
 
     const jobsBreakdown = jobs.map((job) => {
+      const approved = job.approvalStatus === 'APPROVED';
       let jobScoreSum = 0;
       const perStatus: Record<string, number> = {};
 
-      for (const app of job.applications) {
+      for (const app of approved ? job.applications : []) {
         totalApplicants += 1;
         statusBreakdown[app.status] = (statusBreakdown[app.status] ?? 0) + 1;
         perStatus[app.status] = (perStatus[app.status] ?? 0) + 1;
@@ -584,11 +601,12 @@ export class RecruiterService {
         });
       }
 
-      const count = job.applications.length;
+      const count = approved ? job.applications.length : 0;
       return {
         id: job.id,
         title: job.title,
         companyName: job.companyName,
+        approvalStatus: job.approvalStatus,
         applicationMode: job.applicationMode,
         salaryMin: job.salaryMin,
         customQuestionsCount: Array.isArray(job.customQuestions) ? job.customQuestions.length : 0,
@@ -604,7 +622,10 @@ export class RecruiterService {
     recentApplicants.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     const activeJobs = jobs.filter(
-      (j) => j.isBoardActive && (!j.expiresAt || j.expiresAt.getTime() > now.getTime()),
+      (j) =>
+        j.approvalStatus === 'APPROVED' &&
+        j.isBoardActive &&
+        (!j.expiresAt || j.expiresAt.getTime() > now.getTime()),
     ).length;
     const progressedCount =
       (statusBreakdown.SHORTLISTED ?? 0) +
@@ -632,7 +653,8 @@ export class RecruiterService {
   async updateApplicantStatus(userId: string, applicationId: string, status: string) {
     const app = await this.prisma.application.findUnique({ where: { id: applicationId } });
     if (!app) throw new NotFoundException('Application not found');
-    await this.verifyJobOwnership(userId, app.jobId);
+    const { job, actorRole } = await this.verifyJobOwnership(userId, app.jobId);
+    this.assertJobApprovedForRecruiter(job, actorRole);
     return this.prisma.application.update({
       where: { id: applicationId },
       data: { status: status as never },

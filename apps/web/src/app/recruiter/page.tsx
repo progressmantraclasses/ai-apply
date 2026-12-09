@@ -19,7 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { CustomQuestionField, JobApplicationMode } from '@applypilot/shared-types';
+import type { CustomQuestionField, JobApplicationMode, JobApprovalStatus } from '@applypilot/shared-types';
 import { MIN_RECRUITER_STIPEND_INR } from '@applypilot/config';
 import { AppGate } from '@/components/app-gate';
 import { useAuth } from '@/components/providers';
@@ -42,6 +42,8 @@ interface RecruiterJobRow {
   applicationUrl: string;
   atsPlatform: string | null;
   isBoardActive: boolean;
+  approvalStatus?: JobApprovalStatus;
+  approvalNotes?: string | null;
   expiresAt: string | null;
   createdAt: string;
   customQuestions?: CustomQuestionField[] | null;
@@ -128,6 +130,7 @@ interface RecruiterAnalyticsResponse {
     id: string;
     title: string;
     companyName: string;
+    approvalStatus?: JobApprovalStatus;
     applicationMode: string;
     salaryMin: number | null;
     customQuestionsCount: number;
@@ -336,7 +339,9 @@ function RecruiterWorkspace() {
       resetForm();
       setFeedback({
         tone: 'green',
-        text: editingJob ? 'Job & screening form updated.' : 'Job published to ApplyPilot Job Board!',
+        text: editingJob
+          ? 'Job & screening form updated.'
+          : 'Submitted for Admin approval! Once Admin approves this job on the Job Board, it will go live to candidates and unlock Applicant Screening & Job Management.',
       });
       void queryClient.invalidateQueries({ queryKey: ['recruiter-jobs'] });
       void queryClient.invalidateQueries({ queryKey: ['recruiter-analytics'] });
@@ -559,6 +564,7 @@ function RecruiterWorkspace() {
                     {data.items.map((job) => {
                       const expired = Boolean(job.expiresAt && new Date(job.expiresAt).getTime() <= Date.now());
                       const qCount = Array.isArray(job.customQuestions) ? job.customQuestions.length : 0;
+                      const isApproved = (job.approvalStatus ?? 'APPROVED') === 'APPROVED';
                       return (
                         <tr key={job.id}>
                           <td className="py-3 pl-4 pr-3">
@@ -566,6 +572,11 @@ function RecruiterWorkspace() {
                             <div className="text-xs text-muted-foreground">
                               {job.companyName} · {job.location || 'Remote'} · {job.employmentType || 'Role'}
                             </div>
+                            {job.approvalNotes && job.approvalStatus === 'REJECTED' && (
+                              <div className="mt-0.5 text-[11px] text-red-500">
+                                Admin note: {job.approvalNotes}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 pr-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                             ₹{job.salaryMin ? job.salaryMin.toLocaleString('en-IN') : '—'}
@@ -590,21 +601,31 @@ function RecruiterWorkspace() {
                             <Button
                               size="sm"
                               variant="outline"
+                              disabled={!isApproved}
+                              title={
+                                isApproved
+                                  ? 'Inspect and analyze applicants'
+                                  : 'Unlocks after Admin approves this job on the Job Board'
+                              }
                               onClick={() => {
                                 setAppStatusFilter('ALL');
                                 setApplicantsModalJobId(job.id);
                               }}
                             >
                               <Users className="h-3.5 w-3.5" />
-                              Analyze ({job._count?.applications ?? 0})
+                              {isApproved ? `Analyze (${job._count?.applications ?? 0})` : 'Locked'}
                             </Button>
                           </td>
                           <td className="py-3 pr-3 text-xs">
-                            {expired ? (
+                            {job.approvalStatus === 'PENDING_APPROVAL' ? (
+                              <Badge tone="amber">Pending Admin Approval</Badge>
+                            ) : job.approvalStatus === 'REJECTED' ? (
+                              <Badge tone="red">Rejected by Admin</Badge>
+                            ) : expired ? (
                               <Badge tone="red">Expired</Badge>
                             ) : job.isBoardActive ? (
                               <Badge tone="green">
-                                Active{job.expiresAt ? ` · til ${job.expiresAt.slice(0, 10)}` : ''}
+                                Approved · Live{job.expiresAt ? ` · til ${job.expiresAt.slice(0, 10)}` : ''}
                               </Badge>
                             ) : (
                               <Badge tone="amber">Paused</Badge>
@@ -612,12 +633,28 @@ function RecruiterWorkspace() {
                           </td>
                           <td className="py-3 pr-4 text-right">
                             <div className="flex justify-end gap-1.5">
-                              <Button size="sm" variant="ghost" onClick={() => openEdit(job)}>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                disabled={!isApproved}
+                                title={
+                                  isApproved
+                                    ? 'Edit job'
+                                    : 'Unlocks after Admin approves this job on the Job Board'
+                                }
+                                onClick={() => openEdit(job)}
+                              >
                                 <Edit3 className="h-3.5 w-3.5" />
                               </Button>
                               <Button
                                 size="sm"
                                 variant="ghost"
+                                disabled={!isApproved}
+                                title={
+                                  isApproved
+                                    ? 'Delete job'
+                                    : 'Deletion unlocks only after Admin approves this job'
+                                }
                                 onClick={() => {
                                   if (confirm(`Delete "${job.title}"?`)) {
                                     deleteJobMutation.mutate(job.id);
@@ -782,12 +819,15 @@ function RecruiterWorkspace() {
                             <Button
                               size="sm"
                               variant="outline"
+                              disabled={(jb.approvalStatus ?? 'APPROVED') !== 'APPROVED'}
                               onClick={() => {
                                 setAppStatusFilter('ALL');
                                 setApplicantsModalJobId(jb.id);
                               }}
                             >
-                              Screen Candidates
+                              {(jb.approvalStatus ?? 'APPROVED') === 'APPROVED'
+                                ? 'Screen Candidates'
+                                : 'Pending Admin Approval'}
                             </Button>
                           </td>
                         </tr>

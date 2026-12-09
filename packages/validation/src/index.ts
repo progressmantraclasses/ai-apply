@@ -140,6 +140,8 @@ export const createJobSchema = z.object({
     .enum(['GREENHOUSE', 'LEVER', 'ASHBY', 'WORKDAY', 'LINKEDIN', 'MANUAL'])
     .optional(),
   atsPlatform: z.string().max(60).optional().nullable(),
+  syncGroup: z.string().max(120).optional().nullable(),
+  postedAt: z.string().optional().nullable(),
   expiresAt: z.string().optional().nullable(),
   capturedViaExtension: z.boolean().optional(),
   externalJobId: z.string().optional(),
@@ -391,11 +393,34 @@ export const adminUpdateJobSchema = z.object({
   salaryMax: z.number().int().nonnegative().optional().nullable(),
   currency: z.string().max(10).optional().nullable(),
   atsPlatform: z.string().max(60).optional().nullable(),
+  syncGroup: z.string().max(120).optional().nullable(),
   isBoardActive: z.boolean().optional(),
+  approvalStatus: z.enum(['APPROVED', 'PENDING_APPROVAL', 'REJECTED']).optional(),
+  approvalNotes: z.string().max(1000).optional().nullable(),
   applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
   applicationUrl: z.string().url().optional(),
   expiresAt: z.string().optional().nullable(),
   customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
+});
+
+export const adminJobApprovalSchema = z.object({
+  approvalStatus: z.enum(['APPROVED', 'PENDING_APPROVAL', 'REJECTED']),
+  approvalNotes: z.string().max(1000).optional().nullable(),
+  activateBoard: z.boolean().optional(),
+});
+
+export const adminBulkDeleteJobsSchema = z.object({
+  syncGroup: z.string().max(120).optional(),
+  atsPlatform: z.string().max(60).optional(),
+  feed: z.enum(['ALL', 'RECRUITER', 'EXTENSION', 'ATS_SYNC']).optional(),
+  status: z.enum(['ALL', 'ACTIVE', 'EXPIRED', 'PAUSED', 'PENDING_APPROVAL', 'REJECTED']).optional(),
+  approvalStatus: z.enum(['APPROVED', 'PENDING_APPROVAL', 'REJECTED']).optional(),
+  dateField: z.enum(['createdAt', 'postedAt']).default('createdAt'),
+  dateFrom: z.string().max(40).optional(),
+  dateTo: z.string().max(40).optional(),
+  olderThanDays: z.number().int().min(0).max(3650).optional(),
+  jobIds: z.array(z.string().uuid()).max(500).optional(),
+  dryRun: z.boolean().optional(),
 });
 
 export const adminSyncAtsSchema = z.object({
@@ -403,6 +428,7 @@ export const adminSyncAtsSchema = z.object({
   boardToken: z.string().max(150).optional(),
   careerUrl: z.string().url().optional().or(z.literal('')),
   companyName: z.string().max(150).optional(),
+  syncGroup: z.string().max(120).optional(),
 });
 
 export const adminBulkSyncAtsSchema = z.object({
@@ -410,13 +436,19 @@ export const adminBulkSyncAtsSchema = z.object({
   boardTokens: z.array(z.string().min(1).max(120)).max(50).optional(),
   careerUrl: z.string().url().optional().or(z.literal('')),
   keyword: z.string().max(180).optional(),
+  categories: z.array(z.string().min(1).max(60)).max(20).optional(),
+  syncGroup: z.string().max(120).optional(),
   location: z.string().max(180).optional(),
   remoteOnly: z.boolean().optional(),
   employmentType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).default('ALL'),
   minSalary: z.number().int().nonnegative().optional(),
+  postedAfter: z.string().max(40).optional(),
+  postedBefore: z.string().max(40).optional(),
+  postedWithinDays: z.number().int().min(1).max(365).optional(),
   maxJobs: z.number().int().min(1).max(500).default(150),
 });
 
 export const adminSyncScrapedJobsSchema = z.object({
   jobs: z.array(createJobSchema).min(1).max(500),
+  syncGroup: z.string().max(120).optional(),
 });

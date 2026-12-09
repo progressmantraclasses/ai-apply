@@ -382,3 +382,135 @@ export const CURATED_ATS_BOARD_TOKENS: Record<string, Array<{ token: string; com
     { token: 'workable', company: 'Workable' },
   ],
 };
+
+export interface SyncRolePreset {
+  id: string;
+  label: string;
+  defaultIntern: boolean;
+  keywords: string[];
+}
+
+export const ADMIN_SYNC_ROLE_PRESETS: SyncRolePreset[] = [
+  {
+    id: 'SWE_INTERN',
+    label: 'Software Engineering Intern',
+    defaultIntern: true,
+    keywords: [
+      'software engineer',
+      'software engineering',
+      'software developer',
+      'sde',
+      'swe',
+      'backend',
+      'frontend',
+      'full stack',
+      'fullstack',
+      'web developer',
+      'platform engineer',
+    ],
+  },
+  {
+    id: 'AIML_INTERN',
+    label: 'AI / ML Intern',
+    defaultIntern: true,
+    keywords: [
+      'ai/ml',
+      'ai ml',
+      'artificial intelligence',
+      'machine learning',
+      'deep learning',
+      'llm',
+      'genai',
+      'generative ai',
+      'nlp',
+      'computer vision',
+      'ml engineer',
+      'ai engineer',
+      'data scientist',
+    ],
+  },
+  {
+    id: 'MOBILE_APP_INTERN',
+    label: 'Mobile App Intern',
+    defaultIntern: true,
+    keywords: [
+      'mobile app',
+      'mobile engineer',
+      'mobile developer',
+      'android',
+      'ios',
+      'react native',
+      'flutter',
+      'swift',
+      'kotlin',
+    ],
+  },
+  {
+    id: 'DATA_ANALYST_INTERN',
+    label: 'Data Analyst Intern',
+    defaultIntern: true,
+    keywords: [
+      'data analyst',
+      'data analytics',
+      'business intelligence',
+      'bi analyst',
+      'sql analyst',
+      'analytics intern',
+      'data science',
+    ],
+  },
+  {
+    id: 'PRODUCT_ANALYST_INTERN',
+    label: 'Product Analyst Intern',
+    defaultIntern: true,
+    keywords: [
+      'product analyst',
+      'product analytics',
+      'growth analyst',
+      'decision scientist',
+    ],
+  },
+  {
+    id: 'PRODUCT_INTERN',
+    label: 'Product Intern',
+    defaultIntern: true,
+    keywords: [
+      'product intern',
+      'product management',
+      'associate product',
+      'apm',
+      'product manager',
+    ],
+  },
+];
+
+export function inferSyncGroup(
+  title: string,
+  description?: string | null,
+  explicitGroup?: string | null,
+  selectedCategoryIds?: string[],
+): string {
+  const explicit = explicitGroup?.trim();
+  if (explicit) return explicit;
+
+  const titleLower = (title || '').toLowerCase();
+  const hay = `${titleLower} ${(description || '').slice(0, 800).toLowerCase()}`;
+
+  const pool =
+    selectedCategoryIds && selectedCategoryIds.length > 0
+      ? ADMIN_SYNC_ROLE_PRESETS.filter((p) => selectedCategoryIds.includes(p.id))
+      : ADMIN_SYNC_ROLE_PRESETS;
+
+  // Check title first so e.g. "Product Analyst" matches before generic "Product Intern"
+  for (const preset of pool) {
+    if (preset.keywords.some((kw) => titleLower.includes(kw))) {
+      return preset.label;
+    }
+  }
+  for (const preset of pool) {
+    if (preset.keywords.some((kw) => hay.includes(kw))) {
+      return preset.label;
+    }
+  }
+  return 'General';
+}

@@ -216,7 +216,12 @@ export function App() {
     if (!inspected) {
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tab?.id && tab.url && !/^(chrome|edge|about|chrome-extension):/i.test(tab.url)) {
+        if (
+          tab?.id &&
+          tab.url &&
+          !/^(chrome|edge|about|devtools|view-source|chrome-extension):/i.test(tab.url) &&
+          !/^https:\/\/chromewebstore\.google\.com/i.test(tab.url)
+        ) {
           const res = await sendTabMessage<InspectResponse>(tab.id, { type: 'INSPECT_PAGE' });
           if (res) setInspected(res);
         }
@@ -292,7 +297,11 @@ export function App() {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) throw new Error('No active tab found');
 
-      if (tab.url && /^(chrome|edge|about|chrome-extension):/i.test(tab.url)) {
+      if (
+        tab.url &&
+        (/^(chrome|edge|about|devtools|view-source|chrome-extension):/i.test(tab.url) ||
+          /^https:\/\/chromewebstore\.google\.com/i.test(tab.url))
+      ) {
         setInspected({ supported: false, platform: 'UNKNOWN', url: tab.url });
         setScreen('UNSUPPORTED');
         return;
@@ -327,7 +336,15 @@ export function App() {
       setSavedJob(job);
       setScreen('JOB_DETECTED');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to inspect current page');
+      const msg = err instanceof Error ? err.message : 'Failed to inspect current page';
+      if (/cannot access contents of the page|manifest must request permission|cannot be scripted/i.test(msg)) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+        setInspected({ supported: false, platform: 'UNKNOWN', url: tab?.url || '' });
+        setScreen('UNSUPPORTED');
+        setError('This browser tab cannot be scripted directly. Switch to an open job posting or application form tab and retry.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }

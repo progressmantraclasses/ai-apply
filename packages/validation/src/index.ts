@@ -139,8 +139,25 @@ export const createJobSchema = z.object({
   sourcePlatform: z
     .enum(['GREENHOUSE', 'LEVER', 'ASHBY', 'WORKDAY', 'LINKEDIN', 'MANUAL'])
     .optional(),
+  atsPlatform: z.string().max(60).optional().nullable(),
+  expiresAt: z.string().optional().nullable(),
+  capturedViaExtension: z.boolean().optional(),
   externalJobId: z.string().optional(),
   metadata: z.record(z.unknown()).optional(),
+});
+
+export const recordExtensionFillSchema = z.object({
+  jobId: z.string().uuid().optional(),
+  url: z.string().url(),
+  title: z.string().min(1).max(250).optional(),
+  companyName: z.string().min(1).max(200).optional(),
+  description: z.string().optional(),
+  location: z.string().max(200).optional().nullable(),
+  employmentType: z.string().max(80).optional().nullable(),
+  workMode: z.string().max(80).optional().nullable(),
+  atsPlatform: z.string().max(60).optional().nullable(),
+  expiresAt: z.string().optional().nullable(),
+  filledCount: z.number().int().nonnegative().optional(),
 });
 
 export const importJobUrlSchema = z.object({
@@ -214,4 +231,130 @@ export const generateAnswerSchema = z.object({
   questionType: z.string().optional(),
   jobDescription: z.string().optional(),
   applicationId: z.string().uuid().optional(),
+});
+
+export const googleAuthSchema = z.object({
+  credential: z.string().min(20).optional(),
+  code: z.string().min(5).optional(),
+  redirectUri: z.string().url().optional(),
+});
+
+export const adminLoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+export const createCheckoutOrderSchema = z.object({
+  planCode: z.enum(['STARTER', 'PRO', 'MAX']),
+  billingCycle: z.enum(['MONTHLY', 'YEARLY', 'THREE_MONTH_PASS']),
+});
+
+export const verifyPaymentSchema = z.object({
+  orderId: z.string().min(3),
+  paymentId: z.string().optional(),
+  signature: z.string().optional(),
+  simulateSuccess: z.boolean().optional(),
+});
+
+export const adminUpdateUserSchema = z.object({
+  isActive: z.boolean().optional(),
+  role: z.enum(['USER', 'RECRUITER', 'ADMIN']).optional(),
+  displayName: z.string().max(120).optional().nullable(),
+});
+
+export const adminGrantPlanSchema = z.object({
+  planCode: z.enum(['FREE', 'STARTER', 'PRO', 'MAX']),
+  billingCycle: z.enum(['MONTHLY', 'YEARLY', 'THREE_MONTH_PASS']).default('MONTHLY'),
+  durationDays: z.number().int().min(1).max(3650).optional(),
+  notes: z.string().max(500).optional(),
+});
+
+export const recruiterAuthSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(6),
+  fullName: z.string().min(2).max(120).optional(),
+  companyName: z.string().min(2).max(150).optional(),
+});
+
+export const recruiterOtpRequestSchema = z.object({
+  email: z.string().email(),
+  purpose: z.enum(['login', 'register']).default('login'),
+});
+
+export const recruiterOtpVerifySchema = z.object({
+  email: z.string().email(),
+  otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit code'),
+  purpose: z.enum(['login', 'register']).default('login'),
+  fullName: z.string().min(2).max(120).optional(),
+  companyName: z.string().min(2).max(150).optional(),
+});
+
+export const recruiterPostJobSchema = z
+  .object({
+    title: z.string().min(2).max(240),
+    companyName: z.string().min(2).max(180).optional(),
+    description: z.string().min(10).max(20000),
+    location: z.string().max(180).optional().nullable(),
+    employmentType: z.string().max(80).optional().nullable(),
+    workMode: z.string().max(80).optional().nullable(),
+    salaryMin: z.number().int().min(20000, 'Minimum stipend / salary must be at least ₹20,000'),
+    salaryMax: z.number().int().min(20000).optional().nullable(),
+    currency: z.string().max(10).default('INR'),
+    applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).default('OUR_PLATFORM'),
+    applicationUrl: z.string().url().optional().nullable().or(z.literal('')),
+    expiresAt: z.string().optional().nullable(),
+  })
+  .refine(
+    (data) => data.applicationMode !== 'EXTERNAL_PORTAL' || Boolean(data.applicationUrl?.trim()),
+    { message: 'Company portal URL is required when Application Mode is External Portal', path: ['applicationUrl'] },
+  );
+
+export const recruiterUpdateJobSchema = z.object({
+  title: z.string().min(2).max(240).optional(),
+  companyName: z.string().min(2).max(180).optional(),
+  description: z.string().min(10).max(20000).optional(),
+  location: z.string().max(180).optional().nullable(),
+  employmentType: z.string().max(80).optional().nullable(),
+  workMode: z.string().max(80).optional().nullable(),
+  salaryMin: z.number().int().min(20000, 'Minimum stipend / salary must be at least ₹20,000').optional(),
+  salaryMax: z.number().int().min(20000).optional().nullable(),
+  isBoardActive: z.boolean().optional(),
+  applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
+  applicationUrl: z.string().url().optional().nullable().or(z.literal('')),
+  expiresAt: z.string().optional().nullable(),
+});
+
+export const adminUpdateJobSchema = z.object({
+  title: z.string().min(1).max(250).optional(),
+  companyName: z.string().min(1).max(200).optional(),
+  description: z.string().min(1).optional(),
+  location: z.string().max(200).optional().nullable(),
+  employmentType: z.string().max(80).optional().nullable(),
+  workMode: z.string().max(80).optional().nullable(),
+  salaryMin: z.number().int().nonnegative().optional().nullable(),
+  salaryMax: z.number().int().nonnegative().optional().nullable(),
+  currency: z.string().max(10).optional().nullable(),
+  atsPlatform: z.string().max(60).optional().nullable(),
+  isBoardActive: z.boolean().optional(),
+  applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
+  applicationUrl: z.string().url().optional(),
+  expiresAt: z.string().optional().nullable(),
+});
+
+export const adminSyncAtsSchema = z.object({
+  platform: z.string().min(2).max(60),
+  boardToken: z.string().max(150).optional(),
+  careerUrl: z.string().url().optional().or(z.literal('')),
+  companyName: z.string().max(150).optional(),
+});
+
+export const adminBulkSyncAtsSchema = z.object({
+  platform: z.string().min(2).max(60),
+  boardTokens: z.array(z.string().min(1).max(120)).max(50).optional(),
+  keyword: z.string().max(180).optional(),
+  location: z.string().max(180).optional(),
+  remoteOnly: z.boolean().optional(),
+  employmentType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).default('ALL'),
+  minSalary: z.number().int().nonnegative().optional(),
+  maxJobs: z.number().int().min(1).max(500).default(150),
 });

@@ -213,6 +213,9 @@ export function App() {
             ? res.jobDetails.description
             : `Job imported from ${res.jobDetails.applicationUrl}`,
         location: res.jobDetails.location ? res.jobDetails.location.slice(0, 190) : undefined,
+        atsPlatform: res.platform,
+        expiresAt: res.jobDetails.expiresAt ?? undefined,
+        capturedViaExtension: true,
       };
       const job = await extensionApi<JobDto>('/jobs', {
         method: 'POST',
@@ -573,6 +576,25 @@ export function App() {
         }
       }
 
+      if (combinedFill && combinedFill.filledCount > 0) {
+        void extensionApi('/jobs/record-extension-fill', {
+          method: 'POST',
+          body: JSON.stringify({
+            jobId: savedJob?.id,
+            url: tab.url || inspected?.jobDetails?.applicationUrl || '',
+            title: inspected?.jobDetails?.title,
+            companyName: inspected?.jobDetails?.companyName,
+            description: inspected?.jobDetails?.description,
+            location: inspected?.jobDetails?.location ?? null,
+            employmentType: inspected?.jobDetails?.employmentType ?? null,
+            workMode: inspected?.jobDetails?.workMode ?? null,
+            atsPlatform: inspected?.platform ?? null,
+            expiresAt: inspected?.jobDetails?.expiresAt ?? null,
+            filledCount: combinedFill.filledCount,
+          }),
+        }).catch(() => undefined);
+      }
+
       setFillResult(combinedFill);
       setStatusLog('');
       setScreen('REVIEW');
@@ -620,6 +642,24 @@ export function App() {
         answers,
       });
       if (res.error) throw new Error(res.error);
+      if (res.fillResult && res.fillResult.filledCount > 0 && tab.url) {
+        void extensionApi('/jobs/record-extension-fill', {
+          method: 'POST',
+          body: JSON.stringify({
+            jobId: savedJob?.id,
+            url: tab.url,
+            title: inspected?.jobDetails?.title,
+            companyName: inspected?.jobDetails?.companyName,
+            description: inspected?.jobDetails?.description,
+            location: inspected?.jobDetails?.location ?? null,
+            employmentType: inspected?.jobDetails?.employmentType ?? null,
+            workMode: inspected?.jobDetails?.workMode ?? null,
+            atsPlatform: inspected?.platform ?? null,
+            expiresAt: inspected?.jobDetails?.expiresAt ?? null,
+            filledCount: res.fillResult.filledCount,
+          }),
+        }).catch(() => undefined);
+      }
       setFillResult(res.fillResult ?? null);
       setScreen('REVIEW');
     } catch (err) {

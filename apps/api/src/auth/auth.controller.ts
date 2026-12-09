@@ -1,8 +1,13 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
+  adminLoginSchema,
   forgotPasswordSchema,
+  googleAuthSchema,
   loginSchema,
+  recruiterAuthSchema,
+  recruiterOtpRequestSchema,
+  recruiterOtpVerifySchema,
   refreshSchema,
   registerSchema,
   resetPasswordSchema,
@@ -25,6 +30,79 @@ export class AuthController {
   @Post('login')
   login(@Body(new ZodValidationPipe(loginSchema)) body: { email: string; password: string }) {
     return this.authService.login(body);
+  }
+
+  @Post('admin/login')
+  adminLogin(@Body(new ZodValidationPipe(adminLoginSchema)) body: { email: string; password: string }) {
+    return this.authService.adminLogin(body);
+  }
+
+  @Get('recruiter/check-domain')
+  checkRecruiterDomain(@Query('email') email: string) {
+    return this.authService.checkRecruiterDomain(email || '');
+  }
+
+  @Post('recruiter/auth')
+  recruiterAuth(
+    @Body(new ZodValidationPipe(recruiterAuthSchema))
+    body: { email: string; password: string; fullName?: string; companyName?: string },
+  ) {
+    return this.authService.recruiterAuth({ ...body, mode: 'auto' });
+  }
+
+  @Post('recruiter/login')
+  recruiterLogin(
+    @Body(new ZodValidationPipe(recruiterAuthSchema))
+    body: { email: string; password: string; fullName?: string; companyName?: string },
+  ) {
+    return this.authService.recruiterAuth({ ...body, mode: 'login' });
+  }
+
+  @Post('recruiter/register')
+  recruiterRegister(
+    @Body(new ZodValidationPipe(recruiterAuthSchema))
+    body: { email: string; password: string; fullName?: string; companyName?: string },
+  ) {
+    return this.authService.recruiterAuth({ ...body, mode: 'register' });
+  }
+
+  @Post('recruiter/otp/request')
+  requestRecruiterOtp(
+    @Body(new ZodValidationPipe(recruiterOtpRequestSchema))
+    body: { email: string; purpose?: 'login' | 'register' },
+  ) {
+    return this.authService.requestRecruiterOtp(body);
+  }
+
+  @Post('recruiter/otp/verify')
+  verifyRecruiterOtp(
+    @Body(new ZodValidationPipe(recruiterOtpVerifySchema))
+    body: {
+      email: string;
+      otp: string;
+      purpose?: 'login' | 'register';
+      fullName?: string;
+      companyName?: string;
+    },
+  ) {
+    return this.authService.verifyRecruiterOtp(body);
+  }
+
+  @Get('google/config')
+  googleConfig() {
+    return this.authService.getGoogleConfig();
+  }
+
+  @Post('google')
+  googleSignIn(
+    @Body(new ZodValidationPipe(googleAuthSchema))
+    body: {
+      credential?: string;
+      code?: string;
+      redirectUri?: string;
+    },
+  ) {
+    return this.authService.googleSignIn(body);
   }
 
   @Post('refresh')

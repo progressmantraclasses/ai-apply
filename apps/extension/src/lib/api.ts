@@ -20,6 +20,7 @@ export async function extensionApi<T>(
 ): Promise<T> {
   const { accessToken, refreshToken } = await getTokens();
   const headers = new Headers(options.headers);
+  headers.set('X-ApplyPilot-Client', 'extension');
   if (!headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

@@ -1,4 +1,4 @@
-import type { ATSSupportedPlatform, ApplicationStatus } from '@applypilot/shared-types';
+import type { ATSSupportedPlatform, ApplicationStatus, BillingCycle, PlanCode, PricingTierDto } from '@applypilot/shared-types';
 
 export const API_PREFIX = '/api/v1';
 
@@ -192,3 +192,201 @@ export const MATCH_WEIGHTS = {
   location: 0.15,
   employmentPreference: 0.1,
 } as const;
+
+export const PRICING_CATALOG: PricingTierDto[] = [
+  {
+    planCode: 'STARTER',
+    name: 'Starter',
+    tagline: 'Essential automation for active job & internship seekers',
+    monthlyInr: 49,
+    yearlyInr: 490,
+    threeMonthPassInr: 129,
+    features: [
+      'Chrome Extension Autofill across 44+ Indian & global ATS platforms',
+      '1 Candidate Profile & Resume storage',
+      'Basic AI form mapping (with BYOK support)',
+      'Application status tracker',
+    ],
+  },
+  {
+    planCode: 'PRO',
+    name: 'Pro',
+    tagline: 'Multi-step ATS power & unlimited AI customization',
+    popular: true,
+    monthlyInr: 1999,
+    yearlyInr: 19990,
+    threeMonthPassInr: 4999,
+    features: [
+      'Everything in Starter + Unlimited Profiles & Resume Versions',
+      'Multi-step LinkedIn Easy Apply & Workday Save & Continue engine',
+      'Priority AI Dropdown & Custom Question Answers (Gemini / Groq / BYOK)',
+      'Transparent Job Match Scoring & Skill Gap Insights',
+    ],
+  },
+  {
+    planCode: 'MAX',
+    name: 'Max',
+    tagline: 'Power-user placement suite with priority AI & custom feeds',
+    monthlyInr: 2999,
+    yearlyInr: 29990,
+    threeMonthPassInr: 7499,
+    features: [
+      'Everything in Pro + Unlimited AI Job Tailoring & Q&A',
+      'Auto-sync Greenhouse, Lever & Ashby job boards',
+      'Dedicated priority worker queue & exportable application analytics',
+      'Early access to new Indian & enterprise ATS adapters',
+    ],
+  },
+];
+
+export function resolvePlanPricing(
+  planCode: PlanCode,
+  billingCycle: BillingCycle,
+): { amountInr: number; durationDays: number; tier?: PricingTierDto } {
+  if (planCode === 'FREE') {
+    return { amountInr: 0, durationDays: 30 };
+  }
+  const tier = PRICING_CATALOG.find((p) => p.planCode === planCode);
+  if (!tier) {
+    throw new Error(`Unsupported plan: ${planCode}`);
+  }
+  if (billingCycle === 'YEARLY') {
+    return { amountInr: tier.yearlyInr, durationDays: 365, tier };
+  }
+  if (billingCycle === 'THREE_MONTH_PASS') {
+    return { amountInr: tier.threeMonthPassInr, durationDays: 90, tier };
+  }
+  return { amountInr: tier.monthlyInr, durationDays: 30, tier };
+}
+
+export const MIN_RECRUITER_STIPEND_INR = 20_000;
+
+export const FREE_PERSONAL_EMAIL_DOMAINS = new Set<string>([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.in',
+  'yahoo.in',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'proton.me',
+  'protonmail.com',
+  'pm.me',
+  'aol.com',
+  'rediffmail.com',
+  'yandex.com',
+  'gmx.com',
+  'mail.com',
+  'tutanota.com',
+  'zoho.in',
+  'fastmail.com',
+  'hey.com',
+]);
+
+export function extractEmailDomain(email: string): string {
+  const parts = String(email || '').trim().toLowerCase().split('@');
+  return parts.length === 2 ? parts[1].trim() : '';
+}
+
+export function isCompanyWorkEmail(email: string): boolean {
+  const clean = String(email || '').trim().toLowerCase();
+  const domain = extractEmailDomain(clean);
+  if (!domain || !domain.includes('.') || domain.length < 4) return false;
+  if (FREE_PERSONAL_EMAIL_DOMAINS.has(domain)) return false;
+  return true;
+}
+
+export const ADMIN_SYNC_ATS_PLATFORMS: Array<{
+  platform: string;
+  name: string;
+  syncMode: 'BOARD_TOKEN' | 'CAREER_URL';
+  placeholder: string;
+}> = [
+  { platform: 'GREENHOUSE', name: 'Greenhouse', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. stripe, razorpay, airbnb' },
+  { platform: 'LEVER', name: 'Lever', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. netflix, vercel, meesho' },
+  { platform: 'ASHBY', name: 'Ashby', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. linear, ramp, openai' },
+  { platform: 'WORKABLE', name: 'Workable', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. company-slug' },
+  { platform: 'SMARTRECRUITERS', name: 'SmartRecruiters', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. Visa, Bosch' },
+  { platform: 'PINPOINT', name: 'Pinpoint', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. subdomain' },
+  { platform: 'BREEZY', name: 'Breezy HR', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. company-subdomain' },
+  { platform: 'RECRUITEE', name: 'Recruitee', syncMode: 'BOARD_TOKEN', placeholder: 'e.g. company-subdomain' },
+  { platform: 'WORKDAY', name: 'Workday', syncMode: 'CAREER_URL', placeholder: 'https://company.wd5.myworkdayjobs.com/...' },
+  { platform: 'LINKEDIN', name: 'LinkedIn Jobs', syncMode: 'CAREER_URL', placeholder: 'https://www.linkedin.com/jobs/view/...' },
+  { platform: 'NAUKRI', name: 'Naukri', syncMode: 'CAREER_URL', placeholder: 'https://www.naukri.com/job-listings-...' },
+  { platform: 'UNSTOP', name: 'Unstop', syncMode: 'CAREER_URL', placeholder: 'https://unstop.com/jobs/...' },
+  { platform: 'SUPERSET', name: 'Superset', syncMode: 'CAREER_URL', placeholder: 'https://app.joinsuperset.com/...' },
+  { platform: 'INSTAHYRE', name: 'Instahyre', syncMode: 'CAREER_URL', placeholder: 'https://www.instahyre.com/...' },
+  { platform: 'WELLFOUND', name: 'Wellfound', syncMode: 'CAREER_URL', placeholder: 'https://wellfound.com/company/.../jobs' },
+  { platform: 'ICIMS', name: 'iCIMS', syncMode: 'CAREER_URL', placeholder: 'https://careers-company.icims.com/...' },
+  { platform: 'ZOHO_RECRUIT', name: 'Zoho Recruit', syncMode: 'CAREER_URL', placeholder: 'https://company.zohorecruit.in/jobs' },
+  { platform: 'KEKA', name: 'Keka Hire', syncMode: 'CAREER_URL', placeholder: 'https://company.keka.com/careers' },
+  { platform: 'DARWINBOX', name: 'Darwinbox', syncMode: 'CAREER_URL', placeholder: 'https://company.darwinbox.in/ms/candidate/careers' },
+  { platform: 'BAMBOOHR', name: 'BambooHR', syncMode: 'CAREER_URL', placeholder: 'https://company.bamboohr.com/careers' },
+  { platform: 'RIPPLING', name: 'Rippling', syncMode: 'CAREER_URL', placeholder: 'https://ats.rippling.com/...' },
+  { platform: 'JAZZHR', name: 'JazzHR', syncMode: 'CAREER_URL', placeholder: 'https://company.applytojob.com/apply' },
+  { platform: 'TEAMTAILOR', name: 'Teamtailor', syncMode: 'CAREER_URL', placeholder: 'https://careers.company.com/jobs' },
+  { platform: 'CUSTOM_CAREER_URL', name: 'Custom Company Career Page', syncMode: 'CAREER_URL', placeholder: 'https://careers.startup.com/jobs' },
+];
+
+export const CURATED_ATS_BOARD_TOKENS: Record<string, Array<{ token: string; company: string }>> = {
+  GREENHOUSE: [
+    { token: 'razorpay', company: 'Razorpay' },
+    { token: 'groww', company: 'Groww' },
+    { token: 'postman', company: 'Postman' },
+    { token: 'browserstack', company: 'BrowserStack' },
+    { token: 'stripe', company: 'Stripe' },
+    { token: 'airbnb', company: 'Airbnb' },
+    { token: 'databricks', company: 'Databricks' },
+    { token: 'anthropic', company: 'Anthropic' },
+    { token: 'coinbase', company: 'Coinbase' },
+    { token: 'figma', company: 'Figma' },
+    { token: 'gitlab', company: 'GitLab' },
+    { token: 'discord', company: 'Discord' },
+    { token: 'dropbox', company: 'Dropbox' },
+    { token: 'cloudflare', company: 'Cloudflare' },
+    { token: 'pinterest', company: 'Pinterest' },
+    { token: 'scaleai', company: 'Scale AI' },
+    { token: 'duolingo', company: 'Duolingo' },
+    { token: 'mongodb', company: 'MongoDB' },
+    { token: 'elastic', company: 'Elastic' },
+    { token: 'phonepe', company: 'PhonePe' },
+  ],
+  LEVER: [
+    { token: 'meesho', company: 'Meesho' },
+    { token: 'atlassian', company: 'Atlassian' },
+    { token: 'palantir', company: 'Palantir' },
+    { token: 'spotify', company: 'Spotify' },
+    { token: 'weride', company: 'WeRide' },
+    { token: 'plaid', company: 'Plaid' },
+    { token: 'ro', company: 'Ro' },
+    { token: 'zoox', company: 'Zoox' },
+    { token: 'kkr', company: 'KKR' },
+    { token: 'healthedge', company: 'HealthEdge' },
+  ],
+  ASHBY: [
+    { token: 'linear', company: 'Linear' },
+    { token: 'ramp', company: 'Ramp' },
+    { token: 'openai', company: 'OpenAI' },
+    { token: 'perplexity', company: 'Perplexity' },
+    { token: 'replit', company: 'Replit' },
+    { token: 'vanta', company: 'Vanta' },
+    { token: 'cohere', company: 'Cohere' },
+    { token: 'supabase', company: 'Supabase' },
+    { token: 'vercel', company: 'Vercel' },
+    { token: 'posthog', company: 'PostHog' },
+  ],
+  SMARTRECRUITERS: [
+    { token: 'Visa', company: 'Visa' },
+    { token: 'BoschGroup', company: 'Bosch' },
+    { token: 'Skechers', company: 'Skechers' },
+    { token: 'PublicisGroupe', company: 'Publicis Groupe' },
+  ],
+  WORKABLE: [
+    { token: 'workable', company: 'Workable' },
+  ],
+};

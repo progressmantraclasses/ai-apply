@@ -6,6 +6,8 @@ import { usePathname } from 'next/navigation';
 import {
   LayoutDashboard,
   Compass,
+  Flame,
+  Building2,
   Sparkles,
   Briefcase,
   FileText,
@@ -13,6 +15,7 @@ import {
   ShieldCheck,
   Plug,
   Settings,
+  CreditCard,
   Sun,
   Moon,
   LogOut,
@@ -22,8 +25,9 @@ import {
 import { useAuth, useTheme } from './providers';
 import { Button, cn } from './ui';
 
-const NAV_ITEMS = [
+const CANDIDATE_NAV_ITEMS = [
   { href: '/', label: 'Overview', icon: LayoutDashboard },
+  { href: '/job-board', label: 'Job Board', icon: Flame },
   { href: '/discover', label: 'Discover Jobs', icon: Compass },
   { href: '/recommended', label: 'Recommended Jobs', icon: Sparkles },
   { href: '/applications', label: 'Applications', icon: Briefcase },
@@ -31,7 +35,13 @@ const NAV_ITEMS = [
   { href: '/profile', label: 'Candidate Profile', icon: UserCircle },
   { href: '/automation', label: 'Automation Settings', icon: ShieldCheck },
   { href: '/integrations', label: 'Integrations', icon: Plug },
+  { href: '/pricing', label: 'Pricing & Plans', icon: CreditCard },
   { href: '/settings', label: 'AI Keys & Settings', icon: Settings },
+];
+
+const RECRUITER_NAV_ITEMS = [
+  { href: '/recruiter', label: 'Recruiter Portal', icon: Building2 },
+  { href: '/job-board', label: 'Live Job Board', icon: Flame },
 ];
 
 export function SidebarShell({ children }: { children: React.ReactNode }) {
@@ -61,7 +71,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {(user?.role === 'RECRUITER' ? RECRUITER_NAV_ITEMS : CANDIDATE_NAV_ITEMS).map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
             return (

@@ -69,10 +69,72 @@ export type ApplicationStatus =
   | 'OFFER'
   | 'WITHDRAWN';
 
+export type UserRole = 'USER' | 'RECRUITER' | 'ADMIN';
+
+export type JobApplicationMode = 'EXTERNAL_PORTAL' | 'OUR_PLATFORM';
+
+export type AuthProvider = 'LOCAL' | 'GOOGLE';
+
+export type PlanCode = 'FREE' | 'STARTER' | 'PRO' | 'MAX';
+
+export type BillingCycle = 'MONTHLY' | 'YEARLY' | 'THREE_MONTH_PASS';
+
+export type SubscriptionStatus = 'ACTIVE' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED';
+
+export type PaymentStatus = 'PENDING' | 'COMPLETED' | 'FAILED' | 'REFUNDED';
+
 export interface UserSummary {
   id: string;
   email: string;
+  role?: UserRole;
+  authProvider?: AuthProvider;
+  displayName?: string | null;
+  avatarUrl?: string | null;
+  companyDomain?: string | null;
+  companyName?: string | null;
+  activePlanCode?: PlanCode;
+  subscriptionEndsAt?: string | null;
   isActive: boolean;
+  createdAt: string;
+}
+
+export interface PricingTierDto {
+  planCode: Exclude<PlanCode, 'FREE'>;
+  name: string;
+  tagline: string;
+  popular?: boolean;
+  monthlyInr: number;
+  yearlyInr: number;
+  threeMonthPassInr: number;
+  features: string[];
+}
+
+export interface SubscriptionDto {
+  id: string;
+  userId: string;
+  planCode: PlanCode;
+  billingCycle: BillingCycle;
+  status: SubscriptionStatus;
+  amountInr: number;
+  startsAt: string;
+  endsAt: string;
+  autoRenew: boolean;
+  createdAt: string;
+}
+
+export interface PaymentTransactionDto {
+  id: string;
+  userId: string;
+  subscriptionId?: string | null;
+  gateway: string;
+  planCode: PlanCode;
+  billingCycle: BillingCycle;
+  amountInr: number;
+  currency: string;
+  status: PaymentStatus;
+  gatewayOrderId: string;
+  gatewayPaymentId?: string | null;
+  receipt?: string | null;
   createdAt: string;
 }
 
@@ -105,6 +167,7 @@ export interface AuthTokensResponse {
   refreshToken: string;
   user: UserSummary;
   settings?: UserSettingsDto;
+  isNewUser?: boolean;
 }
 
 export interface CandidatePreferences {
@@ -239,7 +302,15 @@ export interface JobDetails {
   currency?: string;
   applicationUrl: string;
   sourcePlatform: JobSourceType;
+  atsPlatform?: string | null;
+  applicationMode?: JobApplicationMode;
+  recruiterUserId?: string | null;
   postedAt?: string;
+  expiresAt?: string | null;
+  isBoardActive?: boolean;
+  communityFillCount?: number;
+  lastFilledAt?: string | null;
+  capturedViaExtension?: boolean;
   metadata?: Record<string, unknown>;
 }
 

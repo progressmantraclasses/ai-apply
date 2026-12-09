@@ -79,7 +79,35 @@ async function startWorker() {
     logger.error(`Notification job ${job?.id} failed: ${err.message}`);
   });
 
+  const sweepExpiredJobs = async () => {
+    const now = new Date();
+    try {
+      const deleted = await prisma.job.deleteMany({
+        where: {
+          expiresAt: { lte: now },
+          applications: { none: {} },
+          automationSessions: { none: {} },
+        },
+      });
+      const deactivated = await prisma.job.updateMany({
+        where: { isBoardActive: true, expiresAt: { lte: now } },
+        data: { isBoardActive: false },
+      });
+      if ((deleted.count ?? 0) > 0 || (deactivated.count ?? 0) > 0) {
+        logger.log(
+          `Job Board expiry sweep: removed=${deleted.count ?? 0}, archived=${deactivated.count ?? 0}`,
+        );
+      }
+    } catch (err) {
+      logger.warn(`Job Board expiry sweep error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  void sweepExpiredJobs();
+  const expiryTimer = setInterval(() => void sweepExpiredJobs(), 10 * 60 * 1000);
+
   const shutdown = async () => {
+    clearInterval(expiryTimer);
     await resumeWorker.close();
     await notificationWorker.close();
     await connection.quit();

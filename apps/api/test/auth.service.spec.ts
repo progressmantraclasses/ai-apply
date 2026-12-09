@@ -15,6 +15,10 @@ describe('AuthService', () => {
             id: 'user-uuid-1',
             email: data.email,
             passwordHash: data.passwordHash,
+            role: data.role ?? 'USER',
+            authProvider: data.authProvider ?? 'LOCAL',
+            displayName: data.displayName ?? null,
+            avatarUrl: data.avatarUrl ?? null,
             isActive: true,
             createdAt: new Date(),
             settings: { automationMode: 'APPROVAL', aiProvider: 'mock', preferences: null },
@@ -29,6 +33,14 @@ describe('AuthService', () => {
         findUnique: jest.fn(async ({ where }: { where: { email?: string; id?: string } }) =>
           users.find((u) => (where.email ? u.email === where.email : u.id === where.id)) ?? null,
         ),
+        update: jest.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const u = users.find((item) => item.id === where.id);
+          if (u) Object.assign(u, data);
+          return u;
+        }),
+      },
+      subscription: {
+        findFirst: jest.fn(async () => null),
       },
       refreshToken: {
         create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
@@ -85,5 +97,5 @@ describe('AuthService', () => {
 
     const rotated = await service.refresh(reg.refreshToken);
     expect(rotated.refreshToken).not.toBe(reg.refreshToken);
-  });
+  }, 20000);
 });

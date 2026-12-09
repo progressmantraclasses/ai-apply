@@ -104,6 +104,15 @@ export class ATSService {
       });
     }
 
+    await this.jobsService
+      .recordExtensionFill({
+        jobId: input.jobId,
+        url: input.url,
+        atsPlatform: adapter?.platform ?? undefined,
+        filledCount: mappings.filter((m) => m.status === 'FILLED').length,
+      })
+      .catch(() => undefined);
+
     return {
       platform: adapter?.platform ?? 'UNKNOWN',
       profileId: profile.id,

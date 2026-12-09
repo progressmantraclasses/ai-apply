@@ -8,10 +8,11 @@
   ],
   "scripts": {
     "build:packages": "npm run build --workspace=@applypilot/shared-types && npm run build --workspace=@applypilot/config && npm run build --workspace=@applypilot/validation && npm run build --workspace=@applypilot/ats-adapters",
-    "build": "npm run build:packages && npm run build --workspace=@applypilot/api && npm run build --workspace=@applypilot/web && npm run build --workspace=@applypilot/extension",
+    "build": "npm run build:packages && npm run build --workspace=@applypilot/api && npm run build --workspace=@applypilot/web && npm run build --workspace=@applypilot/admin && npm run build --workspace=@applypilot/extension",
     "dev:api": "npm run dev --workspace=@applypilot/api",
     "dev:worker": "npm run dev:worker --workspace=@applypilot/api",
     "dev:web": "npm run dev --workspace=@applypilot/web",
+    "dev:admin": "npm run dev --workspace=@applypilot/admin",
     "test": "npm run test --workspace=@applypilot/shared-types && npm run test --workspace=@applypilot/validation && npm run test --workspace=@applypilot/ats-adapters && npm run test --workspace=@applypilot/api",
     "lint": "npm run lint --workspaces --if-present",
     "format": "prettier --write \"**/*.{ts,tsx,js,json,md,prisma}\""

@@ -13,7 +13,12 @@ async function bootstrap() {
 
   const corsOrigin = process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
-    : ['http://localhost:3000'];
+    : [
+        'http://localhost:3000',
+        'http://localhost:3001',
+        'http://127.0.0.1:3000',
+        'http://127.0.0.1:3001',
+      ];
 
   app.enableCors({
     origin: (origin, callback) => {
@@ -24,6 +29,7 @@ async function bootstrap() {
       }
     },
     credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-ApplyPilot-Client'],
   });
 
   const swaggerConfig = new DocumentBuilder()

@@ -30,6 +30,26 @@ type MessageHandler = (
   sendResponse: (response?: unknown) => void,
 ) => Promise<void>;
 
+function extractApplicationDeadlineFromDoc(doc: Document): string | undefined {
+  try {
+    const ldScripts = Array.from(doc.querySelectorAll('script[type="application/ld+json"]'));
+    for (const s of ldScripts) {
+      const raw = s.textContent?.trim();
+      if (!raw || !raw.includes('validThrough')) continue;
+      const match = raw.match(/"validThrough"\s*:\s*"([^"]+)"/i);
+      if (match?.[1]) return match[1].trim();
+    }
+  } catch {
+    // ignore JSON-LD errors
+  }
+
+  const bodyText = (doc.body?.innerText || '').slice(0, 25000);
+  const rx =
+    /(?:apply\s*by|last\s*date(?:\s*to\s*apply)?|application\s*deadline|deadline|closes?\s*on|closing\s*date|valid\s*(?:through|until|till)|accepting\s*applications\s*until)\s*[:\-–]?\s*([0-9]{1,2}\s+[A-Za-z]{3,9}'?\s*,?\s*'?\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})/i;
+  const hit = bodyText.match(rx);
+  return hit?.[1]?.trim();
+}
+
 declare global {
   interface Window {
     __applypilotContentLoaded?: boolean;
@@ -76,12 +96,18 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
         adapter.extractJobDetails(url, document),
         adapter.detectForm(document, Boolean(message.inspectOptions)),
       ]);
+      const detectedDeadline =
+        jobDetails.expiresAt ?? extractApplicationDeadlineFromDoc(document);
       safeRespond({
         supported: true,
         platform: adapter.platform,
         displayName: adapter.displayName,
         supportsAutoSubmit: adapter.supportsAutoSubmit,
-        jobDetails,
+        jobDetails: {
+          ...jobDetails,
+          atsPlatform: adapter.platform,
+          ...(detectedDeadline ? { expiresAt: detectedDeadline } : {}),
+        },
         formSchema,
       });
       return;

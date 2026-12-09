@@ -62,6 +62,7 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const { accessToken } = getStoredTokens();
   const headers = new Headers(options.headers);
+  headers.set('X-ApplyPilot-Client', 'web');
   if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }

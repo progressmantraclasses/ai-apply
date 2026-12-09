@@ -52,13 +52,67 @@ enum AutomationSessionStatus {
   UNSUPPORTED
 }
 
+enum UserRole {
+  USER
+  RECRUITER
+  ADMIN
+}
+
+enum JobApplicationMode {
+  EXTERNAL_PORTAL
+  OUR_PLATFORM
+}
+
+enum AuthProvider {
+  LOCAL
+  GOOGLE
+}
+
+enum PlanCode {
+  FREE
+  STARTER
+  PRO
+  MAX
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+  THREE_MONTH_PASS
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  email        String   @unique
-  passwordHash String   @map("password_hash")
-  isActive     Boolean  @default(true) @map("is_active")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id           String       @id @default(uuid()) @db.Uuid
+  email        String       @unique
+  passwordHash String?      @map("password_hash")
+  role         UserRole     @default(USER)
+  authProvider AuthProvider @default(LOCAL) @map("auth_provider")
+  googleId     String?      @unique @map("google_id")
+  displayName         String?      @map("display_name")
+  avatarUrl           String?      @map("avatar_url")
+  companyDomain       String?      @map("company_domain")
+  companyName         String?      @map("company_name")
+  lastLoginAt         DateTime?    @map("last_login_at")
+  lastWebSeenAt       DateTime?    @map("last_web_seen_at")
+  lastExtensionSeenAt DateTime?    @map("last_extension_seen_at")
+  lastClientSurface   String?      @map("last_client_surface")
+  isActive            Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
 
   settings            UserSetting?
   refreshTokens       RefreshToken[]
@@ -70,8 +124,67 @@ model User {
   automationSessions  AutomationSession[]
   aiGenerations       AiGeneration[]
   notifications       Notification[]
+  subscriptions       Subscription[]
+  payments            PaymentTransaction[]
+  recruiterJobs       Job[]                @relation("RecruiterJobs")
 
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([role, createdAt(sort: Desc)])
+  @@index([companyDomain, role])
+  @@index([isActive, createdAt(sort: Desc)])
+  @@index([lastExtensionSeenAt(sort: Desc)])
+  @@index([lastWebSeenAt(sort: Desc)])
+  @@index([authProvider])
   @@map("users")
+}
+
+model Subscription {
+  id           String             @id @default(uuid()) @db.Uuid
+  userId       String             @map("user_id") @db.Uuid
+  planCode     PlanCode           @map("plan_code")
+  billingCycle BillingCycle       @map("billing_cycle")
+  status       SubscriptionStatus @default(ACTIVE)
+  amountInr    Int                @map("amount_inr")
+  startsAt     DateTime           @default(now()) @map("starts_at")
+  endsAt       DateTime           @map("ends_at")
+  autoRenew    Boolean            @default(false) @map("auto_renew")
+  metadata     Json?              @db.JsonB
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+
+  user     User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  payments PaymentTransaction[]
+
+  @@index([userId, status])
+  @@index([status, endsAt])
+  @@map("subscriptions")
+}
+
+model PaymentTransaction {
+  id               String        @id @default(uuid()) @db.Uuid
+  userId           String        @map("user_id") @db.Uuid
+  subscriptionId   String?       @map("subscription_id") @db.Uuid
+  gateway          String
+  planCode         PlanCode      @map("plan_code")
+  billingCycle     BillingCycle  @map("billing_cycle")
+  amountInr        Int           @map("amount_inr")
+  currency         String        @default("INR")
+  status           PaymentStatus @default(PENDING)
+  gatewayOrderId   String        @unique @map("gateway_order_id")
+  gatewayPaymentId String?       @map("gateway_payment_id")
+  gatewaySignature String?       @map("gateway_signature")
+  receipt          String?
+  metadata         Json?         @db.JsonB
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("payment_transactions")
 }
 
 model UserSetting {
@@ -300,13 +413,20 @@ model Job {
   salaryMax      Int?      @map("salary_max")
   currency       String?
   applicationUrl String    @map("application_url")
-  postedAt       DateTime? @map("posted_at")
-  expiresAt      DateTime? @map("expires_at")
-  metadata       Json?     @db.JsonB
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
+  postedAt           DateTime?          @map("posted_at")
+  expiresAt          DateTime?          @map("expires_at")
+  isBoardActive      Boolean            @default(true) @map("is_board_active")
+  atsPlatform        String?            @map("ats_platform")
+  communityFillCount Int                @default(0) @map("community_fill_count")
+  lastFilledAt       DateTime?          @map("last_filled_at")
+  recruiterUserId    String?            @map("recruiter_user_id") @db.Uuid
+  applicationMode    JobApplicationMode @default(EXTERNAL_PORTAL) @map("application_mode")
+  metadata           Json?              @db.JsonB
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
 
   source             JobSource           @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  recruiter          User?               @relation("RecruiterJobs", fields: [recruiterUserId], references: [id], onDelete: SetNull)
   jobMatches         JobMatch[]
   applications       Application[]
   automationSessions AutomationSession[]
@@ -316,6 +436,10 @@ model Job {
   @@index([companyName])
   @@index([location])
   @@index([createdAt])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([isBoardActive, expiresAt])
+  @@index([atsPlatform, isBoardActive])
+  @@index([recruiterUserId, createdAt(sort: Desc)])
   @@map("jobs")
 }
 
@@ -369,6 +493,8 @@ model Application {
 
   @@index([userId, status])
   @@index([jobId])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
   @@map("applications")
 }
 
@@ -418,6 +544,8 @@ model AutomationSession {
   application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
   @@index([userId, startedAt])
+  @@index([startedAt(sort: Desc), id(sort: Desc)])
+  @@index([platform, startedAt(sort: Desc)])
   @@map("automation_sessions")
 }
 
@@ -437,6 +565,8 @@ model AiGeneration {
   application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
   @@index([userId, taskType])
+  @@index([createdAt(sort: Desc), id(sort: Desc)])
+  @@index([provider, createdAt(sort: Desc)])
   @@map("ai_generations")
 }
 

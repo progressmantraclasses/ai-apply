@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.module';
 export interface JwtPayload {
   sub: string;
   email: string;
+  role?: 'USER' | 'RECRUITER' | 'ADMIN';
 }
 
 @Injectable()
@@ -21,11 +22,11 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   async validate(payload: JwtPayload) {
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, email: true, isActive: true },
+      select: { id: true, email: true, role: true, isActive: true },
     });
     if (!user || !user.isActive) {
       throw new UnauthorizedException('User account is invalid or inactive');
     }
-    return { userId: user.id, email: user.email };
+    return { userId: user.id, email: user.email, role: user.role };
   }
 }

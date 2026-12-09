@@ -1,9 +1,11 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { AppGate } from '@/components/app-gate';
+import { OnboardingWizard } from '@/components/onboarding-wizard';
 import { Badge, Button, Card, Skeleton } from '@/components/ui';
 import { useAuth } from '@/components/providers';
 import { apiFetch } from '@/lib/api';
@@ -31,7 +33,31 @@ export default function OverviewPage() {
 }
 
 function OverviewContent() {
+  const router = useRouter();
   const { user, settings } = useAuth();
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
+  useEffect(() => {
+    if (user?.role === 'RECRUITER') {
+      router.replace('/recruiter');
+    }
+  }, [router, user?.role]);
+
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined') return;
+    setOnboardingDismissed(
+      localStorage.getItem(`applypilot_onboarding_dismissed_${user.id}`) === '1',
+    );
+  }, [user?.id]);
+
+  const setDismissed = (next: boolean) => {
+    setOnboardingDismissed(next);
+    if (user?.id && typeof window !== 'undefined') {
+      if (next) localStorage.setItem(`applypilot_onboarding_dismissed_${user.id}`, '1');
+      else localStorage.removeItem(`applypilot_onboarding_dismissed_${user.id}`);
+    }
+  };
+
   const { data: overview, isLoading } = useQuery({
     queryKey: ['overview'],
     queryFn: () => apiFetch<OverviewResponse>('/applications/overview'),
@@ -56,6 +82,14 @@ function OverviewContent() {
     { label: 'Offers', value: overview?.offers ?? 0 },
   ];
 
+  if (user?.role === 'RECRUITER') {
+    return (
+      <div className="py-12 text-center text-sm text-muted-foreground">
+        Redirecting to your Recruiter Portal...
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -65,18 +99,36 @@ function OverviewContent() {
             Welcome back, {user?.email}. Control center for your job discovery and ATS workflows.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Badge tone="blue">Mode: {settings?.automationMode ?? 'APPROVAL'}</Badge>
+          <Link href="/pricing">
+            <Badge tone={user?.activePlanCode && user.activePlanCode !== 'FREE' ? 'green' : 'amber'}>
+              Plan: {user?.activePlanCode ?? 'FREE'}
+            </Badge>
+          </Link>
+          {onboardingDismissed && (
+            <Button variant="outline" size="sm" onClick={() => setDismissed(false)}>
+              Setup Guide
+            </Button>
+          )}
           <Link href="/settings">
             <Button variant="outline" size="sm">
               API Keys ({settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? 'Connected ✓' : 'Add Key'})
             </Button>
           </Link>
+          <Link href="/job-board">
+            <Button size="sm">Live Job Board →</Button>
+          </Link>
           <Link href="/discover">
-            <Button size="sm">Discover Jobs</Button>
+            <Button variant="outline" size="sm">Import / Sync</Button>
           </Link>
         </div>
       </div>
+
+      <OnboardingWizard
+        dismissed={onboardingDismissed}
+        onDismiss={() => setDismissed(true)}
+      />
 
       <Card className="p-5 flex flex-wrap items-center justify-between gap-4 border-primary/25 bg-primary/5">
         <div className="space-y-1">

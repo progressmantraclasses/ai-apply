@@ -189,6 +189,33 @@ async function main() {
     });
   }
 
+  const adminEmail = 'aryan13221322@gmail.com';
+  const adminPasswordHash = await bcrypt.hash('Shivam@10389', 12);
+  await prisma.user.upsert({
+    where: { email: adminEmail },
+    update: {
+      passwordHash: adminPasswordHash,
+      role: 'ADMIN',
+      authProvider: 'LOCAL',
+      displayName: 'Platform Admin',
+      isActive: true,
+    },
+    create: {
+      email: adminEmail,
+      passwordHash: adminPasswordHash,
+      role: 'ADMIN',
+      authProvider: 'LOCAL',
+      displayName: 'Platform Admin',
+      isActive: true,
+      settings: {
+        create: {
+          automationMode: 'APPROVAL',
+          aiProvider: 'auto',
+        },
+      },
+    },
+  });
+
   console.log('Seed completed successfully.');
 }
 

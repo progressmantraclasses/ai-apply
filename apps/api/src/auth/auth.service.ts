@@ -934,7 +934,9 @@ export class AuthService {
       throw new UnauthorizedException('This account has been suspended by an administrator.');
     }
     if (purpose === 'login' && !existing) {
-      throw new BadRequestException(`No ApplyPilot account found for ${email}. Please sign up first.`);
+      throw new BadRequestException(
+        `No ApplyPilot account found for ${email}. Check your email spelling or switch to Create Account.`,
+      );
     }
     if (purpose === 'register' && existing) {
       throw new ConflictException(`An account already exists for ${email}. Please sign in instead.`);

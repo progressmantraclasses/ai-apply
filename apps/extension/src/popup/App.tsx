@@ -48,10 +48,10 @@ export function App() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
-  const [otpExistingAccount, setOtpExistingAccount] = useState<boolean>(true);
   const [otpFullName, setOtpFullName] = useState('');
   const [otpDevHint, setOtpDevHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -119,15 +119,20 @@ export function App() {
     setError(null);
     setBusy(true);
     try {
-      const res = await extensionApi<AuthTokensResponse>('/auth/login', {
+      const endpoint = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const body =
+        authMode === 'register'
+          ? { email, password, ...(otpFullName.trim() ? { fullName: otpFullName.trim() } : {}) }
+          : { email, password };
+      const res = await extensionApi<AuthTokensResponse>(endpoint, {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(body),
         skipAuth: true,
       });
       await saveTokens(res.accessToken, res.refreshToken);
       await loadWorkspace();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
       setBusy(false);
     }
@@ -147,16 +152,15 @@ export function App() {
         devOtp?: string;
       }>('/auth/otp/request', {
         method: 'POST',
-        body: JSON.stringify({ email: email.trim(), purpose: 'auto' }),
+        body: JSON.stringify({ email: email.trim(), purpose: authMode }),
         skipAuth: true,
       });
       setOtpSent(true);
-      setOtpExistingAccount(res.existingAccount);
       setOtpDevHint(res.devOtp ?? null);
       setStatusLog(
         res.delivery === 'CONSOLE_DEV'
           ? `6-digit OTP generated for ${res.email}`
-          : `6-digit OTP sent to ${res.email}. Check inbox or spam.`,
+          : `6-digit OTP sent to ${res.email}. Check inbox, Promotions, or Spam.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send OTP');
@@ -175,8 +179,8 @@ export function App() {
         body: JSON.stringify({
           email: email.trim(),
           otp: otpCode.trim(),
-          purpose: 'auto',
-          ...(!otpExistingAccount && otpFullName.trim() ? { fullName: otpFullName.trim() } : {}),
+          purpose: authMode,
+          ...(authMode === 'register' && otpFullName.trim() ? { fullName: otpFullName.trim() } : {}),
         }),
         skipAuth: true,
       });
@@ -970,8 +974,12 @@ export function App() {
           >
             <div className="hero">
               <span className="logo">AP</span>
-              <h1>Welcome back</h1>
-              <p className="muted">Sign in to autofill applications with your profile.</p>
+              <h1>{authMode === 'login' ? 'Welcome back' : 'Create account'}</h1>
+              <p className="muted">
+                {authMode === 'login'
+                  ? 'Sign in with password or Email OTP (works for Google accounts too).'
+                  : 'Verify your email with OTP or set a password.'}
+              </p>
             </div>
 
             <div className="auth-tabs" role="tablist" aria-label="Sign in method">
@@ -982,6 +990,9 @@ export function App() {
                 className={`auth-tab${loginMethod === 'password' ? ' active' : ''}`}
                 onClick={() => {
                   setLoginMethod('password');
+                  setOtpSent(false);
+                  setOtpCode('');
+                  setOtpDevHint(null);
                   setError(null);
                   setStatusLog('');
                 }}
@@ -1002,6 +1013,20 @@ export function App() {
                 Email OTP
               </button>
             </div>
+
+            {authMode === 'register' && (
+              <div className="field-group">
+                <label htmlFor="ap-name">Full Name</label>
+                <input
+                  id="ap-name"
+                  className="input"
+                  type="text"
+                  placeholder="Alex Rivera"
+                  value={otpFullName}
+                  onChange={(e) => setOtpFullName(e.target.value)}
+                />
+              </div>
+            )}
 
             <div className="field-group">
               <div className="row between">
@@ -1043,8 +1068,9 @@ export function App() {
                     id="ap-pass"
                     className="input"
                     type="password"
-                    autoComplete="current-password"
+                    autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
                     placeholder="••••••••"
+                    minLength={authMode === 'register' ? 8 : 1}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -1052,7 +1078,13 @@ export function App() {
                 </div>
                 <button className="btn block" type="submit" disabled={busy}>
                   {busy && <span className="spinner" />}
-                  {busy ? 'Signing in…' : 'Sign in'}
+                  {busy
+                    ? authMode === 'register'
+                      ? 'Creating account…'
+                      : 'Signing in…'
+                    : authMode === 'register'
+                      ? 'Create account'
+                      : 'Sign in'}
                 </button>
               </>
             ) : (
@@ -1065,19 +1097,6 @@ export function App() {
                         <span className="grow">
                           Dev preview OTP: <strong>{otpDevHint}</strong>
                         </span>
-                      </div>
-                    )}
-                    {!otpExistingAccount && (
-                      <div className="field-group">
-                        <label htmlFor="ap-otp-name">Full Name (new account)</label>
-                        <input
-                          id="ap-otp-name"
-                          className="input"
-                          type="text"
-                          placeholder="Alex Rivera"
-                          value={otpFullName}
-                          onChange={(e) => setOtpFullName(e.target.value)}
-                        />
                       </div>
                     )}
                     <div className="field-group">
@@ -1107,7 +1126,9 @@ export function App() {
                   {otpSent
                     ? busy
                       ? 'Verifying…'
-                      : 'Verify & sign in'
+                      : authMode === 'register'
+                        ? 'Verify & create account'
+                        : 'Verify & sign in'
                     : busy
                       ? 'Sending OTP…'
                       : 'Send 6-digit OTP'}
@@ -1129,9 +1150,16 @@ export function App() {
             <button
               className="btn ghost block"
               type="button"
-              onClick={() => chrome.tabs.create({ url: WEB_URL })}
+              onClick={() => {
+                setAuthMode(authMode === 'login' ? 'register' : 'login');
+                setOtpSent(false);
+                setOtpCode('');
+                setOtpDevHint(null);
+                setError(null);
+                setStatusLog('');
+              }}
             >
-              New here? Create an account
+              {authMode === 'login' ? 'New here? Create an account' : 'Already have an account? Sign in'}
             </button>
           </form>
         )}

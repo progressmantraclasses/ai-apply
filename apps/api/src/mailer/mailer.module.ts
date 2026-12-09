@@ -50,9 +50,14 @@ export class MailerService {
         : port === 465;
     const user = (process.env.SMTP_USER || '').trim();
     const pass = (process.env.SMTP_PASS || '').trim();
+    const configuredFrom = (process.env.SMTP_FROM || process.env.MAIL_FROM || '').trim();
+    const isLocalFrom = /@applypilot\.local\b/i.test(configuredFrom);
     const from =
-      (process.env.SMTP_FROM || process.env.MAIL_FROM || '').trim() ||
-      (user ? `ApplyPilot <${user}>` : 'ApplyPilot <noreply@applypilot.local>');
+      configuredFrom && !(isLocalFrom && user.includes('@'))
+        ? configuredFrom
+        : user.includes('@')
+          ? `ApplyPilot <${user}>`
+          : configuredFrom || 'ApplyPilot <noreply@applypilot.local>';
     const resendKey = (process.env.RESEND_API_KEY || '').trim();
 
     return { host, port, secure, user, pass, from, resendKey };

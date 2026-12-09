@@ -785,6 +785,55 @@ export class JobsService {
     }
   }
 
+  async testCareerPage(input: {
+    url: string;
+    companyName?: string | null;
+    platform?: string | null;
+    syncGroup?: string | null;
+    keyword?: string;
+    categories?: string[];
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
+    maxJobs?: number;
+  }) {
+    return this.jobSources.testAndFilterCareerPage(input);
+  }
+
+  async syncCareerPageJobs(input: {
+    url: string;
+    companyName?: string | null;
+    platform?: string | null;
+    syncGroup?: string | null;
+    keyword?: string;
+    categories?: string[];
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
+    maxJobs?: number;
+  }) {
+    const testRes = await this.jobSources.testAndFilterCareerPage(input);
+    if (!testRes.ok && testRes.jobs.length === 0) {
+      return {
+        ...testRes,
+        insertedCount: 0,
+        duplicateSkippedCount: 0,
+      };
+    }
+    const saved = await this.saveScrapedJobs(testRes.jobs, input.syncGroup?.trim() || undefined);
+    return {
+      ...testRes,
+      insertedCount: saved.insertedCount,
+      duplicateSkippedCount: saved.duplicateSkippedCount,
+    };
+  }
+
   /**
    * Lets a candidate apply directly on ApplyPilot ("OUR_PLATFORM" jobs) with 1 click
    * using their default CandidateProfile & Resume, notifying the recruiter.

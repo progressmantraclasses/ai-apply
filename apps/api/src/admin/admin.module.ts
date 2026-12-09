@@ -32,7 +32,11 @@ import {
   adminSyncScrapedJobsSchema,
   adminUpdateJobSchema,
   adminUpdateUserSchema,
+  createCareerPagesBulkSchema,
+  syncCareerPagesBatchSchema,
+  testCareerPagesSchema,
   updateApplicationStatusSchema,
+  updateCareerPageSchema,
 } from '@applypilot/validation';
 import type { JobDetails } from '@applypilot/shared-types';
 import { AdminGuard } from '../auth/admin.guard';
@@ -40,6 +44,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { summarizeAiKeys } from '../common/ai-keys.util';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
+import { detectCareerPageMeta } from '../job-sources/job-sources.module';
 import { JobsModule, JobsService, parseDeadlineDate } from '../jobs/jobs.module';
 import { MailerService } from '../mailer/mailer.module';
 import { PrismaService } from '../prisma/prisma.module';
@@ -1938,6 +1943,442 @@ export class AdminService {
       details: verified.details,
     };
   }
+
+  // ==========================================================
+  // CAREER PAGES REGISTRY (1-by-1 & Bulk Test -> Add -> Sync)
+  // ==========================================================
+
+  async listCareerPages(params: {
+    page?: number | string;
+    limit?: number | string;
+    q?: string;
+    platform?: string;
+    activeOnly?: boolean;
+  }) {
+    const page = Math.max(1, Number(params.page || 1));
+    const limit = clampLimit(params.limit, 20, 100);
+    const q = params.q?.trim();
+    const conditions: Prisma.CareerPageWhereInput[] = [];
+
+    if (q) {
+      conditions.push({
+        OR: [
+          { companyName: { contains: q, mode: 'insensitive' } },
+          { url: { contains: q, mode: 'insensitive' } },
+          { syncGroup: { contains: q, mode: 'insensitive' } },
+        ],
+      });
+    }
+    if (params.platform?.trim()) {
+      conditions.push({ platform: params.platform.trim().toUpperCase() });
+    }
+    if (params.activeOnly) {
+      conditions.push({ isActive: true });
+    }
+
+    const where: Prisma.CareerPageWhereInput = conditions.length ? { AND: conditions } : {};
+    const [items, total, activeCount, healthyCount, agg] = await Promise.all([
+      this.prisma.careerPage.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.careerPage.count({ where }),
+      this.prisma.careerPage.count({ where: { isActive: true } }),
+      this.prisma.careerPage.count({ where: { lastTestOk: true } }),
+      this.prisma.careerPage.aggregate({ _sum: { totalSyncedCount: true } }),
+    ]);
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      stats: {
+        total,
+        activeCount,
+        healthyCount,
+        totalSyncedJobs: agg._sum.totalSyncedCount ?? 0,
+      },
+    };
+  }
+
+  async testCareerPagesPreview(dto: {
+    pages: Array<{ url: string; companyName?: string | null; platform?: string | null }>;
+    categories?: string[];
+    keyword?: string;
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    postedWithinDays?: number;
+    postedAfter?: string;
+    postedBefore?: string;
+  }) {
+    if (!this.jobsService) {
+      throw new BadRequestException('Jobs service unavailable.');
+    }
+
+    const results = [];
+    for (let i = 0; i < dto.pages.length; i += 5) {
+      const chunk = dto.pages.slice(i, i + 5);
+      const batchRes = await Promise.all(
+        chunk.map((p) =>
+          this.jobsService!.testCareerPage({
+            url: p.url,
+            companyName: p.companyName,
+            platform: p.platform,
+            categories: dto.categories,
+            keyword: dto.keyword,
+            location: dto.location,
+            remoteOnly: dto.remoteOnly,
+            employmentType: dto.employmentType,
+            postedWithinDays: dto.postedWithinDays,
+            postedAfter: dto.postedAfter,
+            postedBefore: dto.postedBefore,
+          }),
+        ),
+      );
+      results.push(...batchRes.map(({ jobs: _jobs, ...summary }) => summary));
+    }
+
+    const reachableCount = results.filter((r) => r.ok).length;
+    const totalJobsFound = results.reduce((acc, r) => acc + r.totalFetched, 0);
+    const totalMatched = results.reduce((acc, r) => acc + r.matchedCount, 0);
+
+    return {
+      testedCount: results.length,
+      reachableCount,
+      failedCount: results.length - reachableCount,
+      totalJobsFound,
+      totalMatched,
+      results,
+    };
+  }
+
+  async addCareerPagesBulk(dto: {
+    pages: Array<{
+      url: string;
+      companyName?: string | null;
+      platform?: string | null;
+      syncGroup?: string | null;
+      defaultCategories?: string[] | null;
+      defaultKeyword?: string | null;
+      defaultLocation?: string | null;
+      defaultEmpType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT' | null;
+    }>;
+  }) {
+    const added = [];
+    const skippedUrls: Array<{ url: string; reason: string }> = [];
+    const seenBatchUrls = new Set<string>();
+
+    for (const raw of dto.pages) {
+      let meta: ReturnType<typeof detectCareerPageMeta>;
+      try {
+        meta = detectCareerPageMeta(raw.url);
+      } catch (err) {
+        skippedUrls.push({
+          url: raw.url,
+          reason: err instanceof Error ? err.message : 'Invalid career URL',
+        });
+        continue;
+      }
+
+      if (seenBatchUrls.has(meta.normalizedUrl)) {
+        skippedUrls.push({ url: meta.normalizedUrl, reason: 'Duplicate URL in submission batch' });
+        continue;
+      }
+      seenBatchUrls.add(meta.normalizedUrl);
+
+      const existing = await this.prisma.careerPage.findUnique({
+        where: { url: meta.normalizedUrl },
+      });
+      if (existing) {
+        skippedUrls.push({ url: meta.normalizedUrl, reason: 'Already saved in Career Pages' });
+        continue;
+      }
+
+      const created = await this.prisma.careerPage.create({
+        data: {
+          url: meta.normalizedUrl,
+          companyName: raw.companyName?.trim() || meta.inferredCompany,
+          platform: raw.platform?.trim().toUpperCase() || meta.detectedPlatform,
+          syncGroup: raw.syncGroup?.trim() || null,
+          defaultCategories: (raw.defaultCategories ?? []) as Prisma.InputJsonValue,
+          defaultKeyword: raw.defaultKeyword?.trim() || null,
+          defaultLocation: raw.defaultLocation?.trim() || null,
+          defaultEmpType: raw.defaultEmpType || 'ALL',
+          isActive: true,
+        },
+      });
+      added.push(created);
+    }
+
+    return {
+      addedCount: added.length,
+      skippedCount: skippedUrls.length,
+      items: added,
+      skippedUrls,
+    };
+  }
+
+  async updateCareerPage(
+    id: string,
+    dto: {
+      url?: string;
+      companyName?: string | null;
+      platform?: string | null;
+      syncGroup?: string | null;
+      defaultCategories?: string[] | null;
+      defaultKeyword?: string | null;
+      defaultLocation?: string | null;
+      defaultEmpType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT' | null;
+      isActive?: boolean;
+    },
+  ) {
+    const existing = await this.prisma.careerPage.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Career page not found');
+
+    let nextUrl = existing.url;
+    let detectedPlat = existing.platform;
+    if (dto.url?.trim()) {
+      const meta = detectCareerPageMeta(dto.url);
+      nextUrl = meta.normalizedUrl;
+      detectedPlat = meta.detectedPlatform;
+    }
+
+    return this.prisma.careerPage.update({
+      where: { id },
+      data: {
+        ...(dto.url !== undefined ? { url: nextUrl } : {}),
+        ...(dto.companyName !== undefined && dto.companyName ? { companyName: dto.companyName.trim() } : {}),
+        ...(dto.platform !== undefined
+          ? { platform: dto.platform?.trim().toUpperCase() || detectedPlat }
+          : {}),
+        ...(dto.syncGroup !== undefined ? { syncGroup: dto.syncGroup?.trim() || null } : {}),
+        ...(dto.defaultCategories !== undefined
+          ? { defaultCategories: (dto.defaultCategories ?? []) as Prisma.InputJsonValue }
+          : {}),
+        ...(dto.defaultKeyword !== undefined ? { defaultKeyword: dto.defaultKeyword?.trim() || null } : {}),
+        ...(dto.defaultLocation !== undefined ? { defaultLocation: dto.defaultLocation?.trim() || null } : {}),
+        ...(dto.defaultEmpType !== undefined ? { defaultEmpType: dto.defaultEmpType || 'ALL' } : {}),
+        ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+      },
+    });
+  }
+
+  async deleteCareerPage(id: string) {
+    const existing = await this.prisma.careerPage.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('Career page not found');
+    await this.prisma.careerPage.delete({ where: { id } });
+    return { deleted: true, id };
+  }
+
+  async testSavedCareerPage(
+    id: string,
+    overrides?: {
+      categories?: string[];
+      keyword?: string;
+      location?: string;
+      remoteOnly?: boolean;
+      employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+      postedWithinDays?: number;
+      postedAfter?: string;
+      postedBefore?: string;
+    },
+  ) {
+    if (!this.jobsService) throw new BadRequestException('Jobs service unavailable.');
+    const page = await this.prisma.careerPage.findUnique({ where: { id } });
+    if (!page) throw new NotFoundException('Career page not found');
+
+    const defaultCats = Array.isArray(page.defaultCategories)
+      ? (page.defaultCategories as string[])
+      : undefined;
+
+    const testRes = await this.jobsService.testCareerPage({
+      url: page.url,
+      companyName: page.companyName,
+      platform: page.platform,
+      syncGroup: page.syncGroup,
+      categories: overrides?.categories ?? defaultCats,
+      keyword: overrides?.keyword ?? (page.defaultKeyword || undefined),
+      location: overrides?.location ?? (page.defaultLocation || undefined),
+      remoteOnly: overrides?.remoteOnly,
+      employmentType:
+        overrides?.employmentType ??
+        ((page.defaultEmpType as 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT' | null) || 'ALL'),
+      postedWithinDays: overrides?.postedWithinDays,
+      postedAfter: overrides?.postedAfter,
+      postedBefore: overrides?.postedBefore,
+    });
+
+    const updated = await this.prisma.careerPage.update({
+      where: { id },
+      data: {
+        platform: testRes.detectedPlatform || page.platform,
+        lastTestedAt: new Date(),
+        lastTestOk: testRes.ok,
+        lastTestJobsCount: testRes.totalFetched,
+        lastTestMessage: testRes.ok
+          ? `Found ${testRes.totalFetched} live job(s), ${testRes.matchedCount} matched filters (${testRes.durationMs}ms)`
+          : testRes.error || 'No jobs detected',
+      },
+    });
+
+    const { jobs: _jobs, ...summary } = testRes;
+    return { careerPage: updated, testResult: summary };
+  }
+
+  async syncSavedCareerPage(
+    id: string,
+    overrides?: {
+      categories?: string[];
+      keyword?: string;
+      syncGroup?: string;
+      location?: string;
+      remoteOnly?: boolean;
+      employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+      postedWithinDays?: number;
+      postedAfter?: string;
+      postedBefore?: string;
+      maxJobsPerPage?: number;
+    },
+  ) {
+    if (!this.jobsService) throw new BadRequestException('Jobs service unavailable.');
+    const page = await this.prisma.careerPage.findUnique({ where: { id } });
+    if (!page) throw new NotFoundException('Career page not found');
+
+    const defaultCats = Array.isArray(page.defaultCategories)
+      ? (page.defaultCategories as string[])
+      : undefined;
+
+    const res = await this.jobsService.syncCareerPageJobs({
+      url: page.url,
+      companyName: page.companyName,
+      platform: page.platform,
+      syncGroup: overrides?.syncGroup ?? page.syncGroup,
+      categories: overrides?.categories ?? defaultCats,
+      keyword: overrides?.keyword ?? (page.defaultKeyword || undefined),
+      location: overrides?.location ?? (page.defaultLocation || undefined),
+      remoteOnly: overrides?.remoteOnly,
+      employmentType:
+        overrides?.employmentType ??
+        ((page.defaultEmpType as 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT' | null) || 'ALL'),
+      postedWithinDays: overrides?.postedWithinDays,
+      postedAfter: overrides?.postedAfter,
+      postedBefore: overrides?.postedBefore,
+      maxJobs: overrides?.maxJobsPerPage ?? 150,
+    });
+
+    const updated = await this.prisma.careerPage.update({
+      where: { id },
+      data: {
+        platform: res.detectedPlatform || page.platform,
+        lastTestedAt: new Date(),
+        lastTestOk: res.ok,
+        lastTestJobsCount: res.totalFetched,
+        lastTestMessage: res.ok
+          ? `Synced ${res.insertedCount} new (${res.duplicateSkippedCount} duplicates skipped)`
+          : res.error || 'Sync returned 0 jobs',
+        lastSyncedAt: new Date(),
+        lastSyncedInserted: res.insertedCount,
+        lastSyncedSkipped: res.duplicateSkippedCount,
+        totalSyncedCount: { increment: res.insertedCount },
+      },
+    });
+    await this.invalidateGodViewCache();
+
+    return {
+      careerPage: updated,
+      totalFetched: res.totalFetched,
+      matchedCount: res.matchedCount,
+      insertedCount: res.insertedCount,
+      duplicateSkippedCount: res.duplicateSkippedCount,
+      ok: res.ok,
+      error: res.error,
+    };
+  }
+
+  async syncSavedCareerPagesBatch(dto: {
+    ids?: string[];
+    syncAllActive?: boolean;
+    categories?: string[];
+    keyword?: string;
+    syncGroup?: string;
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    postedWithinDays?: number;
+    postedAfter?: string;
+    postedBefore?: string;
+    maxJobsPerPage?: number;
+  }) {
+    const pages = dto.ids?.length
+      ? await this.prisma.careerPage.findMany({ where: { id: { in: dto.ids } } })
+      : dto.syncAllActive
+        ? await this.prisma.careerPage.findMany({ where: { isActive: true } })
+        : [];
+
+    if (pages.length === 0) {
+      throw new BadRequestException('Select at least one Career Page or choose Sync All Active.');
+    }
+
+    const breakdown: Array<{
+      id: string;
+      companyName: string;
+      url: string;
+      platform: string;
+      ok: boolean;
+      totalFetched: number;
+      matchedCount: number;
+      insertedCount: number;
+      duplicateSkippedCount: number;
+      error: string | null;
+    }> = [];
+
+    for (let i = 0; i < pages.length; i += 4) {
+      const chunk = pages.slice(i, i + 4);
+      const chunkResults = await Promise.all(
+        chunk.map(async (p) => {
+          const single = await this.syncSavedCareerPage(p.id, {
+            categories: dto.categories,
+            keyword: dto.keyword,
+            syncGroup: dto.syncGroup,
+            location: dto.location,
+            remoteOnly: dto.remoteOnly,
+            employmentType: dto.employmentType,
+            postedWithinDays: dto.postedWithinDays,
+            postedAfter: dto.postedAfter,
+            postedBefore: dto.postedBefore,
+            maxJobsPerPage: dto.maxJobsPerPage,
+          });
+          return {
+            id: p.id,
+            companyName: p.companyName,
+            url: p.url,
+            platform: single.careerPage.platform,
+            ok: single.ok,
+            totalFetched: single.totalFetched,
+            matchedCount: single.matchedCount,
+            insertedCount: single.insertedCount,
+            duplicateSkippedCount: single.duplicateSkippedCount,
+            error: single.error,
+          };
+        }),
+      );
+      breakdown.push(...chunkResults);
+    }
+
+    return {
+      pagesSynced: breakdown.length,
+      totalFetched: breakdown.reduce((a, b) => a + b.totalFetched, 0),
+      totalMatched: breakdown.reduce((a, b) => a + b.matchedCount, 0),
+      totalInserted: breakdown.reduce((a, b) => a + b.insertedCount, 0),
+      totalDuplicatesSkipped: breakdown.reduce((a, b) => a + b.duplicateSkippedCount, 0),
+      breakdown,
+    };
+  }
 }
 
 @ApiTags('Admin')
@@ -2209,6 +2650,105 @@ export class AdminController {
   @Post('smtp/test')
   testSmtp(@Body() body: { to: string }) {
     return this.adminService.testSmtpDelivery(body?.to || '');
+  }
+
+  @Get('career-pages')
+  listCareerPages(
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('q') q?: string,
+    @Query('platform') platform?: string,
+    @Query('activeOnly') activeOnly?: string,
+  ) {
+    return this.adminService.listCareerPages({
+      page,
+      limit,
+      q,
+      platform,
+      activeOnly: activeOnly === 'true' || activeOnly === '1',
+    });
+  }
+
+  @Post('career-pages/test')
+  testCareerPages(
+    @Body(new ZodValidationPipe(testCareerPagesSchema))
+    body: {
+      pages: Array<{ url: string; companyName?: string | null; platform?: string | null }>;
+      categories?: string[];
+      keyword?: string;
+      location?: string;
+      remoteOnly?: boolean;
+      employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+      postedWithinDays?: number;
+      postedAfter?: string;
+      postedBefore?: string;
+    },
+  ) {
+    return this.adminService.testCareerPagesPreview(body);
+  }
+
+  @Post('career-pages')
+  addCareerPages(
+    @Body(new ZodValidationPipe(createCareerPagesBulkSchema))
+    body: {
+      pages: Array<{
+        url: string;
+        companyName?: string | null;
+        platform?: string | null;
+        syncGroup?: string | null;
+        defaultCategories?: string[] | null;
+        defaultKeyword?: string | null;
+        defaultLocation?: string | null;
+        defaultEmpType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT' | null;
+      }>;
+    },
+  ) {
+    return this.adminService.addCareerPagesBulk(body);
+  }
+
+  @Post('career-pages/sync-batch')
+  syncCareerPagesBatch(
+    @Body(new ZodValidationPipe(syncCareerPagesBatchSchema))
+    body: {
+      ids?: string[];
+      syncAllActive?: boolean;
+      categories?: string[];
+      keyword?: string;
+      syncGroup?: string;
+      location?: string;
+      remoteOnly?: boolean;
+      employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+      postedWithinDays?: number;
+      postedAfter?: string;
+      postedBefore?: string;
+      maxJobsPerPage?: number;
+    },
+  ) {
+    return this.adminService.syncSavedCareerPagesBatch(body);
+  }
+
+  @Patch('career-pages/:id')
+  updateCareerPage(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(updateCareerPageSchema))
+    body: Record<string, unknown>,
+  ) {
+    return this.adminService.updateCareerPage(id, body);
+  }
+
+  @Delete('career-pages/:id')
+  deleteCareerPage(@Param('id') id: string) {
+    return this.adminService.deleteCareerPage(id);
+  }
+
+  @Post('career-pages/:id/test')
+  testSavedCareerPage(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+    return this.adminService.testSavedCareerPage(id, body as never);
+  }
+
+  @Post('career-pages/:id/sync')
+  syncSavedCareerPage(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+    return this.adminService.syncSavedCareerPage(id, body as never);
   }
 }
 

@@ -57,6 +57,81 @@ export function normalizeCompanyTitleKey(companyName?: string | null, title?: st
   return `${c}::${t}`;
 }
 
+export function detectCareerPageMeta(rawUrl: string): {
+  normalizedUrl: string;
+  detectedPlatform: string;
+  boardToken: string | null;
+  inferredCompany: string;
+} {
+  const cleanUrl = rawUrl.trim();
+  if (cleanUrl.toLowerCase().includes('internshala.com')) {
+    throw new BadRequestException('Internshala sync is excluded per admin policy.');
+  }
+  const u = new URL(cleanUrl);
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new BadRequestException('Career page URL must start with http:// or https://');
+  }
+  const host = u.hostname.toLowerCase();
+  const parts = u.pathname.split('/').filter(Boolean);
+  const toTitle = (slug: string) =>
+    slug
+      .replace(/[-_]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .trim();
+
+  let detectedPlatform = 'CUSTOM_CAREER_URL';
+  let boardToken: string | null = null;
+  let inferredCompany = toTitle(host.replace(/^(www|careers|jobs|apply)\./, '').split('.')[0] || 'Company');
+
+  if ((host.includes('greenhouse.io') || host.includes('boards.greenhouse')) && parts[0]) {
+    const slug = parts[0] === 'embed' ? u.searchParams.get('for') || parts[1] || null : parts[0];
+    detectedPlatform = 'GREENHOUSE';
+    boardToken = slug;
+    if (slug) inferredCompany = toTitle(slug);
+  } else if (host.includes('lever.co') && parts[0]) {
+    detectedPlatform = 'LEVER';
+    boardToken = parts[0];
+    inferredCompany = toTitle(parts[0]);
+  } else if (host.includes('ashbyhq.com') && parts[0]) {
+    detectedPlatform = 'ASHBY';
+    boardToken = parts[0];
+    inferredCompany = toTitle(parts[0]);
+  } else if (host.includes('workable.com') && parts[0]) {
+    detectedPlatform = 'WORKABLE';
+    boardToken = parts[0];
+    inferredCompany = toTitle(parts[0]);
+  } else if (host.includes('smartrecruiters.com') && parts[0]) {
+    detectedPlatform = 'SMARTRECRUITERS';
+    boardToken = parts[0];
+    inferredCompany = toTitle(parts[0]);
+  } else if (host.endsWith('.pinpointhq.com')) {
+    detectedPlatform = 'PINPOINT';
+    boardToken = host.split('.')[0];
+    inferredCompany = toTitle(boardToken);
+  } else if (host.endsWith('.breezy.hr')) {
+    detectedPlatform = 'BREEZY';
+    boardToken = host.split('.')[0];
+    inferredCompany = toTitle(boardToken);
+  } else if (host.endsWith('.recruitee.com')) {
+    detectedPlatform = 'RECRUITEE';
+    boardToken = host.split('.')[0];
+    inferredCompany = toTitle(boardToken);
+  } else if (host.includes('myworkdayjobs.com')) {
+    detectedPlatform = 'WORKDAY';
+    boardToken = host.split('.')[0];
+    inferredCompany = toTitle(boardToken);
+  } else if (host.includes('linkedin.com')) {
+    detectedPlatform = 'LINKEDIN';
+  }
+
+  return {
+    normalizedUrl: cleanUrl.replace(/\/+$/, ''),
+    detectedPlatform,
+    boardToken,
+    inferredCompany: inferredCompany || 'Company',
+  };
+}
+
 function stripHtml(html: string): string {
   return html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -563,34 +638,30 @@ export class JobSourcesService {
     return results;
   }
 
-  async scrapeCareerUrlListings(careerUrl: string, platformOverride?: string, companyName?: string): Promise<JobDetails[]> {
-    const cleanUrl = careerUrl.trim();
-    if (cleanUrl.toLowerCase().includes('internshala.com')) {
-      throw new BadRequestException('Internshala sync is excluded per admin policy.');
-    }
-    const u = new URL(cleanUrl);
-    const host = u.hostname.toLowerCase();
-    const parts = u.pathname.split('/').filter(Boolean);
-
-    if ((host.includes('greenhouse.io') || host.includes('boards.greenhouse')) && parts[0]) {
-      const slug = parts[0] === 'embed' ? u.searchParams.get('for') || parts[1] : parts[0];
-      if (slug) return this.fetchPublicBoard('GREENHOUSE', slug, companyName);
-    }
-    if (host.includes('lever.co') && parts[0]) {
-      return this.fetchPublicBoard('LEVER', parts[0], companyName);
-    }
-    if (host.includes('ashbyhq.com') && parts[0]) {
-      return this.fetchPublicBoard('ASHBY', parts[0], companyName);
-    }
-    if (host.includes('workable.com') && parts[0]) {
-      return this.fetchPublicBoard('WORKABLE', parts[0], companyName);
-    }
-    if (host.includes('smartrecruiters.com') && parts[0]) {
-      return this.fetchPublicBoard('SMARTRECRUITERS', parts[0], companyName);
+  async scrapeCareerUrlListings(
+    careerUrl: string,
+    platformOverride?: string,
+    companyName?: string,
+    options?: { strictList?: boolean },
+  ): Promise<JobDetails[]> {
+    const meta = detectCareerPageMeta(careerUrl);
+    const resolvedCompany = companyName?.trim() || meta.inferredCompany;
+    const tokenPlatforms = new Set([
+      'GREENHOUSE',
+      'LEVER',
+      'ASHBY',
+      'WORKABLE',
+      'SMARTRECRUITERS',
+      'PINPOINT',
+      'BREEZY',
+      'RECRUITEE',
+    ]);
+    if (tokenPlatforms.has(meta.detectedPlatform) && meta.boardToken) {
+      return this.fetchPublicBoard(meta.detectedPlatform, meta.boardToken, resolvedCompany);
     }
 
-    const platform = (platformOverride || 'CUSTOM_CAREER_URL').toUpperCase();
-    const res = await fetch(cleanUrl, {
+    const platform = (platformOverride || meta.detectedPlatform || 'CUSTOM_CAREER_URL').toUpperCase();
+    const res = await fetch(careerUrl.trim(), {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ApplyPilot-Scraper/1.0)' },
       signal: AbortSignal.timeout(12000),
     });
@@ -598,14 +669,21 @@ export class JobSourcesService {
       throw new Error(`Failed to fetch career page (${res.status})`);
     }
     const html = await res.text();
-    const jsonLd = extractJsonLdJobPostings(html, cleanUrl, platform, companyName);
+    const jsonLd = extractJsonLdJobPostings(html, careerUrl.trim(), platform, resolvedCompany);
     if (jsonLd.length > 0) return jsonLd;
 
-    const htmlLinks = this.extractHtmlJobLinks(html, cleanUrl, platform);
+    const htmlLinks = this.extractHtmlJobLinks(html, careerUrl.trim(), platform).map((j) => ({
+      ...j,
+      ...(companyName?.trim() ? { companyName: companyName.trim() } : {}),
+    }));
     if (htmlLinks.length > 0) return htmlLinks;
 
-    const single = await this.importFromUrl(cleanUrl);
-    return [{ ...single, ...(companyName ? { companyName } : {}), atsPlatform: platform }];
+    if (options?.strictList) {
+      return [];
+    }
+
+    const single = await this.importFromUrl(careerUrl.trim());
+    return [{ ...single, ...(resolvedCompany ? { companyName: resolvedCompany } : {}), atsPlatform: platform }];
   }
 
   async syncFromAtsOrUrl(input: {
@@ -776,6 +854,168 @@ export class JobSourcesService {
     return true;
   }
 
+  private resolveBulkFilterContext(input: {
+    keyword?: string;
+    categories?: string[];
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    minSalary?: number;
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
+  }) {
+    const keywords = (input.keyword || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const categoryIds = (input.categories || []).map((c) => c.trim().toUpperCase()).filter(Boolean);
+    const categoryKeywordGroups = ADMIN_SYNC_ROLE_PRESETS.filter((p) =>
+      categoryIds.includes(p.id),
+    ).map((p) => p.keywords.map((k) => k.toLowerCase()));
+
+    const locations = (input.location || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    let postedAfterMs: number | undefined;
+    if (input.postedAfter?.trim()) {
+      const ts = Date.parse(input.postedAfter.trim());
+      if (Number.isFinite(ts)) postedAfterMs = ts;
+    } else if (typeof input.postedWithinDays === 'number' && input.postedWithinDays > 0) {
+      postedAfterMs = Date.now() - input.postedWithinDays * 24 * 60 * 60 * 1000;
+    }
+
+    let postedBeforeMs: number | undefined;
+    if (input.postedBefore?.trim()) {
+      const rawBefore = input.postedBefore.trim();
+      const iso = /^\d{4}-\d{2}-\d{2}$/.test(rawBefore) ? `${rawBefore}T23:59:59.999Z` : rawBefore;
+      const ts = Date.parse(iso);
+      if (Number.isFinite(ts)) postedBeforeMs = ts;
+    }
+
+    return {
+      keywords,
+      categoryIds,
+      categoryKeywordGroups,
+      locations,
+      remoteOnly: input.remoteOnly,
+      employmentType: input.employmentType,
+      minSalary: input.minSalary,
+      postedAfterMs,
+      postedBeforeMs,
+    };
+  }
+
+  async testAndFilterCareerPage(input: {
+    url: string;
+    companyName?: string | null;
+    platform?: string | null;
+    syncGroup?: string | null;
+    keyword?: string;
+    categories?: string[];
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    postedAfter?: string;
+    postedBefore?: string;
+    postedWithinDays?: number;
+    maxJobs?: number;
+  }): Promise<{
+    ok: boolean;
+    url: string;
+    companyName: string;
+    detectedPlatform: string;
+    boardToken: string | null;
+    totalFetched: number;
+    matchedCount: number;
+    sampleTitles: string[];
+    durationMs: number;
+    error: string | null;
+    jobs: JobDetails[];
+  }> {
+    const started = Date.now();
+    try {
+      const meta = detectCareerPageMeta(input.url);
+      const companyName = input.companyName?.trim() || meta.inferredCompany;
+      const platform = input.platform?.trim().toUpperCase() || meta.detectedPlatform;
+      const raw = await this.scrapeCareerUrlListings(meta.normalizedUrl, platform, companyName, {
+        strictList: true,
+      });
+
+      const filterCtx = this.resolveBulkFilterContext(input);
+      const enriched = raw.map((j) => this.enrichNormalizedJob(j));
+      const matched = enriched.filter((j) => this.matchesBulkFilters(j, filterCtx));
+
+      const seenUrls = new Set<string>();
+      const seenCt = new Set<string>();
+      const uniqueJobs: JobDetails[] = [];
+      const maxJobs = Math.min(Math.max(Number(input.maxJobs || 200), 1), 300);
+
+      for (const item of matched) {
+        const urlKey = normalizeCanonicalJobUrl(item.applicationUrl);
+        const ctKey = normalizeCompanyTitleKey(item.companyName, item.title);
+        if ((urlKey && seenUrls.has(urlKey)) || (ctKey && seenCt.has(ctKey))) {
+          continue;
+        }
+        if (urlKey) seenUrls.add(urlKey);
+        if (ctKey) seenCt.add(ctKey);
+        if (uniqueJobs.length < maxJobs) {
+          uniqueJobs.push({
+            ...item,
+            syncGroup: inferSyncGroup(
+              item.title,
+              item.description,
+              input.syncGroup,
+              filterCtx.categoryIds,
+            ),
+          });
+        }
+      }
+
+      const ok = enriched.length > 0;
+      return {
+        ok,
+        url: meta.normalizedUrl,
+        companyName,
+        detectedPlatform: platform,
+        boardToken: meta.boardToken,
+        totalFetched: enriched.length,
+        matchedCount: uniqueJobs.length,
+        sampleTitles: uniqueJobs.slice(0, 5).map((j) => j.title),
+        durationMs: Date.now() - started,
+        error: ok
+          ? null
+          : 'Reachable HTTP 200, but 0 structured job links/JSON-LD roles found (try direct Greenhouse/Lever/Ashby board URL if client-rendered).',
+        jobs: uniqueJobs,
+      };
+    } catch (err) {
+      let fallbackCompany = input.companyName?.trim() || 'Company';
+      let fallbackPlat = input.platform?.trim().toUpperCase() || 'CUSTOM_CAREER_URL';
+      try {
+        const meta = detectCareerPageMeta(input.url);
+        fallbackCompany = input.companyName?.trim() || meta.inferredCompany;
+        fallbackPlat = input.platform?.trim().toUpperCase() || meta.detectedPlatform;
+      } catch {
+        // ignore URL/internshala fallback parse error
+      }
+      return {
+        ok: false,
+        url: input.url.trim(),
+        companyName: fallbackCompany,
+        detectedPlatform: fallbackPlat,
+        boardToken: null,
+        totalFetched: 0,
+        matchedCount: 0,
+        sampleTitles: [],
+        durationMs: Date.now() - started,
+        error: err instanceof Error ? err.message : 'Career page fetch failed',
+        jobs: [],
+      };
+    }
+  }
+
   /**
    * Bulk-syncs jobs from one ATS platform (or all curated token ATS platforms) WITHOUT needing
    * a manual link per job, applying role-category, custom keyword, date range, location, remote,
@@ -861,35 +1101,8 @@ export class JobSourcesService {
       }
     }
 
-    const keywords = (input.keyword || '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const categoryIds = (input.categories || []).map((c) => c.trim().toUpperCase()).filter(Boolean);
-    const categoryKeywordGroups = ADMIN_SYNC_ROLE_PRESETS.filter((p) =>
-      categoryIds.includes(p.id),
-    ).map((p) => p.keywords.map((k) => k.toLowerCase()));
-
-    const locations = (input.location || '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-
-    let postedAfterMs: number | undefined;
-    if (input.postedAfter?.trim()) {
-      const ts = Date.parse(input.postedAfter.trim());
-      if (Number.isFinite(ts)) postedAfterMs = ts;
-    } else if (typeof input.postedWithinDays === 'number' && input.postedWithinDays > 0) {
-      postedAfterMs = Date.now() - input.postedWithinDays * 24 * 60 * 60 * 1000;
-    }
-
-    let postedBeforeMs: number | undefined;
-    if (input.postedBefore?.trim()) {
-      const rawBefore = input.postedBefore.trim();
-      const iso = /^\d{4}-\d{2}-\d{2}$/.test(rawBefore) ? `${rawBefore}T23:59:59.999Z` : rawBefore;
-      const ts = Date.parse(iso);
-      if (Number.isFinite(ts)) postedBeforeMs = ts;
-    }
+    const filterCtx = this.resolveBulkFilterContext(input);
+    const { categoryIds } = filterCtx;
 
     const maxJobs = Math.min(Math.max(Number(input.maxJobs || 150), 1), 500);
 
@@ -933,18 +1146,7 @@ export class JobSourcesService {
         const enriched = outcome.value.map((j) => this.enrichNormalizedJob(j));
         fetchedTotal += enriched.length;
 
-        const filtered = enriched.filter((j) =>
-          this.matchesBulkFilters(j, {
-            keywords,
-            categoryKeywordGroups,
-            locations,
-            remoteOnly: input.remoteOnly,
-            employmentType: input.employmentType,
-            minSalary: input.minSalary,
-            postedAfterMs,
-            postedBeforeMs,
-          }),
-        );
+        const filtered = enriched.filter((j) => this.matchesBulkFilters(j, filterCtx));
 
         let uniqueMatchedForBoard = 0;
         for (const item of filtered) {

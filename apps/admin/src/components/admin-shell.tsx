@@ -8,6 +8,7 @@ import {
   CreditCard,
   DownloadCloud,
   ExternalLink,
+  Globe,
   LayoutGrid,
   LogOut,
   Menu,
@@ -25,6 +26,7 @@ export type AdminNavTab =
   | 'recruiters'
   | 'jobs'
   | 'sync'
+  | 'career-pages'
   | 'payments'
   | 'activity';
 
@@ -71,6 +73,7 @@ export function AdminShell({
     { id: 'recruiters', label: 'Recruiters & Apps', icon: Building2 },
     { id: 'jobs', label: 'Job Board', icon: Briefcase, badge: jobCount },
     { id: 'sync', label: 'ATS Sync', icon: DownloadCloud },
+    { id: 'career-pages', label: 'Career Pages', icon: Globe },
     { id: 'payments', label: 'Payments & Plans', icon: CreditCard, badge: paymentCount },
     { id: 'activity', label: 'Activity Log', icon: Activity },
   ];

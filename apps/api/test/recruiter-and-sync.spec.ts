@@ -4,7 +4,7 @@ import { ADMIN_SYNC_ATS_PLATFORMS, isCompanyWorkEmail } from '@applypilot/config
 import { AdminService } from '../src/admin/admin.module';
 import { AuthService } from '../src/auth/auth.service';
 import { RecruiterGuard } from '../src/auth/recruiter.guard';
-import { JobSourcesService } from '../src/job-sources/job-sources.module';
+import { detectCareerPageMeta, JobSourcesService } from '../src/job-sources/job-sources.module';
 import { JobsService } from '../src/jobs/jobs.module';
 import { MailerService } from '../src/mailer/mailer.module';
 import { RecruiterService } from '../src/recruiter/recruiter.module';
@@ -389,11 +389,13 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
   it('MailerService detects SMTP configuration and delivers recruiter OTP emails', async () => {
     const prevHost = process.env.SMTP_HOST;
     const prevPort = process.env.SMTP_PORT;
+    const prevSecure = process.env.SMTP_SECURE;
     const prevUser = process.env.SMTP_USER;
     const prevPass = process.env.SMTP_PASS;
 
     try {
       delete process.env.SMTP_HOST;
+      delete process.env.SMTP_SECURE;
       const mailer = new MailerService();
       expect(mailer.getStatus().driver).toBe('CONSOLE_DEV');
 
@@ -426,6 +428,8 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
       else process.env.SMTP_HOST = prevHost;
       if (prevPort === undefined) delete process.env.SMTP_PORT;
       else process.env.SMTP_PORT = prevPort;
+      if (prevSecure === undefined) delete process.env.SMTP_SECURE;
+      else process.env.SMTP_SECURE = prevSecure;
       if (prevUser === undefined) delete process.env.SMTP_USER;
       else process.env.SMTP_USER = prevUser;
       if (prevPass === undefined) delete process.env.SMTP_PASS;
@@ -452,7 +456,7 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     ]);
 
     const scraped = await jobSources.scrapeCareerUrlListings('https://boards.greenhouse.io/stripe');
-    expect(spy).toHaveBeenCalledWith('GREENHOUSE', 'stripe', undefined);
+    expect(spy).toHaveBeenCalledWith('GREENHOUSE', 'stripe', 'Stripe');
     expect(scraped).toHaveLength(1);
     expect(scraped[0].title).toBe('Backend Engineer');
   });
@@ -796,5 +800,108 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     });
     expect(deletedBulk.deletedCount).toBe(1);
     expect(dbJobs).toHaveLength(0);
+  });
+
+  it('Admin Career Pages supports URL platform detection, bulk testing, deduplicated add, and batch sync', async () => {
+    expect(detectCareerPageMeta('https://boards.greenhouse.io/razorpay/').detectedPlatform).toBe('GREENHOUSE');
+    expect(detectCareerPageMeta('https://jobs.ashbyhq.com/linear').boardToken).toBe('linear');
+    expect(() => detectCareerPageMeta('https://internshala.com/internships')).toThrow(BadRequestException);
+
+    const savedPages: Array<Record<string, any>> = [];
+    const jobSources = new JobSourcesService();
+    jest.spyOn(jobSources, 'fetchPublicBoard').mockResolvedValue([
+      {
+        externalJobId: 'lin-1',
+        companyName: 'Linear',
+        title: 'Software Engineering Intern',
+        description: 'React + TypeScript internship',
+        applicationUrl: 'https://jobs.ashbyhq.com/linear/lin-1',
+        sourcePlatform: 'ASHBY',
+        atsPlatform: 'ASHBY',
+        postedAt: new Date().toISOString(),
+      },
+    ]);
+
+    const storedJobs: Array<Record<string, any>> = [];
+    const prisma = {
+      jobSource: {
+        findFirst: jest.fn(async () => ({ id: 'src-ashby', sourceType: 'ASHBY', name: 'ASHBY' })),
+      },
+      job: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          storedJobs.find((j) => (where?.canonicalKey ? j.canonicalKey === where.canonicalKey : j.applicationUrl === where?.applicationUrl)) ?? null,
+        ),
+        findUnique: jest.fn(async () => null),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: `job-${storedJobs.length + 1}`, ...data, source: { sourceType: 'ASHBY' } };
+          storedJobs.push(row);
+          return row;
+        }),
+        update: jest.fn(async ({ where, data }: any) => {
+          const row = storedJobs.find((j) => j.id === where.id)!;
+          Object.assign(row, data);
+          return row;
+        }),
+      },
+      careerPage: {
+        findUnique: jest.fn(async ({ where }: any) =>
+          savedPages.find((p) => (where?.id ? p.id === where.id : p.url === where?.url)) ?? null,
+        ),
+        create: jest.fn(async ({ data }: any) => {
+          const row = { id: `cp-${savedPages.length + 1}`, totalSyncedCount: 0, ...data };
+          savedPages.push(row);
+          return row;
+        }),
+        findMany: jest.fn(async () => savedPages),
+        update: jest.fn(async ({ where, data }: any) => {
+          const row = savedPages.find((p) => p.id === where.id)!;
+          for (const [k, v] of Object.entries(data)) {
+            if (v && typeof v === 'object' && 'increment' in (v as Record<string, any>)) {
+              row[k] = Number(row[k] ?? 0) + Number((v as any).increment);
+            } else {
+              row[k] = v;
+            }
+          }
+          return row;
+        }),
+      },
+    } as unknown as PrismaService;
+
+    const jobsService = new JobsService(prisma, jobSources);
+    const admin = new AdminService(prisma, undefined, jobsService);
+
+    // Test multiple career URLs before saving
+    const preview = await admin.testCareerPagesPreview({
+      pages: [
+        { url: 'https://jobs.ashbyhq.com/linear' },
+        { url: 'https://internshala.com/internships' },
+      ],
+      categories: ['SWE_INTERN'],
+      employmentType: 'INTERNSHIP',
+    });
+    expect(preview.testedCount).toBe(2);
+    expect(preview.reachableCount).toBe(1);
+    expect(preview.failedCount).toBe(1);
+    expect(preview.results[0].matchedCount).toBe(1);
+
+    // Add bulk (deduplicates same URL & skips Internshala)
+    const added = await admin.addCareerPagesBulk({
+      pages: [
+        { url: 'https://jobs.ashbyhq.com/linear' },
+        { url: 'https://jobs.ashbyhq.com/linear/' },
+        { url: 'https://internshala.com/internships' },
+      ],
+    });
+    expect(added.addedCount).toBe(1);
+    expect(added.skippedCount).toBe(2);
+
+    // Batch sync active saved career pages twice -> zero duplicates on 2nd run
+    const sync1 = await admin.syncSavedCareerPagesBatch({ syncAllActive: true });
+    expect(sync1.totalInserted).toBe(1);
+    expect(sync1.totalDuplicatesSkipped).toBe(0);
+
+    const sync2 = await admin.syncSavedCareerPagesBatch({ syncAllActive: true });
+    expect(sync2.totalInserted).toBe(0);
+    expect(sync2.totalDuplicatesSkipped).toBe(1);
   });
 });

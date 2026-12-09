@@ -18,6 +18,7 @@ import type { AuthTokensResponse, BillingCycle, PlanCode, UserSummary } from '@a
 import { ActivityLogPanel } from '@/components/activity-log-panel';
 import { AdminShell, type AdminNavTab } from '@/components/admin-shell';
 import { AdminAtsSyncPanel } from '@/components/ats-sync-panel';
+import { AdminCareerPagesPanel } from '@/components/career-pages-panel';
 import { AdminJobBoardPanel } from '@/components/job-board-panel';
 import { AdminRecruitersPanel } from '@/components/recruiters-panel';
 import {
@@ -510,6 +511,10 @@ function AdminWorkspace({
     sync: {
       title: 'Multi-ATS Job Sync',
       subtitle: 'Linkless filter-based bulk sync (Greenhouse, Lever, Ashby, etc.) + single board/URL sync · Internshala excluded',
+    },
+    'career-pages': {
+      title: 'Saved Career Pages',
+      subtitle: 'Test, add (one-by-one or bulk), and sync company career pages with intern & date filters · zero duplicates',
     },
     payments: {
       title: 'Payments & Plans',
@@ -1184,6 +1189,16 @@ function AdminWorkspace({
       {/* TAB: ATS SYNC */}
       {tab === 'sync' && (
         <AdminAtsSyncPanel
+          onSynced={() => {
+            setRefreshTick((n) => n + 1);
+            void refreshCurrent(true);
+          }}
+        />
+      )}
+
+      {/* TAB: SAVED CAREER PAGES */}
+      {tab === 'career-pages' && (
+        <AdminCareerPagesPanel
           onSynced={() => {
             setRefreshTick((n) => n + 1);
             void refreshCurrent(true);

@@ -452,3 +452,58 @@ export const adminSyncScrapedJobsSchema = z.object({
   jobs: z.array(createJobSchema).min(1).max(500),
   syncGroup: z.string().max(120).optional(),
 });
+
+export const careerPageInputSchema = z.object({
+  url: z.string().url('Valid https/http career page URL is required'),
+  companyName: z.string().max(180).optional().nullable(),
+  platform: z.string().max(60).optional().nullable(),
+  syncGroup: z.string().max(120).optional().nullable(),
+  defaultCategories: z.array(z.string().min(1).max(60)).max(20).optional().nullable(),
+  defaultKeyword: z.string().max(180).optional().nullable(),
+  defaultLocation: z.string().max(180).optional().nullable(),
+  defaultEmpType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).optional().nullable(),
+});
+
+export const testCareerPagesSchema = z.object({
+  pages: z
+    .array(
+      z.object({
+        url: z.string().url('Valid career URL is required'),
+        companyName: z.string().max(180).optional().nullable(),
+        platform: z.string().max(60).optional().nullable(),
+      }),
+    )
+    .min(1)
+    .max(50),
+  categories: z.array(z.string().min(1).max(60)).max(20).optional(),
+  keyword: z.string().max(180).optional(),
+  location: z.string().max(180).optional(),
+  remoteOnly: z.boolean().optional(),
+  employmentType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).default('ALL'),
+  postedWithinDays: z.number().int().min(1).max(365).optional(),
+  postedAfter: z.string().max(40).optional(),
+  postedBefore: z.string().max(40).optional(),
+});
+
+export const createCareerPagesBulkSchema = z.object({
+  pages: z.array(careerPageInputSchema).min(1).max(100),
+});
+
+export const updateCareerPageSchema = careerPageInputSchema.partial().extend({
+  isActive: z.boolean().optional(),
+});
+
+export const syncCareerPagesBatchSchema = z.object({
+  ids: z.array(z.string().uuid()).max(100).optional(),
+  syncAllActive: z.boolean().optional(),
+  categories: z.array(z.string().min(1).max(60)).max(20).optional(),
+  keyword: z.string().max(180).optional(),
+  syncGroup: z.string().max(120).optional(),
+  location: z.string().max(180).optional(),
+  remoteOnly: z.boolean().optional(),
+  employmentType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).optional(),
+  postedWithinDays: z.number().int().min(1).max(365).optional(),
+  postedAfter: z.string().max(40).optional(),
+  postedBefore: z.string().max(40).optional(),
+  maxJobsPerPage: z.number().int().min(1).max(300).default(150),
+});

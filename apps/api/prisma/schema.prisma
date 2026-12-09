@@ -611,3 +611,30 @@ model Notification {
   @@index([userId, createdAt(sort: Desc)])
   @@map("notifications")
 }
+
+model CareerPage {
+  id                  String    @id @default(uuid()) @db.Uuid
+  url                 String    @unique
+  companyName         String    @map("company_name")
+  platform            String    @default("CUSTOM_CAREER_URL")
+  syncGroup           String?   @map("sync_group")
+  defaultCategories   Json?     @map("default_categories") @db.JsonB
+  defaultKeyword      String?   @map("default_keyword")
+  defaultLocation     String?   @map("default_location")
+  defaultEmpType      String?   @map("default_emp_type")
+  isActive            Boolean   @default(true) @map("is_active")
+  lastTestedAt        DateTime? @map("last_tested_at")
+  lastTestOk          Boolean?  @map("last_test_ok")
+  lastTestJobsCount   Int?      @map("last_test_jobs_count")
+  lastTestMessage     String?   @map("last_test_message")
+  lastSyncedAt        DateTime? @map("last_synced_at")
+  lastSyncedInserted  Int?      @map("last_synced_inserted")
+  lastSyncedSkipped   Int?      @map("last_synced_skipped")
+  totalSyncedCount    Int       @default(0) @map("total_synced_count")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  @@index([isActive, updatedAt(sort: Desc)])
+  @@index([platform])
+  @@map("career_pages")
+}

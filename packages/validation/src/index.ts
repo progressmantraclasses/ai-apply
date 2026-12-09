@@ -289,6 +289,48 @@ export const recruiterOtpVerifySchema = z.object({
   companyName: z.string().min(2).max(150).optional(),
 });
 
+export const customQuestionTypeSchema = z.enum([
+  'SHORT_TEXT',
+  'PARAGRAPH',
+  'MULTIPLE_CHOICE',
+  'CHECKBOXES',
+  'DROPDOWN',
+  'LINEAR_SCALE',
+  'YES_NO',
+  'DATE',
+  'LINK',
+  'NUMBER',
+]);
+
+export const customQuestionFieldSchema = z.object({
+  id: z.string().min(1).max(80),
+  label: z.string().min(1).max(400),
+  description: z.string().max(800).optional(),
+  type: customQuestionTypeSchema,
+  required: z.boolean().default(false),
+  options: z.array(z.string().min(1).max(200)).max(30).optional(),
+  allowOther: z.boolean().optional(),
+  scaleMin: z.number().int().min(0).max(1).optional(),
+  scaleMax: z.number().int().min(2).max(10).optional(),
+  scaleMinLabel: z.string().max(80).optional(),
+  scaleMaxLabel: z.string().max(80).optional(),
+  placeholder: z.string().max(200).optional(),
+});
+
+export const applyOnPlatformSchema = z.object({
+  answers: z
+    .array(
+      z.object({
+        questionId: z.string().min(1).max(80),
+        question: z.string().min(1).max(400),
+        questionType: z.string().min(1).max(60),
+        answer: z.string().max(5000),
+      }),
+    )
+    .max(40)
+    .optional(),
+});
+
 export const recruiterPostJobSchema = z
   .object({
     title: z.string().min(2).max(240),
@@ -303,6 +345,7 @@ export const recruiterPostJobSchema = z
     applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).default('OUR_PLATFORM'),
     applicationUrl: z.string().url().optional().nullable().or(z.literal('')),
     expiresAt: z.string().optional().nullable(),
+    customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
   })
   .refine(
     (data) => data.applicationMode !== 'EXTERNAL_PORTAL' || Boolean(data.applicationUrl?.trim()),
@@ -322,6 +365,7 @@ export const recruiterUpdateJobSchema = z.object({
   applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
   applicationUrl: z.string().url().optional().nullable().or(z.literal('')),
   expiresAt: z.string().optional().nullable(),
+  customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
 });
 
 export const adminUpdateJobSchema = z.object({
@@ -339,6 +383,7 @@ export const adminUpdateJobSchema = z.object({
   applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
   applicationUrl: z.string().url().optional(),
   expiresAt: z.string().optional().nullable(),
+  customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
 });
 
 export const adminSyncAtsSchema = z.object({

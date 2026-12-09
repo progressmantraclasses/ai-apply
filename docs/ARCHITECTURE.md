@@ -59,7 +59,7 @@ flowchart LR
 |---|---|---|
 | `@applypilot/web` | `3000` | **Next.js 15, React 19, Tailwind CSS, TanStack Query v5, React Hook Form, Zod**. Houses separate outside auth (`Candidate` Google/Email + `Recruiter / Startup` Company Email + 6-digit OTP), Candidate Dashboard (Overview, Live Job Board, Discover, Recommended, Applications, Resumes, Profile, Automation, Integrations, Pricing, BYOK AI Keys), and dedicated Recruiter Portal (`/recruiter`). |
 | `@applypilot/admin` | `3001` | **Next.js 15, React 19, Tailwind CSS**. Standalone Admin God-View Console (never hosted inside `apps/web`, no Google OAuth). Provides Overview telemetry, 10L+ scale Users Directory (cursor pagination + trigram search + inline User Dossier), **Recruiters & Apps** directory, **Job Board** CRUD (`View` / `Edit` / `Delete`), dedicated **ATS Sync** console (linkless filter-based bulk sync + single URL/token sync), Payments Ledger, and unified Activity Log. |
-| `@applypilot/api` | `4000` | **NestJS 10, Prisma 6, BullMQ 5, ioredis, Passport JWT, bcryptjs, pdf-parse, mammoth, Swagger UI**. Serves REST API under `/api/v1` and runs the standalone BullMQ background worker (`dist/worker.js`). |
+| `@applypilot/api` | `4000` | **NestJS 10, Prisma 6, BullMQ 5, ioredis, Passport JWT, bcryptjs, Nodemailer (SMTP), pdf-parse, mammoth, Swagger UI**. Serves REST API under `/api/v1` and runs the standalone BullMQ background worker (`dist/worker.js`). |
 | `@applypilot/extension` | — | **Chrome Manifest V3, React 19, TypeScript, esbuild**. Multi-ATS page detection, semantic field filling with AI dropdown/Q&A fallback, final-review Approval Gate, and community Job Board capture. |
 
 ### Shared Packages (`packages/`)
@@ -100,6 +100,7 @@ flowchart LR
 4. `0004_scale_indexes_and_activity` — Keyset composite indexes and `pg_trgm` trigram search indexes.
 5. `0005_job_board_expiry` — `atsPlatform`, `expiresAt`, `isBoardActive`, `communityFillCount`, `lastFilledAt`.
 6. `0006_recruiter_and_board_controls` — `RECRUITER` role, `JobApplicationMode` (`OUR_PLATFORM`, `EXTERNAL_PORTAL`), `companyDomain`, `companyName`, `recruiterUserId`.
+7. `0007_recruiter_custom_questions` — `customQuestions` JSONB column on `jobs` for Google Forms-style recruiter screening questions.
 
 ### ER Diagram
 
@@ -178,6 +179,7 @@ applypilot/
 │   │   │   ├── ats/               # Platform registry, detect, extract, autofill, validate, submit
 │   │   │   ├── ai/                # Multi-provider AI router + BYOK key decryption & testing
 │   │   │   ├── notifications/     # User & recruiter notifications
+│   │   │   ├── mailer/            # Global SMTP (Nodemailer) + Resend + dev mail delivery
 │   │   │   ├── users/             # User automation & AI settings
 │   │   │   ├── queue/             # BullMQ + ioredis provider
 │   │   │   ├── storage/           # Local/S3 file abstraction
@@ -309,8 +311,9 @@ All endpoints except public auth/billing-plans/health checks require `Authorizat
 
 | Method & Path | Access | Purpose |
 |---|---|---|
-| `GET /api/v1/recruiter/jobs` | Recruiter | Paginated company / board job listings & applicant counts |
-| `POST /api/v1/recruiter/jobs` | Recruiter | Post job (enforces `salaryMin >= 20000`, `OUR_PLATFORM` or `EXTERNAL_PORTAL`) |
+| `GET /api/v1/recruiter/jobs` | Recruiter | Paginated company recruiter job listings (`MY_COMPANY` / `MY_POSTS` only) |
+| `GET /api/v1/recruiter/analytics` | Recruiter | Recruiter pipeline funnel, shortlist rate, avg match score & skill analytics |
+| `POST /api/v1/recruiter/jobs` | Recruiter | Post job (`salaryMin >= 20000`, `OUR_PLATFORM`/`EXTERNAL_PORTAL`, `customQuestions`) |
 | `PATCH /api/v1/recruiter/jobs/:id` | Recruiter | Edit own company job posting |
 | `DELETE /api/v1/recruiter/jobs/:id` | Recruiter | Delete own company job posting |
 | `GET /api/v1/recruiter/jobs/:id/applicants` | Recruiter | View candidates, profiles, skills & resumes for a job |
@@ -338,3 +341,5 @@ All endpoints except public auth/billing-plans/health checks require `Authorizat
 | `GET /api/v1/admin/recruiters/:id` | Admin | Inspect recruiter company, posted jobs & received applications |
 | `GET /api/v1/admin/recruiter-applications` | Admin | Paginated global list of all candidate applications submitted to recruiters |
 | `PATCH /api/v1/admin/recruiter-applications/:id/status` | Admin | Update application status on a recruiter-posted job |
+| `GET /api/v1/admin/smtp/status` | Admin | Return active SMTP/Resend/dev mail driver status |
+| `POST /api/v1/admin/smtp/test` | Admin | Verify SMTP connection and send a live test email |

@@ -6,6 +6,8 @@ import { QUEUE_NAMES } from '@applypilot/config';
 import { ResumeParserService } from './resumes/resume-parser.service';
 import { LocalStorageService } from './storage/storage.module';
 
+const BATCH = 5_000;
+
 const logger = new Logger('ApplyPilotWorker');
 const prisma = new PrismaClient();
 const storage = new LocalStorageService();
@@ -46,7 +48,7 @@ async function startWorker() {
         },
       });
     },
-    { connection },
+    { connection, concurrency: Number(process.env.RESUME_WORKER_CONCURRENCY || 4) },
   );
 
   const notificationWorker = new Worker(
@@ -69,7 +71,7 @@ async function startWorker() {
         },
       });
     },
-    { connection },
+    { connection, concurrency: Number(process.env.NOTIFY_WORKER_CONCURRENCY || 20) },
   );
 
   resumeWorker.on('failed', (job, err) => {
@@ -78,6 +80,40 @@ async function startWorker() {
   notificationWorker.on('failed', (job, err) => {
     logger.error(`Notification job ${job?.id} failed: ${err.message}`);
   });
+
+  // Only ONE worker replica runs maintenance per window (Redis SET NX), so scaling workers is safe.
+  const withLeaderLock = async (name: string, ttlSeconds: number, fn: () => Promise<void>) => {
+    const ok = await connection.set(`lock:worker:${name}`, '1', 'EX', ttlSeconds, 'NX').catch(() => null);
+    if (ok !== 'OK') return;
+    await fn();
+  };
+
+  // Batched DELETE ... LIMIT so retention never holds long locks or bloats WAL in one shot.
+  const purge = async (label: string, table: string, where: string) => {
+    let total = 0;
+    for (;;) {
+      const n = await prisma.$executeRawUnsafe(
+        `DELETE FROM "${table}" WHERE id IN (SELECT id FROM "${table}" WHERE ${where} LIMIT ${BATCH})`,
+      );
+      total += n;
+      if (n < BATCH) break;
+      await new Promise((r) => setTimeout(r, 100)); // breathe: let replication/autovacuum keep up
+    }
+    if (total > 0) logger.log(`Retention: purged ${total} rows from ${label}`);
+  };
+
+  const runRetention = async () => {
+    try {
+      await purge('refresh_tokens', 'refresh_tokens', `expires_at < now() - interval '1 day' OR revoked_at < now() - interval '7 days'`);
+      await purge('password_reset_tokens', 'password_reset_tokens', `expires_at < now() - interval '1 day'`);
+      await purge('notifications(read)', 'notifications', `is_read = true AND created_at < now() - interval '60 days'`);
+      await purge('notifications(all)', 'notifications', `created_at < now() - interval '180 days'`);
+      await purge('ai_generations', 'ai_generations', `created_at < now() - interval '${Number(process.env.RETAIN_AI_DAYS || 90)} days'`);
+      await purge('automation_sessions', 'automation_sessions', `started_at < now() - interval '${Number(process.env.RETAIN_SESSIONS_DAYS || 180)} days'`);
+    } catch (err) {
+      logger.warn(`Retention error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const sweepExpiredJobs = async () => {
     const now = new Date();
@@ -103,11 +139,17 @@ async function startWorker() {
     }
   };
 
-  void sweepExpiredJobs();
-  const expiryTimer = setInterval(() => void sweepExpiredJobs(), 10 * 60 * 1000);
+  void withLeaderLock('expiry', 540, sweepExpiredJobs);
+  const expiryTimer = setInterval(() => void withLeaderLock('expiry', 540, sweepExpiredJobs), 10 * 60 * 1000);
+  setTimeout(() => void withLeaderLock('retention', 6 * 3600 - 60, runRetention), 30_000);
+  const retentionTimer = setInterval(
+    () => void withLeaderLock('retention', 6 * 3600 - 60, runRetention),
+    6 * 60 * 60 * 1000,
+  );
 
   const shutdown = async () => {
     clearInterval(expiryTimer);
+    clearInterval(retentionTimer);
     await resumeWorker.close();
     await notificationWorker.close();
     await connection.quit();

@@ -11,6 +11,12 @@ export class HealthController {
     private readonly queueService: QueueService,
   ) {}
 
+  /** Liveness: no dependencies, used by LB / k8s so a slow DB never makes the pod get killed. */
+  @Get('live')
+  live() {
+    return { status: 'ok' };
+  }
+
   @Get()
   async check() {
     let db = 'down';

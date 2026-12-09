@@ -173,8 +173,16 @@ export class ATSService {
               externalApplicationId: input.externalApplicationId ?? undefined,
             },
           })
-        : await tx.application.create({
-            data: {
+        : await tx.application.upsert({
+            where: { userId_jobId: { userId, jobId: input.jobId } },
+            update: {
+              status: 'APPLIED',
+              profileId: input.profileId,
+              submittedAt: new Date(),
+              resumeId: input.resumeId ?? undefined,
+              externalApplicationId: input.externalApplicationId ?? undefined,
+            },
+            create: {
               userId,
               profileId: input.profileId,
               jobId: input.jobId,

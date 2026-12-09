@@ -146,7 +146,8 @@ export class ApplicationsService {
     const initialStatus: ApplicationStatus =
       dto.status && dto.status !== 'APPLIED' ? dto.status : 'SAVED';
 
-    return this.prisma.$transaction(async (tx) => {
+    try {
+    return await this.prisma.$transaction(async (tx) => {
       const app = await tx.application.create({
         data: {
           userId,
@@ -172,6 +173,17 @@ export class ApplicationsService {
 
       return app;
     });
+    } catch (err) {
+      // Unique (userId, jobId): a double-click / retry returns the existing application instead of a 500.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        const existing = await this.prisma.application.findFirst({
+          where: { userId, jobId: job.id },
+          include: { job: true, resume: true },
+        });
+        if (existing) return existing;
+      }
+      throw err;
+    }
   }
 
   async updateStatus(

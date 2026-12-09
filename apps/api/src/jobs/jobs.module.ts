@@ -6,6 +6,7 @@ import {
   Injectable,
   Module,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
@@ -13,8 +14,9 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JobSourceType, Prisma } from '@prisma/client';
-import type { JobDetails } from '@applypilot/shared-types';
+import type { CustomQuestionField, JobDetails } from '@applypilot/shared-types';
 import {
+  applyOnPlatformSchema,
   createJobSchema,
   importJobUrlSchema,
   recordExtensionFillSchema,
@@ -24,9 +26,13 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JobSourcesModule, JobSourcesService } from '../job-sources/job-sources.module';
+import { CacheService } from '../common/cache.module';
 import { PrismaService } from '../prisma/prisma.module';
 
 const DEFAULT_EXTENSION_BOARD_TTL_DAYS = 21;
+const BOARD_CACHE_TTL_SECONDS = Number(process.env.BOARD_CACHE_TTL_SECONDS || 20);
+// Deep OFFSET pagination is O(offset); cap it (users refine filters instead of paging to page 5000).
+const MAX_BOARD_PAGE = 200;
 
 const MONTH_MAP: Record<string, number> = {
   jan: 0,
@@ -153,6 +159,7 @@ export class JobsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jobSources: JobSourcesService,
+    @Optional() private readonly cache?: CacheService,
   ) {}
 
   private async ensureSource(sourceType: JobSourceType) {
@@ -476,8 +483,8 @@ export class JobsService {
     page?: number;
     limit?: number;
   }) {
-    await this.pruneExpiredJobs();
-    const page = Math.max(1, Number(params.page || 1));
+    // NOTE: expiry pruning runs in the worker (see worker.ts); reads must never write.
+    const page = Math.min(MAX_BOARD_PAGE, Math.max(1, Number(params.page || 1)));
     const limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
     const where = this.buildActiveBoardWhere(params);
 
@@ -515,7 +522,14 @@ export class JobsService {
     page?: number;
     limit?: number;
   }) {
-    await this.pruneExpiredJobs();
+    const compute = () => this.computeBoard(params);
+    if (!this.cache) return compute();
+    // Board is identical for every user -> cache briefly. 1 DB computation per 20s per key, not per request.
+    const key = `board:${JSON.stringify(params, Object.keys(params).sort())}`;
+    return this.cache.getOrSet(key, BOARD_CACHE_TTL_SECONDS, compute);
+  }
+
+  private async computeBoard(params: Parameters<JobsService['list']>[0]) {
     const now = new Date();
     const threeDays = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
     const activeBase: Prisma.JobWhereInput = {
@@ -649,10 +663,37 @@ export class JobsService {
    * Lets a candidate apply directly on ApplyPilot ("OUR_PLATFORM" jobs) with 1 click
    * using their default CandidateProfile & Resume, notifying the recruiter.
    */
-  async applyOnPlatform(userId: string, jobId: string) {
+  async applyOnPlatform(
+    userId: string,
+    jobId: string,
+    input?: {
+      answers?: Array<{
+        questionId: string;
+        question: string;
+        questionType: string;
+        answer: string;
+      }>;
+    },
+  ) {
     const job = await this.prisma.job.findUnique({ where: { id: jobId } });
     if (!job || !job.isBoardActive || (job.expiresAt && job.expiresAt.getTime() <= Date.now())) {
       throw new BadRequestException('This job opening is no longer active or has expired.');
+    }
+
+    const customQuestions = Array.isArray(job.customQuestions)
+      ? (job.customQuestions as unknown as CustomQuestionField[])
+      : [];
+    const submittedAnswers = input?.answers ?? [];
+    const answerByQuestionId = new Map(submittedAnswers.map((a) => [a.questionId, a]));
+
+    for (const q of customQuestions) {
+      const provided = answerByQuestionId.get(q.id)?.answer?.trim() || '';
+      if (q.required && !provided) {
+        throw new BadRequestException(`Please answer required question: "${q.label}"`);
+      }
+      if (q.type === 'LINK' && provided && !/^https?:\/\//i.test(provided)) {
+        throw new BadRequestException(`Please enter a valid URL starting with http(s):// for "${q.label}"`);
+      }
     }
 
     const profile =
@@ -703,11 +744,33 @@ export class JobsService {
             },
           });
 
+      if (submittedAnswers.length > 0) {
+        await tx.applicationAnswer.deleteMany({
+          where: { applicationId: app.id },
+        });
+        await tx.applicationAnswer.createMany({
+          data: submittedAnswers
+            .filter((a) => a.answer.trim().length > 0)
+            .map((a) => ({
+              applicationId: app.id,
+              question: a.question,
+              questionType: a.questionType,
+              answer: a.answer.trim(),
+              generatedByAi: false,
+              userApproved: true,
+            })),
+        });
+      }
+
       await tx.applicationEvent.create({
         data: {
           applicationId: app.id,
           eventType: 'APPLIED_ON_PLATFORM',
-          eventData: { profileId: profile.id, resumeId: resume?.id ?? null },
+          eventData: {
+            profileId: profile.id,
+            resumeId: resume?.id ?? null,
+            customAnswersCount: submittedAnswers.filter((a) => a.answer.trim()).length,
+          },
         },
       });
 
@@ -859,8 +922,20 @@ export class JobsController {
   }
 
   @Post(':id/apply-on-platform')
-  applyOnPlatform(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
-    return this.jobsService.applyOnPlatform(user.userId, id);
+  applyOnPlatform(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(applyOnPlatformSchema))
+    body?: {
+      answers?: Array<{
+        questionId: string;
+        question: string;
+        questionType: string;
+        answer: string;
+      }>;
+    },
+  ) {
+    return this.jobsService.applyOnPlatform(user.userId, id, body);
   }
 
   @Post('sync')

@@ -289,6 +289,33 @@ export interface ResumeDto {
   updatedAt: string;
 }
 
+export type CustomQuestionType =
+  | 'SHORT_TEXT'
+  | 'PARAGRAPH'
+  | 'MULTIPLE_CHOICE'
+  | 'CHECKBOXES'
+  | 'DROPDOWN'
+  | 'LINEAR_SCALE'
+  | 'YES_NO'
+  | 'DATE'
+  | 'LINK'
+  | 'NUMBER';
+
+export interface CustomQuestionField {
+  id: string;
+  label: string;
+  description?: string;
+  type: CustomQuestionType;
+  required: boolean;
+  options?: string[];
+  allowOther?: boolean;
+  scaleMin?: number;
+  scaleMax?: number;
+  scaleMinLabel?: string;
+  scaleMaxLabel?: string;
+  placeholder?: string;
+}
+
 export interface JobDetails {
   externalJobId?: string;
   companyName: string;
@@ -305,6 +332,7 @@ export interface JobDetails {
   atsPlatform?: string | null;
   applicationMode?: JobApplicationMode;
   recruiterUserId?: string | null;
+  customQuestions?: CustomQuestionField[] | null;
   postedAt?: string;
   expiresAt?: string | null;
   isBoardActive?: boolean;

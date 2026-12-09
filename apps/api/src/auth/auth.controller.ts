@@ -1,3 +1,4 @@
+import { Throttle } from '@nestjs/throttler';
 import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
@@ -22,16 +23,19 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('register')
   register(@Body(new ZodValidationPipe(registerSchema)) body: { email: string; password: string; fullName?: string }) {
     return this.authService.register(body);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('login')
   login(@Body(new ZodValidationPipe(loginSchema)) body: { email: string; password: string }) {
     return this.authService.login(body);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('admin/login')
   adminLogin(@Body(new ZodValidationPipe(adminLoginSchema)) body: { email: string; password: string }) {
     return this.authService.adminLogin(body);
@@ -42,6 +46,7 @@ export class AuthController {
     return this.authService.checkRecruiterDomain(email || '');
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('recruiter/auth')
   recruiterAuth(
     @Body(new ZodValidationPipe(recruiterAuthSchema))
@@ -50,6 +55,7 @@ export class AuthController {
     return this.authService.recruiterAuth({ ...body, mode: 'auto' });
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('recruiter/login')
   recruiterLogin(
     @Body(new ZodValidationPipe(recruiterAuthSchema))
@@ -58,6 +64,7 @@ export class AuthController {
     return this.authService.recruiterAuth({ ...body, mode: 'login' });
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('recruiter/register')
   recruiterRegister(
     @Body(new ZodValidationPipe(recruiterAuthSchema))
@@ -66,6 +73,7 @@ export class AuthController {
     return this.authService.recruiterAuth({ ...body, mode: 'register' });
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('recruiter/otp/request')
   requestRecruiterOtp(
     @Body(new ZodValidationPipe(recruiterOtpRequestSchema))
@@ -74,6 +82,7 @@ export class AuthController {
     return this.authService.requestRecruiterOtp(body);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('recruiter/otp/verify')
   verifyRecruiterOtp(
     @Body(new ZodValidationPipe(recruiterOtpVerifySchema))
@@ -93,6 +102,7 @@ export class AuthController {
     return this.authService.getGoogleConfig();
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('google')
   googleSignIn(
     @Body(new ZodValidationPipe(googleAuthSchema))
@@ -117,11 +127,13 @@ export class AuthController {
     return this.authService.logout(user.userId, body?.refreshToken);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('forgot-password')
   forgotPassword(@Body(new ZodValidationPipe(forgotPasswordSchema)) body: { email: string }) {
     return this.authService.forgotPassword(body.email);
   }
 
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('reset-password')
   resetPassword(@Body(new ZodValidationPipe(resetPasswordSchema)) body: { token: string; newPassword: string }) {
     return this.authService.resetPassword(body.token, body.newPassword);

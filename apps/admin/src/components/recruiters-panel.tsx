@@ -99,6 +99,7 @@ interface RecruiterApplicationRow {
     profileSkills: Array<{ skill: { name: string } }>;
   };
   resume: { id: string; fileName: string; fileType: string } | null;
+  answers?: Array<{ id: string; question: string; questionType: string; answer: string }>;
   job: {
     id: string;
     title: string;
@@ -374,6 +375,15 @@ export function AdminRecruitersPanel({ refreshSignal }: { refreshSignal: number 
                         {app.job.companyName}
                         {app.job.salaryMin ? ` · ₹${formatInr(app.job.salaryMin)}/mo` : ''}
                       </div>
+                      {app.answers && app.answers.length > 0 && (
+                        <div className="mt-1 space-y-0.5 border-l border-zinc-700 pl-2 text-[10px] text-zinc-400">
+                          {app.answers.slice(0, 3).map((a) => (
+                            <div key={a.id} className="truncate max-w-[260px]">
+                              <span className="text-zinc-300">{a.question}:</span> {a.answer}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-mono text-[11px] text-zinc-300">

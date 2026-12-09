@@ -8,10 +8,13 @@ import { ApplicationsModule } from './applications/applications.module';
 import { ATSModule } from './ats/ats.module';
 import { AuthModule } from './auth/auth.module';
 import { BillingModule } from './billing/billing.module';
+import { CacheModule, CacheService } from './common/cache.module';
 import { ClientSurfaceInterceptor } from './common/client-surface.interceptor';
+import { RedisThrottlerStorage } from './common/redis-throttler.storage';
 import { HealthModule } from './health/health.module';
 import { JobSourcesModule } from './job-sources/job-sources.module';
 import { JobsModule } from './jobs/jobs.module';
+import { MailerModule } from './mailer/mailer.module';
 import { MatchingModule } from './matching/matching.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -25,15 +28,19 @@ import { UsersModule } from './users/users.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    ThrottlerModule.forRoot([
-      {
-        ttl: 60_000,
-        limit: 300,
-      },
-    ]),
+    CacheModule,
+    ThrottlerModule.forRootAsync({
+      inject: [CacheService],
+      useFactory: (cache: CacheService) => ({
+        // Redis-backed so limits hold across every API replica
+        storage: new RedisThrottlerStorage(cache),
+        throttlers: [{ ttl: 60_000, limit: Number(process.env.RATE_LIMIT_PER_MIN || 300) }],
+      }),
+    }),
     PrismaModule,
     StorageModule,
     QueueModule,
+    MailerModule,
     HealthModule,
     AuthModule,
     UsersModule,

@@ -13,6 +13,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
 import type { UserRole, UserSummary } from '@applypilot/shared-types';
 import { extractEmailDomain, isCompanyWorkEmail } from '@applypilot/config';
 import { sanitizeSettingsForClient } from '../common/ai-keys.util';
+import { MailerService, type MailDeliveryDriver } from '../mailer/mailer.module';
 import { PrismaService } from '../prisma/prisma.module';
 import { QueueService } from '../queue/queue.module';
 
@@ -32,6 +33,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     @Optional() private readonly queueService?: QueueService,
+    @Optional() private readonly mailerService?: MailerService,
   ) {}
 
   private hashToken(token: string): string {
@@ -446,7 +448,11 @@ export class AuthService {
       },
     });
 
-    if (process.env.NODE_ENV !== 'production') {
+    if (this.mailerService) {
+      await this.mailerService.sendPasswordResetEmail({ to: email, resetToken: rawToken }).catch((err) => {
+        this.logger.warn(`Password reset email failed for ${email}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    } else if (process.env.NODE_ENV !== 'production') {
       this.logger.log(`[DEV ONLY] Password reset token generated for ${email}: ${rawToken}`);
     }
 
@@ -542,7 +548,6 @@ export class AuthService {
         .split('.')[0]
         .replace(/[-_]/g, ' ')
         .replace(/\b\w/g, (c) => c.toUpperCase());
-    const displayName = input.fullName?.trim() || email.split('@')[0];
 
     const sameDomainRecruiters = await this.prisma.user.findMany({
       where: { companyDomain: domain, role: 'RECRUITER' },
@@ -550,6 +555,12 @@ export class AuthService {
       take: 15,
       select: { email: true, displayName: true, companyName: true },
     });
+
+    if (input.mode === 'register') {
+      throw new BadRequestException(
+        'Recruiter account creation requires Email OTP verification. Request an OTP via /auth/recruiter/otp/request and verify it via /auth/recruiter/otp/verify.',
+      );
+    }
 
     const existing = await this.prisma.user.findUnique({
       where: { email },
@@ -560,11 +571,16 @@ export class AuthService {
       if (existing.role === 'ADMIN') {
         throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
       }
+      if (existing.role !== 'RECRUITER') {
+        throw new ForbiddenException(
+          'Creating or activating a recruiter profile requires Email OTP verification first.',
+        );
+      }
       if (!existing.isActive) {
         throw new UnauthorizedException('Account is suspended.');
       }
       if (!existing.passwordHash) {
-        throw new UnauthorizedException('This email uses Google Sign-In and is not a recruiter password account.');
+        throw new UnauthorizedException('This recruiter account uses Email + OTP sign-in. Request an OTP to log in.');
       }
       const valid = await bcrypt.compare(input.password, existing.passwordHash);
       if (!valid) {
@@ -574,7 +590,6 @@ export class AuthService {
       const updated = await this.prisma.user.update({
         where: { id: existing.id },
         data: {
-          role: 'RECRUITER',
           companyDomain: existing.companyDomain || domain,
           companyName: existing.companyName || inferredCompany,
           lastLoginAt: new Date(),
@@ -594,49 +609,13 @@ export class AuthService {
       };
     }
 
-    if (input.mode === 'login') {
-      const hint =
-        sameDomainRecruiters.length > 0
-          ? ` Existing recruiter(s) for @${domain}: ${sameDomainRecruiters.map((r) => r.email).join(', ')}.`
-          : '';
-      throw new UnauthorizedException(
-        `No recruiter account found for ${email}.${hint} Use "Continue / Create Recruiter Access" to open a new recruiter account.`,
-      );
-    }
-
-    const passwordHash = await bcrypt.hash(input.password, 12);
-    const created = await this.prisma.$transaction(async (tx) => {
-      return tx.user.create({
-        data: {
-          email,
-          passwordHash,
-          role: 'RECRUITER',
-          authProvider: 'LOCAL',
-          displayName,
-          companyDomain: domain,
-          companyName: inferredCompany,
-          lastLoginAt: new Date(),
-          lastWebSeenAt: new Date(),
-          lastClientSurface: 'WEB',
-          settings: {
-            create: {
-              automationMode: 'APPROVAL',
-              aiProvider: process.env.AI_PROVIDER || 'auto',
-            },
-          },
-        },
-        include: { settings: true },
-      });
-    });
-
-    const tokens = await this.issueTokens(created.id, created.email, 'RECRUITER');
-    return {
-      ...tokens,
-      user: this.formatUserSummary(created),
-      settings: sanitizeSettingsForClient(created.settings),
-      sameDomainRecruiters,
-      isNewUser: true,
-    };
+    const hint =
+      sameDomainRecruiters.length > 0
+        ? ` Existing recruiter(s) for @${domain}: ${sameDomainRecruiters.map((r) => r.email).join(', ')}.`
+        : '';
+    throw new BadRequestException(
+      `No verified recruiter profile exists for ${email}.${hint} Recruiter accounts can only be created via Email + OTP verification.`,
+    );
   }
 
   private async readOtpRecord(email: string): Promise<OtpMemoryRecord | null> {
@@ -684,28 +663,20 @@ export class AuthService {
     }
   }
 
-  private async dispatchRecruiterOtpEmail(email: string, otp: string, domain: string): Promise<'RESEND' | 'CONSOLE_DEV'> {
-    const resendKey = (process.env.RESEND_API_KEY || '').trim();
-    if (resendKey) {
-      try {
-        const res = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: process.env.MAIL_FROM || 'ApplyPilot Recruiters <noreply@applypilot.local>',
-            to: [email],
-            subject: `Your ApplyPilot Recruiter OTP: ${otp}`,
-            text: `Use verification code ${otp} to sign in or create your @${domain} recruiter profile on ApplyPilot. Valid for 10 minutes.`,
-          }),
-          signal: AbortSignal.timeout(8000),
-        });
-        if (res.ok) return 'RESEND';
-      } catch (err) {
-        this.logger.warn(`Resend OTP delivery failed for ${email}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+  private async dispatchRecruiterOtpEmail(
+    email: string,
+    otp: string,
+    domain: string,
+    purpose: 'login' | 'register',
+  ): Promise<MailDeliveryDriver> {
+    if (this.mailerService) {
+      const result = await this.mailerService.sendRecruiterOtpEmail({
+        to: email,
+        otp,
+        companyDomain: domain,
+        purpose,
+      });
+      return result.delivery;
     }
     this.logger.log(`[RECRUITER OTP] ${email} (@${domain}) -> ${otp} (valid 10m)`);
     return 'CONSOLE_DEV';
@@ -767,7 +738,7 @@ export class AuthService {
       lastSentAt: Date.now(),
     });
 
-    const delivery = await this.dispatchRecruiterOtpEmail(email, otp, domain);
+    const delivery = await this.dispatchRecruiterOtpEmail(email, otp, domain, purpose);
     const isDevMode = process.env.NODE_ENV !== 'production';
 
     return {

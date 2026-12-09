@@ -4,6 +4,7 @@ import { ADMIN_SYNC_ATS_PLATFORMS, isCompanyWorkEmail } from '@applypilot/config
 import { AuthService } from '../src/auth/auth.service';
 import { RecruiterGuard } from '../src/auth/recruiter.guard';
 import { JobSourcesService } from '../src/job-sources/job-sources.module';
+import { MailerService } from '../src/mailer/mailer.module';
 import { RecruiterService } from '../src/recruiter/recruiter.module';
 import type { PrismaService } from '../src/prisma/prisma.module';
 
@@ -28,7 +29,7 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     expect(() => guard.canActivate(ctx(undefined))).toThrow();
   });
 
-  it('AuthService allows multiple company emails on same @company domain and surfaces existing recruiters', async () => {
+  it('AuthService blocks recruiter creation without OTP and allows multiple OTP-verified accounts on same @company domain', async () => {
     const users: Array<Record<string, unknown>> = [];
     const prisma = {
       user: {
@@ -40,6 +41,11 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
         findUnique: jest.fn(async ({ where }: { where: { email?: string } }) =>
           users.find((u) => u.email === where.email) ?? null,
         ),
+        update: jest.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+          const found = users.find((u) => u.id === where.id);
+          Object.assign(found!, data);
+          return found;
+        }),
       },
       refreshToken: { create: jest.fn(async () => ({ id: 'rt-1' })) },
       $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
@@ -63,13 +69,25 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
 
     const auth = new AuthService(prisma, new JwtService());
 
+    // Personal email rejected
     await expect(
       auth.recruiterAuth({ email: 'random@gmail.com', password: 'Password123!' }),
     ).rejects.toThrow(BadRequestException);
 
-    const first = await auth.recruiterAuth({
+    // Password-only recruiter creation without OTP rejected
+    await expect(
+      auth.recruiterAuth({ email: 'founder@zestai.in', password: 'Password123!', mode: 'register' }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      auth.recruiterAuth({ email: 'founder@zestai.in', password: 'Password123!', mode: 'auto' }),
+    ).rejects.toThrow(BadRequestException);
+
+    // First recruiter created via OTP verification
+    const otp1 = await auth.requestRecruiterOtp({ email: 'founder@zestai.in', purpose: 'register' });
+    const first = await auth.verifyRecruiterOtp({
       email: 'founder@zestai.in',
-      password: 'Password123!',
+      otp: otp1.devOtp as string,
+      purpose: 'register',
       companyName: 'ZestAI',
     });
     expect(first.user.role).toBe('RECRUITER');
@@ -79,10 +97,12 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     expect(check.validCompanyEmail).toBe(true);
     expect(check.existingRecruiters.map((r) => r.email)).toEqual(['founder@zestai.in']);
 
-    // Second recruiter on same domain succeeds cleanly and sees founder@zestai.in
-    const second = await auth.recruiterAuth({
+    // Second recruiter on same @company domain created via OTP and sees founder@zestai.in
+    const otp2 = await auth.requestRecruiterOtp({ email: 'hr@zestai.in', purpose: 'register' });
+    const second = await auth.verifyRecruiterOtp({
       email: 'hr@zestai.in',
-      password: 'Password123!',
+      otp: otp2.devOtp as string,
+      purpose: 'register',
     });
     expect(second.user.role).toBe('RECRUITER');
     expect(second.sameDomainRecruiters.map((r) => r.email)).toContain('founder@zestai.in');
@@ -128,11 +148,99 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
       salaryMin: 25000,
       salaryMax: 35000,
       applicationMode: 'OUR_PLATFORM',
+      customQuestions: [
+        {
+          id: 'q-1',
+          label: 'Why do you want to join ZestAI?',
+          type: 'PARAGRAPH',
+          required: true,
+        },
+        {
+          id: 'q-2',
+          label: 'Rate your TypeScript skills',
+          type: 'LINEAR_SCALE',
+          required: true,
+          scaleMin: 1,
+          scaleMax: 5,
+        },
+      ],
     })) as Record<string, unknown>;
 
     expect(created.salaryMin).toBe(25000);
     expect(created.applicationMode).toBe('OUR_PLATFORM');
     expect(created.atsPlatform).toBe('RECRUITER_DIRECT');
+    expect(Array.isArray(created.customQuestions)).toBe(true);
+    expect((created.customQuestions as unknown[]).length).toBe(2);
+  });
+
+  it('RecruiterService scopes listJobs strictly to recruiter postings and computes applicant match analysis', async () => {
+    let capturedWhere: Record<string, unknown> | null = null;
+    const prisma = {
+      user: {
+        findUnique: jest.fn(async () => ({
+          id: 'rec-1',
+          email: 'hr@zestai.in',
+          role: 'RECRUITER',
+          companyDomain: 'zestai.in',
+          companyName: 'ZestAI',
+          displayName: 'HR',
+        })),
+      },
+      job: {
+        findMany: jest.fn(async ({ where }: { where: Record<string, unknown> }) => {
+          capturedWhere = where;
+          return [];
+        }),
+        count: jest.fn(async () => 0),
+        findUnique: jest.fn(async () => ({
+          id: 'job-1',
+          title: 'TypeScript Backend Intern',
+          description: 'Need TypeScript, NestJS, PostgreSQL and Docker',
+          location: 'Remote',
+          workMode: 'Remote',
+          recruiterUserId: 'rec-1',
+          recruiter: { companyDomain: 'zestai.in' },
+        })),
+      },
+      application: {
+        count: jest.fn(async () => 1),
+        findMany: jest.fn(async () => [
+          {
+            id: 'app-1',
+            status: 'APPLIED',
+            createdAt: new Date(),
+            submittedAt: new Date(),
+            user: { id: 'u-1', email: 'cand@test.com', displayName: 'Cand' },
+            profile: {
+              fullName: 'Rohan',
+              email: 'cand@test.com',
+              phone: '9999999999',
+              location: 'Bengaluru',
+              linkedinUrl: 'https://linkedin.com/in/rohan',
+              githubUrl: 'https://github.com/rohan',
+              portfolioUrl: null,
+              currentDesignation: 'Student',
+              experienceYears: 1,
+              expectedSalary: '30000',
+              noticePeriod: 'Immediate',
+              profileSkills: [{ skill: { name: 'TypeScript' } }, { skill: { name: 'Docker' } }],
+            },
+            resume: { id: 'res-1', fileName: 'Rohan.pdf', fileType: 'application/pdf' },
+            answers: [{ id: 'a-1', question: 'Why ZestAI?', questionType: 'PARAGRAPH', answer: 'Love building APIs', createdAt: new Date() }],
+          },
+        ]),
+      },
+    } as unknown as PrismaService;
+
+    const recruiterService = new RecruiterService(prisma);
+    await recruiterService.listJobs('rec-1', { scope: 'MY_COMPANY' });
+    expect(JSON.stringify(capturedWhere)).toContain('recruiterUserId');
+
+    const result = await recruiterService.getJobApplicants('rec-1', 'job-1');
+    expect(result.analytics.totalApplicants).toBe(1);
+    expect(result.analytics.avgMatchScore).toBeGreaterThan(0);
+    expect(result.applications[0].analysis.matchedSkills).toEqual(expect.arrayContaining(['typescript', 'docker']));
+    expect(result.applications[0].answers[0].answer).toBe('Love building APIs');
   });
 
   it('JobSourcesService excludes INTERNSHALA from multi-ATS sync', async () => {
@@ -273,5 +381,52 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     expect(res.jobs[0].title).toBe('Backend Software Engineer Intern');
     expect(res.jobs[0].workMode).toBe('Remote');
     expect(res.jobs[0].employmentType).toBe('Internship');
+  });
+
+  it('MailerService detects SMTP configuration and delivers recruiter OTP emails', async () => {
+    const prevHost = process.env.SMTP_HOST;
+    const prevPort = process.env.SMTP_PORT;
+    const prevUser = process.env.SMTP_USER;
+    const prevPass = process.env.SMTP_PASS;
+
+    try {
+      delete process.env.SMTP_HOST;
+      const mailer = new MailerService();
+      expect(mailer.getStatus().driver).toBe('CONSOLE_DEV');
+
+      process.env.SMTP_HOST = 'smtp.example.com';
+      process.env.SMTP_PORT = '465';
+      process.env.SMTP_USER = 'noreply@example.com';
+      process.env.SMTP_PASS = 'secret';
+
+      const status = mailer.getStatus();
+      expect(status.configured).toBe(true);
+      expect(status.driver).toBe('SMTP');
+      expect(status.secure).toBe(true);
+
+      const sendMailMock = jest.fn(async () => ({ messageId: '<msg-1@example.com>' }));
+      jest.spyOn(mailer as unknown as { getTransporter: () => unknown }, 'getTransporter').mockReturnValue({
+        sendMail: sendMailMock,
+      });
+
+      const res = await mailer.sendRecruiterOtpEmail({
+        to: 'hr@zestai.in',
+        otp: '654321',
+        companyDomain: 'zestai.in',
+        purpose: 'register',
+      });
+      expect(res.delivery).toBe('SMTP');
+      expect(res.messageId).toBe('<msg-1@example.com>');
+      expect(sendMailMock).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevHost === undefined) delete process.env.SMTP_HOST;
+      else process.env.SMTP_HOST = prevHost;
+      if (prevPort === undefined) delete process.env.SMTP_PORT;
+      else process.env.SMTP_PORT = prevPort;
+      if (prevUser === undefined) delete process.env.SMTP_USER;
+      else process.env.SMTP_USER = prevUser;
+      if (prevPass === undefined) delete process.env.SMTP_PASS;
+      else process.env.SMTP_PASS = prevPass;
+    }
   });
 });

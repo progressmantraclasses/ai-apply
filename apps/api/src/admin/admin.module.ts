@@ -32,6 +32,7 @@ import { summarizeAiKeys } from '../common/ai-keys.util';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JobsModule, JobsService, parseDeadlineDate } from '../jobs/jobs.module';
+import { MailerService } from '../mailer/mailer.module';
 import { PrismaService } from '../prisma/prisma.module';
 import { QueueService } from '../queue/queue.module';
 
@@ -96,6 +97,7 @@ export class AdminService {
     private readonly prisma: PrismaService,
     @Optional() private readonly queueService?: QueueService,
     @Optional() private readonly jobsService?: JobsService,
+    @Optional() private readonly mailerService?: MailerService,
   ) {}
 
   private async invalidateGodViewCache() {
@@ -1594,6 +1596,10 @@ export class AdminService {
             },
           },
           resume: { select: { id: true, fileName: true, fileType: true } },
+          answers: {
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, question: true, questionType: true, answer: true },
+          },
           job: {
             select: {
               id: true,
@@ -1634,6 +1640,45 @@ export class AdminService {
       data: { status: status as never },
     });
     return updated;
+  }
+
+  getSmtpStatus() {
+    if (!this.mailerService) {
+      return {
+        configured: false,
+        driver: 'CONSOLE_DEV',
+        host: null,
+        port: null,
+        secure: false,
+        userMasked: null,
+        from: 'ApplyPilot <noreply@applypilot.local>',
+      };
+    }
+    return this.mailerService.getStatus();
+  }
+
+  async testSmtpDelivery(toEmail: string) {
+    if (!this.mailerService) {
+      throw new BadRequestException('Mailer service is not initialized.');
+    }
+    const cleanTo = (toEmail || '').trim().toLowerCase();
+    if (!cleanTo || !cleanTo.includes('@')) {
+      throw new BadRequestException('Valid recipient email address is required.');
+    }
+    const verified = await this.mailerService.verifySmtpConnection();
+    const sent = await this.mailerService.sendMail({
+      to: cleanTo,
+      subject: 'ApplyPilot SMTP Test Email',
+      text: `SMTP delivery test succeeded via ${verified.driver} (${verified.details}).`,
+      html: `<p><strong>ApplyPilot SMTP test succeeded</strong> via <code>${verified.driver}</code>.</p><p>${verified.details}</p>`,
+    });
+    return {
+      ok: true,
+      to: cleanTo,
+      driver: sent.delivery,
+      messageId: sent.messageId ?? null,
+      details: verified.details,
+    };
   }
 }
 
@@ -1818,6 +1863,16 @@ export class AdminController {
     body: { status: string },
   ) {
     return this.adminService.updateRecruiterApplicationStatus(id, body.status);
+  }
+
+  @Get('smtp/status')
+  getSmtpStatus() {
+    return this.adminService.getSmtpStatus();
+  }
+
+  @Post('smtp/test')
+  testSmtp(@Body() body: { to: string }) {
+    return this.adminService.testSmtpDelivery(body?.to || '');
   }
 }
 

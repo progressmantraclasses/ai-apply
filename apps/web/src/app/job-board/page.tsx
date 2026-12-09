@@ -15,8 +15,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { CandidateProfileDto, JobDto } from '@applypilot/shared-types';
+import type { CandidateProfileDto, CustomQuestionField, JobDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
+import { CustomQuestionFormRenderer } from '@/components/recruiter-form-builder';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
 
@@ -88,6 +89,9 @@ function JobBoardContent() {
 
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
   const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
+  const [applyingJob, setApplyingJob] = useState<BoardJobItem | null>(null);
+  const [answerValues, setAnswerValues] = useState<Record<string, string>>({});
+  const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
 
   useEffect(() => {
@@ -154,13 +158,25 @@ function JobBoardContent() {
   });
 
   const applyPlatformMutation = useMutation({
-    mutationFn: (jobId: string) =>
-      apiFetch(`/jobs/${jobId}/apply-on-platform`, { method: 'POST' }),
-    onSuccess: (_res, jobId) => {
-      setAppliedIds((prev) => ({ ...prev, [jobId]: true }));
+    mutationFn: ({
+      jobId,
+      answers,
+    }: {
+      jobId: string;
+      answers?: Array<{ questionId: string; question: string; questionType: string; answer: string }>;
+    }) =>
+      apiFetch(`/jobs/${jobId}/apply-on-platform`, {
+        method: 'POST',
+        body: JSON.stringify(answers ? { answers } : {}),
+      }),
+    onSuccess: (_res, vars) => {
+      setAppliedIds((prev) => ({ ...prev, [vars.jobId]: true }));
+      setApplyingJob(null);
+      setAnswerValues({});
+      setAnswerErrors({});
       setFeedback({
         tone: 'green',
-        text: 'Applied directly on ApplyPilot with your profile & default resume!',
+        text: 'Applied directly on ApplyPilot with your profile, resume, and answers!',
       });
       void queryClient.invalidateQueries({ queryKey: ['applications'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
@@ -173,6 +189,50 @@ function JobBoardContent() {
       });
     },
   });
+
+  const handlePlatformApplyClick = (job: BoardJobItem) => {
+    const questions = Array.isArray(job.customQuestions)
+      ? (job.customQuestions as CustomQuestionField[])
+      : [];
+    if (questions.length > 0) {
+      setApplyingJob(job);
+      setAnswerValues({});
+      setAnswerErrors({});
+      return;
+    }
+    applyPlatformMutation.mutate({ jobId: job.id });
+  };
+
+  const submitCustomApplyForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!applyingJob) return;
+    const questions = Array.isArray(applyingJob.customQuestions)
+      ? (applyingJob.customQuestions as CustomQuestionField[])
+      : [];
+    const errs: Record<string, string> = {};
+    for (const q of questions) {
+      const val = (answerValues[q.id] || '').trim();
+      if (q.required && !val) {
+        errs[q.id] = 'This question is required.';
+      } else if (q.type === 'LINK' && val && !/^https?:\/\//i.test(val)) {
+        errs[q.id] = 'Enter a valid URL starting with http(s)://';
+      }
+    }
+    if (Object.keys(errs).length > 0) {
+      setAnswerErrors(errs);
+      return;
+    }
+
+    applyPlatformMutation.mutate({
+      jobId: applyingJob.id,
+      answers: questions.map((q) => ({
+        questionId: q.id,
+        question: q.label,
+        questionType: q.type,
+        answer: (answerValues[q.id] || '').trim(),
+      })),
+    });
+  };
 
   const hasFilters = Boolean(
     q || atsPlatform || location || workMode || employmentType || closingWindow !== 'ALL',
@@ -492,7 +552,12 @@ function JobBoardContent() {
                       </span>
                     ) : null}
                     {job.applicationMode === 'OUR_PLATFORM' ? (
-                      <Badge tone="green">Apply on ApplyPilot</Badge>
+                      <Badge tone="green">
+                        Apply on ApplyPilot
+                        {Array.isArray(job.customQuestions) && job.customQuestions.length > 0
+                          ? ` · ${job.customQuestions.length} Qs`
+                          : ''}
+                      </Badge>
                     ) : null}
                   </div>
 
@@ -531,7 +596,7 @@ function JobBoardContent() {
                       <Button
                         size="sm"
                         disabled={applyPlatformMutation.isPending || Boolean(appliedIds[job.id])}
-                        onClick={() => applyPlatformMutation.mutate(job.id)}
+                        onClick={() => handlePlatformApplyClick(job)}
                       >
                         {appliedIds[job.id] ? 'Applied ✓' : 'Apply on ApplyPilot'}
                       </Button>
@@ -576,6 +641,55 @@ function JobBoardContent() {
           >
             Next →
           </Button>
+        </div>
+      )}
+
+      {/* Interactive Recruiter Screening Form Modal */}
+      {applyingJob && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+              <div>
+                <Badge tone="green" className="mb-1">Apply on ApplyPilot</Badge>
+                <h3 className="text-lg font-bold">{applyingJob.title}</h3>
+                <p className="text-xs text-muted-foreground">
+                  {applyingJob.companyName} · Your default Profile & Resume will be attached alongside your answers below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setApplyingJob(null)}
+                aria-label="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={submitCustomApplyForm} className="space-y-4">
+              <CustomQuestionFormRenderer
+                questions={(applyingJob.customQuestions ?? []) as CustomQuestionField[]}
+                values={answerValues}
+                onChange={(qId, val) => {
+                  setAnswerValues((prev) => ({ ...prev, [qId]: val }));
+                  setAnswerErrors((prev) => {
+                    const next = { ...prev };
+                    delete next[qId];
+                    return next;
+                  });
+                }}
+                errors={answerErrors}
+              />
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-border">
+                <Button type="button" variant="outline" onClick={() => setApplyingJob(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={applyPlatformMutation.isPending}>
+                  {applyPlatformMutation.isPending ? 'Submitting...' : 'Submit Application'}
+                </Button>
+              </div>
+            </form>
+          </Card>
         </div>
       )}
     </div>

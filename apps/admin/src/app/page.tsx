@@ -341,12 +341,28 @@ function AdminWorkspace({
   const [grantNotes, setGrantNotes] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
 
+  const [smtpStatus, setSmtpStatus] = useState<{
+    configured: boolean;
+    driver: string;
+    host: string | null;
+    port: number | null;
+    secure: boolean;
+    userMasked: string | null;
+    from: string;
+  } | null>(null);
+  const [smtpTestEmail, setSmtpTestEmail] = useState('');
+  const [smtpBusy, setSmtpBusy] = useState(false);
+
   const currentUserCursor = userCursorStack[userCursorStack.length - 1] ?? null;
   const currentPayCursor = payCursorStack[payCursorStack.length - 1] ?? null;
 
   const loadOverview = useCallback(async (force = false) => {
-    const ov = await adminFetch<GodViewOverview>(`/admin/god-view${force ? '?force=1' : ''}`);
+    const [ov, smtp] = await Promise.all([
+      adminFetch<GodViewOverview>(`/admin/god-view${force ? '?force=1' : ''}`),
+      adminFetch<NonNullable<typeof smtpStatus>>('/admin/smtp/status').catch(() => null),
+    ]);
     setOverview(ov);
+    if (smtp) setSmtpStatus(smtp);
   }, []);
 
   const loadUsers = useCallback(async () => {
@@ -669,6 +685,67 @@ function AdminWorkspace({
               </div>
             </Panel>
           </div>
+
+          {smtpStatus && (
+            <Panel className="p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-medium text-white">Email & SMTP Delivery</h2>
+                  <p className="text-xs text-zinc-400">
+                    Used for Recruiter 6-digit OTP verification and password resets. Configure{' '}
+                    <code className="text-zinc-300">SMTP_HOST</code>,{' '}
+                    <code className="text-zinc-300">SMTP_PORT</code>,{' '}
+                    <code className="text-zinc-300">SMTP_USER</code>, and{' '}
+                    <code className="text-zinc-300">SMTP_PASS</code> in <code className="text-zinc-300">.env</code>.
+                  </p>
+                </div>
+                <StatusPill tone={smtpStatus.configured ? 'success' : 'warning'} dot>
+                  {smtpStatus.driver}
+                  {smtpStatus.host ? ` · ${smtpStatus.host}:${smtpStatus.port}` : ''}
+                </StatusPill>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSmtpBusy(true);
+                  setNotice(null);
+                  try {
+                    const res = await adminFetch<{ ok: boolean; to: string; driver: string; details: string }>(
+                      '/admin/smtp/test',
+                      {
+                        method: 'POST',
+                        body: JSON.stringify({ to: smtpTestEmail.trim() }),
+                      },
+                    );
+                    setNotice({
+                      tone: 'success',
+                      text: `Test email sent to ${res.to} via ${res.driver} (${res.details}).`,
+                    });
+                  } catch (err) {
+                    setNotice({
+                      tone: 'danger',
+                      text: err instanceof Error ? err.message : 'SMTP test failed.',
+                    });
+                  } finally {
+                    setSmtpBusy(false);
+                  }
+                }}
+                className="flex flex-col gap-2 sm:flex-row sm:items-center"
+              >
+                <input
+                  type="email"
+                  required
+                  value={smtpTestEmail}
+                  onChange={(e) => setSmtpTestEmail(e.target.value)}
+                  placeholder="Enter recipient email to test SMTP..."
+                  className="h-9 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 outline-none focus:border-zinc-500"
+                />
+                <ActionButton type="submit" variant="secondary" size="md" disabled={smtpBusy}>
+                  {smtpBusy ? 'Testing SMTP...' : 'Verify & Send Test Email'}
+                </ActionButton>
+              </form>
+            </Panel>
+          )}
         </div>
       )}
 

@@ -715,9 +715,38 @@ export function App() {
     }
   };
 
+
+  const WEB_URL = 'http://localhost:3000';
+  const stepIndex: Record<Screen, number> = {
+    LOGIN: -1,
+    DASHBOARD: 0,
+    UNSUPPORTED: 0,
+    AI_QA: 0,
+    JOB_DETECTED: 1,
+    MATCH_DETAILS: 2,
+    AUTOFILL_ASSISTANT: 3,
+    REVIEW: 4,
+    COMPLETED: 5,
+  };
+  const steps = ['Detect', 'Match', 'Fill', 'Review'];
+  const currentStep = stepIndex[screen];
+  const showStepper = ['JOB_DETECTED', 'MATCH_DETAILS', 'AUTOFILL_ASSISTANT', 'REVIEW'].includes(screen);
+  const initial = (user?.email ?? '?').charAt(0).toUpperCase();
+  const fillPct =
+    fillResult && fillResult.totalFields > 0
+      ? Math.round((fillResult.filledCount / fillResult.totalFields) * 100)
+      : 0;
+  const goBackToJob = () => setScreen(inspected?.jobDetails ? 'JOB_DETECTED' : 'DASHBOARD');
+  const modeLabel: Record<string, string> = {
+    AUTOFILL: 'Autofill only',
+    APPROVAL: 'Approval required',
+    RESTRICTED_AUTOMATION: 'Restricted automation',
+  };
+  const modeKey = settings?.automationMode ?? 'APPROVAL';
+
   return (
     <div className="container">
-      <div className="header">
+      <header className="header">
         <div className="brand">
           <span className="logo">AP</span>
           <span>ApplyPilot</span>
@@ -726,29 +755,32 @@ export function App() {
           {user && (
             <>
               <button
-                className="btn secondary btn-pill"
+                className="icon-btn accent"
                 type="button"
                 title="Ask AI to answer any question on this tab"
+                aria-label="Ask AI"
                 onClick={openAiQuestionHelper}
                 disabled={busy}
               >
-                ✨ AI
+                <Icon name="sparkles" />
               </button>
               <button
-                className="btn secondary btn-pill"
+                className="icon-btn"
                 type="button"
                 title="Start a new application on the active tab"
+                aria-label="New application"
                 onClick={startNewApplication}
                 disabled={busy}
               >
-                ＋ New
+                <Icon name="plus" />
               </button>
             </>
           )}
           <button
-            className="btn secondary btn-pill"
+            className="icon-btn"
             type="button"
-            title="Open ApplyPilot in Chrome Side Panel"
+            title="Open in Chrome Side Panel (stays open while you work)"
+            aria-label="Open side panel"
             onClick={() => {
               if (windowId && chrome.sidePanel?.open) {
                 chrome.sidePanel
@@ -760,398 +792,633 @@ export function App() {
               }
             }}
           >
-            Side Panel
+            <Icon name="panel" />
           </button>
           {user && (
             <button
-              className="btn secondary btn-pill"
+              className="icon-btn"
+              type="button"
+              title="Log out"
+              aria-label="Log out"
               onClick={async () => {
                 await clearTokens();
                 setUser(null);
                 setScreen('LOGIN');
               }}
             >
-              Logout
+              <Icon name="logout" />
             </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {error && <div className="error">{error}</div>}
-      {statusLog && (
-        <div className="status-bar">
-          <span className="muted" style={{ color: '#1d4ed8', fontWeight: 600 }}>{statusLog}</span>
-          {busy && (
-            <button
-              className="btn secondary btn-pill"
-              type="button"
-              onClick={() => {
-                setBusy(false);
-                setStatusLog('');
-              }}
-            >
-              Reset
-            </button>
-          )}
-        </div>
-      )}
-
-      {screen === 'LOGIN' && (
-        <form className="card" onSubmit={handleLogin}>
-          <strong>Sign in to ApplyPilot</strong>
-          <input
-            className="input"
-            type="email"
-            placeholder="demo@applypilot.local"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-          />
-          <input
-            className="input"
-            type="password"
-            placeholder="Password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-          />
-          <button className="btn" type="submit" disabled={busy}>
-            {busy ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
-      )}
-
-      {screen === 'DASHBOARD' && (
-        <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong>Assistant Ready</strong>
-            <span className="badge">{settings?.automationMode ?? 'APPROVAL'}</span>
-          </div>
-          <p className="muted">Signed in as {user?.email}</p>
-          <label className="muted">Candidate Profile</label>
-          <select
-            className="select"
-            value={selectedProfileId}
-            onChange={(e) => setSelectedProfileId(e.target.value)}
-          >
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.fullName}
-              </option>
-            ))}
-          </select>
-          <label className="muted">Resume Version</label>
-          <select
-            className="select"
-            value={selectedResumeId}
-            onChange={(e) => setSelectedResumeId(e.target.value)}
-          >
-            <option value="">None selected</option>
-            {resumes.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.fileName} {r.isDefault ? '(Default)' : ''}
-              </option>
-            ))}
-          </select>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="muted" style={{ fontSize: 11 }}>
-              AI: <strong>{settings?.aiProvider ?? 'auto'}</strong>
-              {settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? ' (Personal Key ✓)' : ''}
-            </span>
-            <button
-              className="btn secondary btn-pill"
-              type="button"
-              onClick={() => chrome.tabs.create({ url: 'http://localhost:3000/settings' })}
-            >
-              🔑 API Keys
-            </button>
-          </div>
-          <button className="btn" onClick={inspectActiveTab} disabled={busy}>
-            {busy ? 'Scanning Page...' : 'Detect Job on Current Tab'}
-          </button>
-          <button className="btn secondary" type="button" onClick={openAiQuestionHelper} disabled={busy}>
-            ✨ Ask AI Answer on Current Tab
-          </button>
-        </div>
-      )}
-
-      {screen === 'JOB_DETECTED' && inspected?.jobDetails && (
-        <div className="card">
-          <span className="badge green">{inspected.displayName || inspected.platform} Detected</span>
-          <strong className="card-title">{inspected.jobDetails.title}</strong>
-          <span className="muted">{inspected.jobDetails.companyName}</span>
-          <span className="muted">
-            Detected Fields: {inspected.formSchema?.fields.length ?? 0} • Custom Questions:{' '}
-            {inspected.formSchema?.customQuestions.length ?? 0}
-          </span>
-          {inspected.formSchema?.hasCaptcha && (
-            <span className="badge amber">CAPTCHA detected — manual verification required</span>
-          )}
-          <button className="btn" onClick={runEndToEndAutoFill} disabled={busy}>
-            {busy ? 'Reading & Filling...' : 'Read Screen & Auto-Fill End-to-End'}
-          </button>
-          <div className="action-row">
-            <button className="btn secondary" onClick={analyzeMatch} disabled={busy}>
-              Check Match Score
-            </button>
-            <button className="btn secondary" onClick={generateSuggestedAnswers} disabled={busy}>
-              Review Fields First
-            </button>
-          </div>
-          <div className="action-row">
-            <button className="btn secondary" type="button" onClick={openAiQuestionHelper} disabled={busy}>
-              ✨ Ask AI
-            </button>
-            <button className="btn secondary" type="button" onClick={startNewApplication} disabled={busy}>
-              ＋ Apply New
-            </button>
-          </div>
-        </div>
-      )}
-
-      {screen === 'MATCH_DETAILS' && matchResult && (
-        <div className="card">
-          <span className="badge green">Job Match: {matchResult.matchScore}%</span>
-          <p className="muted">{matchResult.explanation}</p>
-          <div>
-            <strong style={{ fontSize: 12 }}>Matched Skills:</strong>
-            <p className="muted">{matchResult.matchedSkills.join(', ') || 'None'}</p>
-          </div>
-          <div>
-            <strong style={{ fontSize: 12 }}>Missing Skills:</strong>
-            <p className="muted">{matchResult.missingSkills.join(', ') || 'None'}</p>
-          </div>
-          <button className="btn" onClick={generateSuggestedAnswers} disabled={busy}>
-            Proceed to Autofill Assistant
-          </button>
-        </div>
-      )}
-
-      {screen === 'AUTOFILL_ASSISTANT' && inspected?.formSchema && (
-        <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between' }}>
-            <strong>Full Form Assistant ({inspected.formSchema.fields.length} fields)</strong>
-            {aiProviderUsed && <span className="badge">{aiProviderUsed}</span>}
-          </div>
-          <p className="muted">
-            Profile fields (name, email, phone, education, links, resume) fill automatically. Review AI-mapped answers below:
-          </p>
-          <div style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {inspected.formSchema.fields
-              .filter((f) => f.type !== 'file' && !f.semanticKey)
-              .map((q) => (
-                <div key={q.id}>
-                  <label className="muted">
-                    {q.label} {q.required ? '*' : ''}
-                  </label>
-                  <textarea
-                    className="textarea"
-                    rows={2}
-                    value={answers[q.id] ?? ''}
-                    onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
-                    placeholder={q.options?.length ? `Options: ${q.options.slice(0, 4).join(', ')}` : 'Enter verified answer...'}
-                  />
+      {showStepper && (
+        <nav className="stepper" aria-label="Progress">
+          {steps.map((label, i) => {
+            const n = i + 1;
+            const state = n < currentStep ? 'done' : n === currentStep ? 'active' : '';
+            return (
+              <React.Fragment key={label}>
+                <div className={`step ${state}`} aria-current={state === 'active' ? 'step' : undefined}>
+                  <span className="dot">{state === 'done' ? <Icon name="check" size={11} /> : n}</span>
+                  <span className="label">{label}</span>
                 </div>
-              ))}
-          </div>
-          <button className="btn" onClick={runAutofill} disabled={busy}>
-            {busy ? 'Filling Entire Form...' : 'Fill Entire Form on Page'}
-          </button>
-        </div>
+                {i < steps.length - 1 && <span className={`step-line ${n < currentStep ? 'done' : ''}`} />}
+              </React.Fragment>
+            );
+          })}
+        </nav>
       )}
 
-      {screen === 'REVIEW' && (
-        <div className="card">
-          <strong>Application Review</strong>
-          <p className="muted">
-            Job: {inspected?.jobDetails?.title} at {inspected?.jobDetails?.companyName}
-          </p>
-          <p className="muted">
-            Resume: {resumes.find((r) => r.id === selectedResumeId)?.fileName ?? 'None attached'}
-          </p>
-          <p className="muted">
-            Filled {fillResult?.filledCount ?? 0} of {fillResult?.totalFields ?? 0} fields.
-          </p>
-          {Boolean(fillResult?.details?.length) && (
-            <div className="review-list">
-              {fillResult?.details.map((d, idx) => (
-                <div key={`${d.fieldId}-${idx}`} className="review-row">
-                  <span>
-                    {d.status === 'FILLED' ? '✅' : '⚠️'} {d.label}
-                  </span>
-                  <span className="muted" style={{ maxWidth: 145, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {d.value ? String(d.value) : d.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {fillResult?.warnings?.map((w, idx) => (
-            <span key={idx} className="badge amber">
-              {w}
-            </span>
-          ))}
-          {Boolean(fillResult?.missingFields.length) && (
-            <span className="badge amber">
-              Needs manual input: {fillResult?.missingFields.join(', ')}
-            </span>
-          )}
-          <button className="btn" onClick={() => confirmAndRecordSubmission(true)} disabled={busy}>
-            Approve & Mark Applied
-          </button>
-          <button
-            className="btn secondary"
-            onClick={() => confirmAndRecordSubmission(false)}
-            disabled={busy}
-          >
-            Save as Awaiting Approval
-          </button>
-          <div className="action-row">
-            <button className="btn secondary" type="button" onClick={runEndToEndAutoFill} disabled={busy}>
-              ↻ Refill
-            </button>
-            <button className="btn secondary" type="button" onClick={openAiQuestionHelper} disabled={busy}>
-              ✨ Ask AI
-            </button>
-            <button className="btn secondary" type="button" onClick={startNewApplication} disabled={busy}>
-              ＋ Apply New
+      <main className="content">
+        {error && (
+          <div className="banner error" role="alert">
+            <Icon name="alert" size={16} />
+            <span className="grow">{error}</span>
+            <button type="button" onClick={() => setError(null)} aria-label="Dismiss error">
+              ✕
             </button>
           </div>
-        </div>
-      )}
-
-      {screen === 'AI_QA' && (
-        <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong className="card-title">✨ Ask AI Answer</strong>
-            <button
-              className="btn secondary btn-pill"
-              type="button"
-              onClick={() => chrome.tabs.create({ url: 'http://localhost:3000/settings' })}
-            >
-              🔑 Keys
-            </button>
-          </div>
-          {inspected?.jobDetails && (
-            <span className="muted" style={{ fontSize: 11 }}>
-              Tab Context: {inspected.jobDetails.title} at {inspected.jobDetails.companyName}
-            </span>
-          )}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            {(
-              inspected?.formSchema?.customQuestions?.slice(0, 3).map((q) => q.label) || [
-                'Why do you want to join this company?',
-                'Describe your key project or internship experience.',
-                'Why are you a strong fit for this role?',
-              ]
-            ).map((qText, i) => (
+        )}
+        {statusLog && (
+          <div className="banner info" role="status">
+            {busy ? <span className="spinner" /> : <Icon name="info" size={16} />}
+            <span className="grow">{statusLog}</span>
+            {busy && (
               <button
-                key={i}
                 type="button"
-                className="btn secondary"
-                style={{ fontSize: 10, padding: '3px 6px' }}
-                onClick={() => setAiQuestion(qText)}
+                onClick={() => {
+                  setBusy(false);
+                  setStatusLog('');
+                }}
               >
-                {qText.length > 34 ? `${qText.slice(0, 32)}…` : qText}
+                Cancel
               </button>
-            ))}
+            )}
           </div>
-          <textarea
-            className="textarea"
-            rows={2}
-            value={aiQuestion}
-            onChange={(e) => setAiQuestion(e.target.value)}
-            placeholder="Type or paste any question from the current job tab..."
-          />
-          <button className="btn" type="button" onClick={askTabAiAnswer} disabled={busy}>
-            {busy ? 'Generating with Your AI...' : 'Generate Answer'}
-          </button>
-          {aiAnswerResult && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="badge green">
-                  {aiAnswerResult.provider || 'AI'} ({aiAnswerResult.model || 'active'})
-                </span>
-                <button
-                  className="btn secondary btn-pill"
-                  type="button"
-                  onClick={async () => {
-                    if (aiAnswerResult.suggestedAnswer) {
-                      await navigator.clipboard?.writeText(aiAnswerResult.suggestedAnswer);
-                      setCopiedAnswer(true);
-                    }
-                  }}
-                >
-                  {copiedAnswer ? 'Copied ✓' : '📋 Copy'}
-                </button>
-              </div>
-              <textarea
-                className="textarea"
-                rows={4}
-                value={aiAnswerResult.suggestedAnswer ?? 'Not enough verified profile data to answer safely.'}
-                onChange={(e) =>
-                  setAiAnswerResult({ ...aiAnswerResult, suggestedAnswer: e.target.value })
-                }
+        )}
+
+        {screen === 'LOGIN' && (
+          <form className="card" onSubmit={handleLogin}>
+            <div className="hero">
+              <span className="logo">AP</span>
+              <h1>Welcome back</h1>
+              <p className="muted">Sign in to autofill applications with your profile.</p>
+            </div>
+            <div className="field-group">
+              <label htmlFor="ap-email">Email</label>
+              <input
+                id="ap-email"
+                className="input"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
               />
             </div>
-          )}
-          <div className="action-row">
+            <div className="field-group">
+              <label htmlFor="ap-pass">Password</label>
+              <input
+                id="ap-pass"
+                className="input"
+                type="password"
+                autoComplete="current-password"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </div>
+            <button className="btn block" type="submit" disabled={busy}>
+              {busy && <span className="spinner" />}
+              {busy ? 'Signing in…' : 'Sign in'}
+            </button>
             <button
-              className="btn secondary"
+              className="btn ghost block"
               type="button"
-              onClick={() => setScreen(inspected?.jobDetails ? 'JOB_DETECTED' : 'DASHBOARD')}
+              onClick={() => chrome.tabs.create({ url: WEB_URL })}
             >
+              New here? Create an account
+            </button>
+          </form>
+        )}
+
+        {screen === 'DASHBOARD' && (
+          <>
+            <div className="card">
+              <div className="user-chip">
+                <span className="avatar">{initial}</span>
+                <div className="meta">
+                  <strong>Assistant ready</strong>
+                  <span>{user?.email}</span>
+                </div>
+                <span className="badge green">● Online</span>
+              </div>
+              <div className="mode-hint">
+                <Icon name="shield" size={15} />
+                <span>
+                  <strong>{modeLabel[modeKey] ?? modeKey}</strong> — you always review before submit.
+                </span>
+              </div>
+              <div className="field-group">
+                <label htmlFor="ap-profile">Candidate profile</label>
+                <select
+                  id="ap-profile"
+                  className="select"
+                  value={selectedProfileId}
+                  onChange={(e) => setSelectedProfileId(e.target.value)}
+                >
+                  {profiles.length === 0 && <option value="">No profile — create one on the web app</option>}
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.fullName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field-group">
+                <label htmlFor="ap-resume">Resume</label>
+                <select
+                  id="ap-resume"
+                  className="select"
+                  value={selectedResumeId}
+                  onChange={(e) => setSelectedResumeId(e.target.value)}
+                >
+                  <option value="">None selected</option>
+                  {resumes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.fileName} {r.isDefault ? '(Default)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="row between">
+                <span className="muted">
+                  AI: <strong>{settings?.aiProvider ?? 'auto'}</strong>
+                  {settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? ' · personal key ✓' : ''}
+                </span>
+                <button
+                  className="btn secondary sm"
+                  type="button"
+                  onClick={() => chrome.tabs.create({ url: `${WEB_URL}/settings` })}
+                >
+                  <Icon name="key" size={12} /> API keys
+                </button>
+              </div>
+            </div>
+            <button className="btn block" onClick={inspectActiveTab} disabled={busy || !selectedProfileId}>
+              {busy ? <span className="spinner" /> : <Icon name="scan" />}
+              {busy ? 'Scanning page…' : 'Detect job on this tab'}
+            </button>
+            <button className="btn secondary block" type="button" onClick={openAiQuestionHelper} disabled={busy}>
+              <Icon name="sparkles" /> Ask AI to answer a question
+            </button>
+          </>
+        )}
+
+        {screen === 'JOB_DETECTED' && inspected?.jobDetails && (
+          <div className="card">
+            <div className="job-head">
+              <span className="company-mark">{(inspected.jobDetails.companyName || '?').charAt(0).toUpperCase()}</span>
+              <div style={{ minWidth: 0 }}>
+                <h2 className="card-title">{inspected.jobDetails.title}</h2>
+                <p className="muted">
+                  {inspected.jobDetails.companyName}
+                  {inspected.jobDetails.location ? ` · ${inspected.jobDetails.location}` : ''}
+                </p>
+              </div>
+            </div>
+            <div className="badge-wrap">
+              <span className="badge green">
+                <Icon name="check" size={11} /> {inspected.displayName || inspected.platform}
+              </span>
+              {inspected.jobDetails.workMode && <span className="badge">{inspected.jobDetails.workMode}</span>}
+              {inspected.jobDetails.employmentType && (
+                <span className="badge">{inspected.jobDetails.employmentType}</span>
+              )}
+            </div>
+            <div className="stats">
+              <div className="stat">
+                <b>{inspected.formSchema?.fields.length ?? 0}</b>
+                <span>Fields detected</span>
+              </div>
+              <div className="stat">
+                <b>{inspected.formSchema?.customQuestions.length ?? 0}</b>
+                <span>Custom questions</span>
+              </div>
+            </div>
+            {inspected.formSchema?.hasCaptcha && (
+              <div className="banner" style={{ background: 'var(--warn-soft)', color: 'var(--warn)', borderColor: 'transparent' }}>
+                <Icon name="alert" size={16} />
+                <span className="grow">CAPTCHA detected — you'll need to verify manually.</span>
+              </div>
+            )}
+            <button className="btn block" onClick={runEndToEndAutoFill} disabled={busy}>
+              {busy ? <span className="spinner" /> : <Icon name="bolt" />}
+              {busy ? 'Reading & filling…' : 'Auto-fill end to end'}
+            </button>
+            <div className="action-row">
+              <button className="btn secondary" onClick={analyzeMatch} disabled={busy}>
+                <Icon name="target" size={14} /> Match score
+              </button>
+              <button className="btn secondary" onClick={generateSuggestedAnswers} disabled={busy}>
+                <Icon name="list" size={14} /> Review fields
+              </button>
+            </div>
+            <div className="action-row">
+              <button className="btn ghost" type="button" onClick={openAiQuestionHelper} disabled={busy}>
+                <Icon name="sparkles" size={14} /> Ask AI
+              </button>
+              <button className="btn ghost" type="button" onClick={startNewApplication} disabled={busy}>
+                <Icon name="plus" size={14} /> New
+              </button>
+            </div>
+          </div>
+        )}
+
+        {screen === 'MATCH_DETAILS' && matchResult && (
+          <div className="card">
+            <div className="score-wrap">
+              <ScoreRing score={matchResult.matchScore} />
+              <div>
+                <h2 className="card-title">
+                  {matchResult.matchScore >= 75
+                    ? 'Strong match'
+                    : matchResult.matchScore >= 50
+                      ? 'Decent match'
+                      : 'Weak match'}
+                </h2>
+                <p className="muted">{matchResult.explanation}</p>
+              </div>
+            </div>
+            <hr className="divider" />
+            <p className="section-label">Matched skills</p>
+            <div className="chips">
+              {matchResult.matchedSkills.length ? (
+                matchResult.matchedSkills.map((s) => (
+                  <span key={s} className="chip good">
+                    {s}
+                  </span>
+                ))
+              ) : (
+                <span className="muted">None found</span>
+              )}
+            </div>
+            <p className="section-label">Missing skills</p>
+            <div className="chips">
+              {matchResult.missingSkills.length ? (
+                matchResult.missingSkills.map((s) => (
+                  <span key={s} className="chip bad">
+                    {s}
+                  </span>
+                ))
+              ) : (
+                <span className="muted">Nothing missing 🎉</span>
+              )}
+            </div>
+            <button className="btn block" onClick={generateSuggestedAnswers} disabled={busy}>
+              {busy && <span className="spinner" />} Continue to autofill
+            </button>
+            <button className="btn ghost block" type="button" onClick={goBackToJob}>
               Back
             </button>
-            <button className="btn secondary" type="button" onClick={startNewApplication} disabled={busy}>
-              ＋ Apply New
+          </div>
+        )}
+
+        {screen === 'AUTOFILL_ASSISTANT' && inspected?.formSchema && (
+          <div className="card">
+            <div className="row between">
+              <h2 className="card-title">Review AI answers</h2>
+              {aiProviderUsed && <span className="badge">{aiProviderUsed}</span>}
+            </div>
+            <p className="muted">
+              Name, email, phone, links and resume fill automatically. Check the AI-mapped answers below and edit
+              anything before filling.
+            </p>
+            <div className="field-list">
+              {inspected.formSchema.fields
+                .filter((f) => f.type !== 'file' && !f.semanticKey)
+                .map((q) => (
+                  <div className="field-group" key={q.id}>
+                    <label>
+                      {q.label} {q.required ? <span style={{ color: 'var(--danger)' }}>*</span> : ''}
+                    </label>
+                    <textarea
+                      className="textarea"
+                      rows={2}
+                      value={answers[q.id] ?? ''}
+                      onChange={(e) => setAnswers({ ...answers, [q.id]: e.target.value })}
+                      placeholder={
+                        q.options?.length ? `Options: ${q.options.slice(0, 4).join(', ')}` : 'Enter verified answer…'
+                      }
+                    />
+                  </div>
+                ))}
+            </div>
+            <button className="btn block" onClick={runAutofill} disabled={busy}>
+              {busy ? <span className="spinner" /> : <Icon name="bolt" />}
+              {busy ? 'Filling form…' : 'Fill entire form'}
+            </button>
+            <button className="btn ghost block" type="button" onClick={goBackToJob}>
+              Back
             </button>
           </div>
-        </div>
-      )}
+        )}
 
-      {screen === 'COMPLETED' && (
-        <div className="card">
-          <span className="badge green">Recorded</span>
-          <p className="muted">{submissionMessage}</p>
-          <div className="action-row">
-            <button className="btn" onClick={startNewApplication} disabled={busy}>
-              ＋ Apply New Job
+        {screen === 'REVIEW' && (
+          <div className="card">
+            <div>
+              <h2 className="card-title">Review before you submit</h2>
+              <p className="muted">
+                {inspected?.jobDetails?.title} · {inspected?.jobDetails?.companyName}
+              </p>
+            </div>
+            <div>
+              <div className="row between" style={{ marginBottom: 6 }}>
+                <span className="muted">
+                  <strong>
+                    {fillResult?.filledCount ?? 0}/{fillResult?.totalFields ?? 0}
+                  </strong>{' '}
+                  fields filled
+                </span>
+                <span className="muted">{fillPct}%</span>
+              </div>
+              <div className="progress" role="progressbar" aria-valuenow={fillPct} aria-valuemin={0} aria-valuemax={100}>
+                <i style={{ width: `${fillPct}%` }} />
+              </div>
+            </div>
+            <p className="muted">
+              <Icon name="file" size={12} /> {resumes.find((r) => r.id === selectedResumeId)?.fileName ?? 'No resume attached'}
+            </p>
+            {Boolean(fillResult?.details?.length) && (
+              <div className="review-list">
+                {fillResult?.details.map((d, idx) => (
+                  <div key={`${d.fieldId}-${idx}`} className="review-row">
+                    <span className="lbl">
+                      <span className={d.status === 'FILLED' ? 'ico-ok' : 'ico-warn'}>
+                        <Icon name={d.status === 'FILLED' ? 'check-circle' : 'alert'} size={14} />
+                      </span>
+                      <span title={d.label}>{d.label}</span>
+                    </span>
+                    <span className="val" title={d.value ? String(d.value) : d.status}>
+                      {d.value ? String(d.value) : d.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {fillResult?.warnings?.map((w, idx) => (
+              <span key={idx} className="badge amber" style={{ whiteSpace: 'normal' }}>
+                {w}
+              </span>
+            ))}
+            {Boolean(fillResult?.missingFields.length) && (
+              <span className="badge amber" style={{ whiteSpace: 'normal' }}>
+                Needs manual input: {fillResult?.missingFields.join(', ')}
+              </span>
+            )}
+            <button className="btn success block" onClick={() => confirmAndRecordSubmission(true)} disabled={busy}>
+              {busy ? <span className="spinner" /> : <Icon name="check-circle" />} Approve & mark applied
             </button>
-            <button className="btn secondary" onClick={() => setScreen('DASHBOARD')}>
-              Dashboard
+            <button
+              className="btn secondary block"
+              onClick={() => confirmAndRecordSubmission(false)}
+              disabled={busy}
+            >
+              Save as awaiting approval
+            </button>
+            <div className="action-row">
+              <button className="btn ghost" type="button" onClick={runEndToEndAutoFill} disabled={busy}>
+                <Icon name="refresh" size={14} /> Refill
+              </button>
+              <button className="btn ghost" type="button" onClick={openAiQuestionHelper} disabled={busy}>
+                <Icon name="sparkles" size={14} /> Ask AI
+              </button>
+              <button className="btn ghost" type="button" onClick={startNewApplication} disabled={busy}>
+                <Icon name="plus" size={14} /> New
+              </button>
+            </div>
+          </div>
+        )}
+
+        {screen === 'AI_QA' && (
+          <div className="card">
+            <div className="row between">
+              <h2 className="card-title">Ask AI</h2>
+              <button
+                className="btn secondary sm"
+                type="button"
+                onClick={() => chrome.tabs.create({ url: `${WEB_URL}/settings` })}
+              >
+                <Icon name="key" size={12} /> Keys
+              </button>
+            </div>
+            {inspected?.jobDetails && (
+              <span className="badge">
+                {inspected.jobDetails.title} · {inspected.jobDetails.companyName}
+              </span>
+            )}
+            <p className="section-label">Quick questions</p>
+            <div className="chips">
+              {(
+                inspected?.formSchema?.customQuestions?.slice(0, 3).map((q) => q.label) || [
+                  'Why do you want to join this company?',
+                  'Describe your key project or internship experience.',
+                  'Why are you a strong fit for this role?',
+                ]
+              ).map((qText, i) => (
+                <button key={i} type="button" className="chip quick" onClick={() => setAiQuestion(qText)}>
+                  {qText.length > 44 ? `${qText.slice(0, 42)}…` : qText}
+                </button>
+              ))}
+            </div>
+            <textarea
+              className="textarea"
+              rows={3}
+              value={aiQuestion}
+              onChange={(e) => setAiQuestion(e.target.value)}
+              placeholder="Type or paste any question from the current job tab…"
+            />
+            <button className="btn block" type="button" onClick={askTabAiAnswer} disabled={busy}>
+              {busy ? <span className="spinner" /> : <Icon name="sparkles" />}
+              {busy ? 'Generating…' : 'Generate answer'}
+            </button>
+            {aiAnswerResult && (
+              <div className="field-group">
+                <div className="row between">
+                  <span className="badge green">
+                    {aiAnswerResult.provider || 'AI'} ({aiAnswerResult.model || 'active'})
+                  </span>
+                  <button
+                    className="btn secondary sm"
+                    type="button"
+                    onClick={async () => {
+                      if (aiAnswerResult.suggestedAnswer) {
+                        await navigator.clipboard?.writeText(aiAnswerResult.suggestedAnswer);
+                        setCopiedAnswer(true);
+                      }
+                    }}
+                  >
+                    <Icon name={copiedAnswer ? 'check' : 'copy'} size={12} /> {copiedAnswer ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <textarea
+                  className="textarea"
+                  rows={6}
+                  value={aiAnswerResult.suggestedAnswer ?? 'Not enough verified profile data to answer safely.'}
+                  onChange={(e) => setAiAnswerResult({ ...aiAnswerResult, suggestedAnswer: e.target.value })}
+                />
+              </div>
+            )}
+            <div className="action-row">
+              <button className="btn secondary" type="button" onClick={goBackToJob}>
+                Back
+              </button>
+              <button className="btn secondary" type="button" onClick={startNewApplication} disabled={busy}>
+                <Icon name="plus" size={14} /> New
+              </button>
+            </div>
+          </div>
+        )}
+
+        {screen === 'COMPLETED' && (
+          <div className="card done-state">
+            <span className="done-icon">
+              <Icon name="check" size={28} />
+            </span>
+            <h2 className="card-title">All done</h2>
+            <p className="muted">{submissionMessage}</p>
+            <button className="btn block" onClick={startNewApplication} disabled={busy}>
+              <Icon name="plus" /> Apply to another job
+            </button>
+            <div className="action-row">
+              <button className="btn secondary" onClick={() => setScreen('DASHBOARD')}>
+                Dashboard
+              </button>
+              <button
+                className="btn secondary"
+                onClick={() => chrome.tabs.create({ url: `${WEB_URL}/applications` })}
+              >
+                View applications
+              </button>
+            </div>
+          </div>
+        )}
+
+        {screen === 'UNSUPPORTED' && (
+          <div className="card">
+            <span className="badge amber">
+              <Icon name="alert" size={12} /> Not a recognised job form
+            </span>
+            <h2 className="card-title">We couldn't detect a form here</h2>
+            <p className="muted">
+              Open a job application page (Greenhouse, Lever, Ashby, Workday, LinkedIn and 50+ more) and try again — or
+              save this URL to ApplyPilot and apply manually later.
+            </p>
+            <button
+              className="btn block"
+              disabled={busy || !inspected?.url}
+              onClick={async () => {
+                if (!inspected?.url) return;
+                setBusy(true);
+                try {
+                  await extensionApi('/jobs/import-url', {
+                    method: 'POST',
+                    body: JSON.stringify({ url: inspected.url }),
+                  });
+                  setSubmissionMessage('Job URL imported to Discover Jobs.');
+                  setScreen('COMPLETED');
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Import failed');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy && <span className="spinner" />} Save this URL to ApplyPilot
+            </button>
+            <button className="btn secondary block" onClick={() => setScreen('DASHBOARD')}>
+              Back
             </button>
           </div>
-        </div>
-      )}
+        )}
+      </main>
+      {user && <p className="footer-note">You review every application before it's submitted.</p>}
+    </div>
+  );
+}
 
-      {screen === 'UNSUPPORTED' && (
-        <div className="card">
-          <span className="badge amber">Unsupported ATS Page</span>
-          <p className="muted">
-            This page is not a recognized Greenhouse, Lever, Ashby, Workday, or LinkedIn job form.
-            You can still import the URL into ApplyPilot and complete it manually.
-          </p>
-          <button
-            className="btn"
-            onClick={async () => {
-              if (inspected?.url) {
-                await extensionApi('/jobs/import-url', {
-                  method: 'POST',
-                  body: JSON.stringify({ url: inspected.url }),
-                });
-                setSubmissionMessage('Job URL imported to Discover Jobs.');
-                setScreen('COMPLETED');
-              }
-            }}
-          >
-            Import Current URL to ApplyPilot
-          </button>
-          <button className="btn secondary" onClick={() => setScreen('DASHBOARD')}>
-            Back
-          </button>
-        </div>
-      )}
+type IconName =
+  | 'sparkles' | 'plus' | 'panel' | 'logout' | 'check' | 'check-circle' | 'alert' | 'info'
+  | 'shield' | 'key' | 'scan' | 'bolt' | 'target' | 'list' | 'refresh' | 'copy' | 'file';
+
+const ICON_PATHS: Record<IconName, string> = {
+  sparkles: 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z',
+  plus: 'M12 5v14M5 12h14',
+  panel: 'M4 5h16v14H4zM15 5v14',
+  logout: 'M15 17l5-5-5-5M20 12H9M9 4H5v16h4',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  'check-circle': 'M12 21a9 9 0 100-18 9 9 0 000 18zM8 12.5l3 3 5-6',
+  alert: 'M12 3l10 18H2L12 3zM12 10v5M12 18h.01',
+  info: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 11v5M12 8h.01',
+  shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3zM9 12l2 2 4-4',
+  key: 'M14 10a4 4 0 11-3.5 6L3 16v-3h3v-2h2l2.5-2.5A4 4 0 0114 10zM17 8h.01',
+  scan: 'M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M4 12h16',
+  bolt: 'M13 2L4 14h7l-1 8 9-12h-7l1-8z',
+  target: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 16a4 4 0 100-8 4 4 0 000 8zM12 12h.01',
+  list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+  refresh: 'M20 11a8 8 0 10-2.3 5.7M20 4v7h-7',
+  copy: 'M9 9h11v11H9zM5 15V4h11',
+  file: 'M14 3H6a1 1 0 00-1 1v16a1 1 0 001 1h12a1 1 0 001-1V8l-5-5zM14 3v5h5',
+};
+
+function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flex: 'none' }}
+    >
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  );
+}
+
+function ScoreRing({ score }: { score: number }) {
+  const pct = Math.max(0, Math.min(100, score));
+  const r = 40;
+  const c = 2 * Math.PI * r;
+  const color = pct >= 75 ? 'var(--success)' : pct >= 50 ? 'var(--warn)' : 'var(--danger)';
+  return (
+    <div className="ring" role="img" aria-label={`Match score ${pct} percent`}>
+      <svg width="92" height="92" viewBox="0 0 92 92">
+        <circle cx="46" cy="46" r={r} fill="none" stroke="var(--border)" strokeWidth="9" />
+        <circle
+          cx="46"
+          cy="46"
+          r={r}
+          fill="none"
+          stroke={color}
+          strokeWidth="9"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c - (c * pct) / 100}
+          style={{ transition: 'stroke-dashoffset .6s ease' }}
+        />
+      </svg>
+      <div className="num">
+        <b style={{ color }}>{pct}%</b>
+        <span>match</span>
+      </div>
     </div>
   );
 }

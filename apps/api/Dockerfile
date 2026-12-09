@@ -33,4 +33,5 @@ COPY --from=builder /app/apps/api/prisma ./apps/api/prisma
 RUN mkdir -p /app/uploads
 
 EXPOSE 4000
-CMD ["sh", "-c", "npx --workspace=@applypilot/api prisma migrate deploy && node apps/api/dist/main.js"]
+# Migrations must use a DIRECT Postgres URL (not PgBouncer); replicas race safely via Prisma advisory lock.
+CMD ["sh", "-c", "DATABASE_URL=\"${MIGRATE_DATABASE_URL:-$DATABASE_URL}\" npx --workspace=@applypilot/api prisma migrate deploy && node apps/api/dist/main.js"]

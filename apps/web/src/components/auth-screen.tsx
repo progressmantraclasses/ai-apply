@@ -46,7 +46,7 @@ interface OtpRequestResponse {
   domain: string;
   purpose: 'login' | 'register';
   expiresInSeconds: number;
-  delivery: 'RESEND' | 'CONSOLE_DEV';
+  delivery: 'SMTP' | 'RESEND' | 'CONSOLE_DEV';
   devOtp?: string;
   sameDomainRecruiters?: Array<{
     email: string;
@@ -215,9 +215,11 @@ export function AuthScreen() {
       setOtpSent(true);
       setDevOtpHint(res.devOtp ?? null);
       setInfoNotice(
-        res.delivery === 'RESEND'
-          ? `A 6-digit verification code was emailed to ${res.email}.`
-          : `6-digit OTP generated for ${res.email} (valid for 10 minutes).`,
+        res.delivery === 'SMTP'
+          ? `A 6-digit verification OTP has been sent to ${res.email} via SMTP. Check your inbox or spam folder.`
+          : res.delivery === 'RESEND'
+            ? `A 6-digit verification code was emailed to ${res.email}.`
+            : `6-digit OTP generated for ${res.email} (dev preview — configure SMTP in .env to deliver to real inboxes).`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to send recruiter OTP');
@@ -260,15 +262,12 @@ export function AuthScreen() {
     }
     setSubmitting(true);
     try {
-      const endpoint = mode === 'login' ? '/auth/recruiter/login' : '/auth/recruiter/register';
-      const res = await apiFetch<AuthTokensResponse>(endpoint, {
+      const res = await apiFetch<AuthTokensResponse>('/auth/recruiter/login', {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({
           email: email.trim(),
           password,
-          ...(fullName.trim() ? { fullName: fullName.trim() } : {}),
-          ...(companyName.trim() ? { companyName: companyName.trim() } : {}),
         }),
       });
       setSession(res.accessToken, res.refreshToken, res.user, res.settings);
@@ -444,7 +443,7 @@ export function AuthScreen() {
               </span>
             </div>
 
-            {recruiterMethod === 'otp' ? (
+            {recruiterMethod === 'otp' || mode === 'register' ? (
               <form
                 onSubmit={otpSent ? handleVerifyRecruiterOtp : handleRequestRecruiterOtp}
                 className="space-y-4"
@@ -609,18 +608,6 @@ export function AuthScreen() {
                     placeholder="founder@yourcompany.com"
                   />
                 </div>
-                {mode === 'register' && (
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-muted-foreground">Full Name</label>
-                      <Input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Aryan" />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-muted-foreground">Company Name</label>
-                      <Input value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Acme AI" />
-                    </div>
-                  </div>
-                )}
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-muted-foreground">Password</label>
                   <Input
@@ -638,7 +625,7 @@ export function AuthScreen() {
                   </div>
                 )}
                 <Button type="submit" className="w-full" disabled={submitting}>
-                  {submitting ? 'Signing in...' : mode === 'login' ? 'Sign In with Password' : 'Create Profile with Password'}
+                  {submitting ? 'Signing in...' : 'Sign In with Password'}
                 </Button>
               </form>
             )}
@@ -649,7 +636,9 @@ export function AuthScreen() {
                 <button
                   type="button"
                   onClick={() => {
-                    setMode(mode === 'login' ? 'register' : 'login');
+                    const nextMode = mode === 'login' ? 'register' : 'login';
+                    setMode(nextMode);
+                    if (nextMode === 'register') setRecruiterMethod('otp');
                     setOtpSent(false);
                     setOtpCode('');
                     setDevOtpHint(null);
@@ -660,17 +649,19 @@ export function AuthScreen() {
                   {mode === 'login' ? 'Sign up' : 'Sign in'}
                 </button>
               </p>
-              <button
-                type="button"
-                className="mx-auto flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                onClick={() => {
-                  setRecruiterMethod(recruiterMethod === 'otp' ? 'password' : 'otp');
-                  resetFormAlerts();
-                }}
-              >
-                <KeyRound className="h-3 w-3" />
-                {recruiterMethod === 'otp' ? 'Use password instead' : 'Use Email + OTP instead'}
-              </button>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  className="mx-auto flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={() => {
+                    setRecruiterMethod(recruiterMethod === 'otp' ? 'password' : 'otp');
+                    resetFormAlerts();
+                  }}
+                >
+                  <KeyRound className="h-3 w-3" />
+                  {recruiterMethod === 'otp' ? 'Use password instead' : 'Use Email + OTP instead'}
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -134,7 +134,6 @@ model User {
   @@index([isActive, createdAt(sort: Desc)])
   @@index([lastExtensionSeenAt(sort: Desc)])
   @@index([lastWebSeenAt(sort: Desc)])
-  @@index([authProvider])
   @@map("users")
 }
 
@@ -182,6 +181,7 @@ model PaymentTransaction {
   subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
 
   @@index([userId, status])
+  @@index([subscriptionId])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@map("payment_transactions")
@@ -211,7 +211,8 @@ model RefreshToken {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([userId])
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }
 
@@ -226,6 +227,7 @@ model PasswordResetToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([expiresAt])
   @@map("password_reset_tokens")
 }
 
@@ -314,6 +316,7 @@ model ProfileSkill {
   skill   Skill            @relation(fields: [skillId], references: [id], onDelete: Cascade)
 
   @@id([profileId, skillId])
+  @@index([skillId])
   @@map("profile_skills")
 }
 
@@ -421,6 +424,7 @@ model Job {
   lastFilledAt       DateTime?          @map("last_filled_at")
   recruiterUserId    String?            @map("recruiter_user_id") @db.Uuid
   applicationMode    JobApplicationMode @default(EXTERNAL_PORTAL) @map("application_mode")
+  customQuestions    Json?              @map("custom_questions") @db.JsonB
   metadata           Json?              @db.JsonB
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
@@ -432,10 +436,6 @@ model Job {
   automationSessions AutomationSession[]
 
   @@unique([sourceId, externalJobId])
-  @@index([title])
-  @@index([companyName])
-  @@index([location])
-  @@index([createdAt])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([isBoardActive, expiresAt])
   @@index([atsPlatform, isBoardActive])
@@ -462,6 +462,8 @@ model JobMatch {
 
   @@unique([profileId, jobId])
   @@index([userId, matchScore])
+  @@index([jobId])
+  @@index([jobId, matchScore(sort: Desc)])
   @@map("job_matches")
 }
 
@@ -491,8 +493,12 @@ model Application {
   automationSessions AutomationSession[]
   aiGenerations      AiGeneration[]
 
+  @@unique([userId, jobId])
   @@index([userId, status])
+  @@index([userId, createdAt(sort: Desc)])
   @@index([jobId])
+  @@index([profileId])
+  @@index([resumeId])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
   @@map("applications")
@@ -544,6 +550,8 @@ model AutomationSession {
   application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
   @@index([userId, startedAt])
+  @@index([jobId])
+  @@index([applicationId])
   @@index([startedAt(sort: Desc), id(sort: Desc)])
   @@index([platform, startedAt(sort: Desc)])
   @@map("automation_sessions")
@@ -565,6 +573,8 @@ model AiGeneration {
   application Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
 
   @@index([userId, taskType])
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([applicationId])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([provider, createdAt(sort: Desc)])
   @@map("ai_generations")
@@ -583,5 +593,6 @@ model Notification {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, isRead])
+  @@index([userId, createdAt(sort: Desc)])
   @@map("notifications")
 }

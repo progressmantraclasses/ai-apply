@@ -8,6 +8,7 @@ import type { Request } from 'express';
 import { Observable } from 'rxjs';
 import type { AuthenticatedUser } from './current-user.decorator';
 import { PrismaService } from '../prisma/prisma.module';
+import { CacheService } from './cache.module';
 
 export type ClientSurface = 'WEB' | 'EXTENSION';
 
@@ -36,9 +37,15 @@ export function detectClientSurface(req: Request): ClientSurface | null {
 
 @Injectable()
 export class ClientSurfaceInterceptor implements NestInterceptor {
+  // L1 gate: bounded so it can't grow with millions of users
   private readonly lastWritten = new Map<string, number>();
+  private static readonly MAX_KEYS = 20_000;
+  private static readonly WINDOW_MS = 60_000;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cache: CacheService,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (context.getType() === 'http') {
@@ -50,16 +57,22 @@ export class ClientSurfaceInterceptor implements NestInterceptor {
           const cacheKey = `${userId}:${surface}`;
           const nowMs = Date.now();
           const prev = this.lastWritten.get(cacheKey) ?? 0;
-          if (nowMs - prev > 15_000) {
+          if (nowMs - prev > ClientSurfaceInterceptor.WINDOW_MS) {
+            if (this.lastWritten.size >= ClientSurfaceInterceptor.MAX_KEYS) this.lastWritten.clear();
             this.lastWritten.set(cacheKey, nowMs);
-            const now = new Date(nowMs);
-            void this.prisma.user
-              .update({
-                where: { id: userId },
-                data:
-                  surface === 'EXTENSION'
-                    ? { lastExtensionSeenAt: now, lastClientSurface: 'EXTENSION' }
-                    : { lastWebSeenAt: now, lastClientSurface: 'WEB' },
+            // L2 gate (Redis): at most one DB write per user/surface/minute across ALL replicas
+            void this.cache
+              .acquire(`seen:${cacheKey}`, ClientSurfaceInterceptor.WINDOW_MS / 1000)
+              .then((won) => {
+                if (!won) return;
+                const now = new Date(nowMs);
+                return this.prisma.user.update({
+                  where: { id: userId },
+                  data:
+                    surface === 'EXTENSION'
+                      ? { lastExtensionSeenAt: now, lastClientSurface: 'EXTENSION' }
+                      : { lastWebSeenAt: now, lastClientSurface: 'WEB' },
+                });
               })
               .catch(() => undefined);
           }

@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Prisma } from '@prisma/client';
+import type { CustomQuestionField } from '@applypilot/shared-types';
 import { MIN_RECRUITER_STIPEND_INR } from '@applypilot/config';
 import {
   recruiterPostJobSchema,
@@ -28,6 +29,125 @@ import { CurrentUser, type AuthenticatedUser } from '../common/current-user.deco
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JobsModule, parseDeadlineDate } from '../jobs/jobs.module';
 import { PrismaService } from '../prisma/prisma.module';
+
+const COMMON_SKILL_KEYWORDS = [
+  'typescript',
+  'javascript',
+  'react',
+  'next.js',
+  'nextjs',
+  'node.js',
+  'nodejs',
+  'nestjs',
+  'python',
+  'django',
+  'fastapi',
+  'java',
+  'spring',
+  'go',
+  'golang',
+  'rust',
+  'c++',
+  'sql',
+  'postgresql',
+  'mysql',
+  'mongodb',
+  'redis',
+  'docker',
+  'kubernetes',
+  'aws',
+  'gcp',
+  'azure',
+  'graphql',
+  'tailwind',
+  'figma',
+  'git',
+  'linux',
+  'ml',
+  'machine learning',
+  'ai',
+  'llm',
+  'flutter',
+  'react native',
+  'android',
+  'ios',
+  'swift',
+  'kotlin',
+];
+
+function computeCandidateAnalysis(
+  job: { title: string; description: string; location?: string | null; workMode?: string | null },
+  candidateSkills: string[],
+  profile: {
+    experienceYears?: number | null;
+    location?: string | null;
+    linkedinUrl?: string | null;
+    githubUrl?: string | null;
+    portfolioUrl?: string | null;
+  },
+) {
+  const jobText = `${job.title} ${job.description}`.toLowerCase();
+  const normalizedCandSkills = candidateSkills.map((s) => s.trim()).filter(Boolean);
+  const candLowerSet = new Set(normalizedCandSkills.map((s) => s.toLowerCase()));
+
+  // Extract required skills mentioned in the job text
+  const detectedJobSkills = COMMON_SKILL_KEYWORDS.filter((kw) => {
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(jobText);
+  });
+
+  const matchedSkills: string[] = [];
+  const missingSkills: string[] = [];
+
+  if (detectedJobSkills.length > 0) {
+    for (const reqSkill of detectedJobSkills) {
+      const hasSkill = Array.from(candLowerSet).some(
+        (cs) => cs === reqSkill || cs.includes(reqSkill) || reqSkill.includes(cs),
+      );
+      if (hasSkill) matchedSkills.push(reqSkill);
+      else missingSkills.push(reqSkill);
+    }
+  } else {
+    // Fallback token overlap against title/description if no catalog skills matched
+    for (const cs of normalizedCandSkills) {
+      if (jobText.includes(cs.toLowerCase())) {
+        matchedSkills.push(cs);
+      }
+    }
+  }
+
+  let skillScore = 60;
+  if (detectedJobSkills.length > 0) {
+    skillScore = Math.round((matchedSkills.length / detectedJobSkills.length) * 100);
+  } else if (normalizedCandSkills.length > 0) {
+    skillScore = Math.min(95, 55 + matchedSkills.length * 10);
+  }
+
+  // Location & portfolio/experience bonus signals
+  const jobLoc = (job.location || '').toLowerCase();
+  const candLoc = (profile.location || '').toLowerCase();
+  const isRemote = (job.workMode || '').toLowerCase().includes('remote') || jobLoc.includes('remote');
+  const locationMatch = Boolean(isRemote || (jobLoc && candLoc && (candLoc.includes(jobLoc) || jobLoc.includes(candLoc))));
+
+  const profileCompleteness =
+    (normalizedCandSkills.length > 0 ? 15 : 0) +
+    (profile.linkedinUrl ? 10 : 0) +
+    (profile.githubUrl || profile.portfolioUrl ? 10 : 0) +
+    (typeof profile.experienceYears === 'number' ? 10 : 0);
+
+  const matchScore = Math.max(
+    15,
+    Math.min(100, Math.round(skillScore * 0.72 + (locationMatch ? 12 : 4) + profileCompleteness * 0.35)),
+  );
+
+  return {
+    matchScore,
+    matchedSkills: matchedSkills.slice(0, 12),
+    missingSkills: missingSkills.slice(0, 10),
+    locationMatch,
+    hasLinks: Boolean(profile.linkedinUrl || profile.githubUrl || profile.portfolioUrl),
+  };
+}
 
 @Injectable()
 export class RecruiterService {
@@ -49,6 +169,18 @@ export class RecruiterService {
     return u;
   }
 
+  private buildCompanyRecruiterWhere(recruiter: { id: string; companyDomain: string | null }): Prisma.JobWhereInput {
+    return recruiter.companyDomain
+      ? {
+          recruiterUserId: { not: null },
+          OR: [
+            { recruiterUserId: recruiter.id },
+            { recruiter: { companyDomain: recruiter.companyDomain } },
+          ],
+        }
+      : { recruiterUserId: recruiter.id };
+  }
+
   async listJobs(
     userId: string,
     params: { scope?: string; q?: string; page?: number; limit?: number },
@@ -57,24 +189,12 @@ export class RecruiterService {
     const page = Math.max(1, Number(params.page || 1));
     const limit = Math.min(50, Math.max(5, Number(params.limit || 15)));
     const q = params.q?.trim();
-    const now = new Date();
 
-    let scopeWhere: Prisma.JobWhereInput;
-    if (params.scope === 'ALL_BOARD') {
-      scopeWhere = {
-        isBoardActive: true,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      };
-    } else if (recruiter.companyDomain) {
-      scopeWhere = {
-        OR: [
-          { recruiterUserId: recruiter.id },
-          { recruiter: { companyDomain: recruiter.companyDomain } },
-        ],
-      };
-    } else {
-      scopeWhere = { recruiterUserId: recruiter.id };
-    }
+    // STRICTLY show ONLY recruiter-created job boards (never external/extension/ATS scraped jobs)
+    const scopeWhere: Prisma.JobWhereInput =
+      params.scope === 'MY_POSTS'
+        ? { recruiterUserId: recruiter.id }
+        : this.buildCompanyRecruiterWhere(recruiter);
 
     const where: Prisma.JobWhereInput = {
       AND: [
@@ -93,6 +213,7 @@ export class RecruiterService {
       ],
     };
 
+    const companyWhere = this.buildCompanyRecruiterWhere(recruiter);
     const [items, total, companyTotal, totalApplicants] = await Promise.all([
       this.prisma.job.findMany({
         where,
@@ -106,28 +227,8 @@ export class RecruiterService {
         },
       }),
       this.prisma.job.count({ where }),
-      this.prisma.job.count({
-        where: recruiter.companyDomain
-          ? {
-              OR: [
-                { recruiterUserId: recruiter.id },
-                { recruiter: { companyDomain: recruiter.companyDomain } },
-              ],
-            }
-          : { recruiterUserId: recruiter.id },
-      }),
-      this.prisma.application.count({
-        where: {
-          job: recruiter.companyDomain
-            ? {
-                OR: [
-                  { recruiterUserId: recruiter.id },
-                  { recruiter: { companyDomain: recruiter.companyDomain } },
-                ],
-              }
-            : { recruiterUserId: recruiter.id },
-        },
-      }),
+      this.prisma.job.count({ where: companyWhere }),
+      this.prisma.application.count({ where: { job: companyWhere } }),
     ]);
 
     return {
@@ -161,6 +262,7 @@ export class RecruiterService {
       applicationMode: 'OUR_PLATFORM' | 'EXTERNAL_PORTAL';
       applicationUrl?: string | null;
       expiresAt?: string | null;
+      customQuestions?: CustomQuestionField[] | null;
     },
   ) {
     if (dto.salaryMin < MIN_RECRUITER_STIPEND_INR) {
@@ -185,6 +287,8 @@ export class RecruiterService {
         ? dto.applicationUrl.trim()
         : `${webBase}/job-board?apply=${Date.now()}`;
 
+    const questions = Array.isArray(dto.customQuestions) ? dto.customQuestions : [];
+
     return this.prisma.job.create({
       data: {
         sourceId: source.id,
@@ -204,6 +308,7 @@ export class RecruiterService {
         postedAt: new Date(),
         expiresAt: parsedExpires,
         isBoardActive: parsedExpires.getTime() > Date.now(),
+        customQuestions: questions as unknown as Prisma.InputJsonValue,
         metadata: {
           postedByRecruiterEmail: recruiter.email,
           companyDomain: recruiter.companyDomain,
@@ -250,6 +355,7 @@ export class RecruiterService {
       applicationMode?: 'OUR_PLATFORM' | 'EXTERNAL_PORTAL';
       applicationUrl?: string | null;
       expiresAt?: string | null;
+      customQuestions?: CustomQuestionField[] | null;
     },
   ) {
     await this.verifyJobOwnership(userId, jobId);
@@ -283,6 +389,9 @@ export class RecruiterService {
           ? { applicationUrl: dto.applicationUrl }
           : {}),
         ...(parsedExpires !== undefined ? { expiresAt: parsedExpires } : {}),
+        ...(dto.customQuestions !== undefined
+          ? { customQuestions: (dto.customQuestions ?? []) as unknown as Prisma.InputJsonValue }
+          : {}),
       },
       include: {
         _count: { select: { applications: true } },
@@ -302,6 +411,7 @@ export class RecruiterService {
       where: { jobId },
       orderBy: { createdAt: 'desc' },
       include: {
+        user: { select: { id: true, email: true, displayName: true } },
         profile: {
           select: {
             fullName: true,
@@ -310,17 +420,213 @@ export class RecruiterService {
             location: true,
             linkedinUrl: true,
             githubUrl: true,
+            portfolioUrl: true,
             currentDesignation: true,
             experienceYears: true,
+            expectedSalary: true,
+            noticePeriod: true,
             profileSkills: { include: { skill: { select: { name: true } } } },
+            educations: { take: 2 },
+            experiences: { take: 3 },
           },
         },
         resume: {
           select: { id: true, fileName: true, fileType: true },
         },
+        answers: {
+          orderBy: { createdAt: 'asc' },
+          select: {
+            id: true,
+            question: true,
+            questionType: true,
+            answer: true,
+            createdAt: true,
+          },
+        },
       },
     });
-    return { job, applications };
+
+    const statusCounts: Record<string, number> = {};
+    const skillFreq = new Map<string, number>();
+    let totalScore = 0;
+
+    const enrichedApplications = applications.map((app) => {
+      statusCounts[app.status] = (statusCounts[app.status] ?? 0) + 1;
+      const candSkills = (app.profile.profileSkills ?? []).map((ps) => ps.skill.name);
+      for (const s of candSkills) {
+        skillFreq.set(s, (skillFreq.get(s) ?? 0) + 1);
+      }
+
+      const analysis = computeCandidateAnalysis(job, candSkills, app.profile);
+      totalScore += analysis.matchScore;
+
+      return {
+        ...app,
+        analysis,
+      };
+    });
+
+    const totalApplicants = enrichedApplications.length;
+    const avgMatchScore = totalApplicants > 0 ? Math.round(totalScore / totalApplicants) : 0;
+    const topApplicantSkills = Array.from(skillFreq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .map(([name, count]) => ({ name, count }));
+
+    return {
+      job,
+      analytics: {
+        totalApplicants,
+        avgMatchScore,
+        statusCounts,
+        shortlistedCount: (statusCounts['SHORTLISTED'] ?? 0) + (statusCounts['INTERVIEW'] ?? 0) + (statusCounts['OFFER'] ?? 0),
+        interviewCount: statusCounts['INTERVIEW'] ?? 0,
+        offerCount: statusCounts['OFFER'] ?? 0,
+        rejectedCount: statusCounts['REJECTED'] ?? 0,
+        topApplicantSkills,
+      },
+      applications: enrichedApplications,
+    };
+  }
+
+  async getAnalytics(userId: string) {
+    const recruiter = await this.getRecruiterUser(userId);
+    const companyWhere = this.buildCompanyRecruiterWhere(recruiter);
+    const now = new Date();
+
+    const jobs = await this.prisma.job.findMany({
+      where: companyWhere,
+      orderBy: { createdAt: 'desc' },
+      include: {
+        applications: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            profile: {
+              select: {
+                fullName: true,
+                email: true,
+                location: true,
+                currentDesignation: true,
+                experienceYears: true,
+                linkedinUrl: true,
+                githubUrl: true,
+                portfolioUrl: true,
+                profileSkills: { include: { skill: { select: { name: true } } } },
+              },
+            },
+            resume: { select: { id: true, fileName: true } },
+            answers: { select: { id: true, question: true, questionType: true, answer: true } },
+          },
+        },
+      },
+    });
+
+    const statusBreakdown: Record<string, number> = {
+      APPLIED: 0,
+      SHORTLISTED: 0,
+      ASSESSMENT: 0,
+      INTERVIEW: 0,
+      OFFER: 0,
+      REJECTED: 0,
+    };
+    const skillFreq = new Map<string, number>();
+    let totalApplicants = 0;
+    let totalScore = 0;
+    let expSum = 0;
+    let expCount = 0;
+
+    const recentApplicants: Array<{
+      applicationId: string;
+      jobId: string;
+      jobTitle: string;
+      candidateName: string;
+      candidateEmail: string | null;
+      status: string;
+      matchScore: number;
+      skills: string[];
+      answersCount: number;
+      createdAt: Date;
+    }> = [];
+
+    const jobsBreakdown = jobs.map((job) => {
+      let jobScoreSum = 0;
+      const perStatus: Record<string, number> = {};
+
+      for (const app of job.applications) {
+        totalApplicants += 1;
+        statusBreakdown[app.status] = (statusBreakdown[app.status] ?? 0) + 1;
+        perStatus[app.status] = (perStatus[app.status] ?? 0) + 1;
+
+        const candSkills = (app.profile.profileSkills ?? []).map((ps) => ps.skill.name);
+        for (const s of candSkills) {
+          skillFreq.set(s, (skillFreq.get(s) ?? 0) + 1);
+        }
+        if (typeof app.profile.experienceYears === 'number') {
+          expSum += app.profile.experienceYears;
+          expCount += 1;
+        }
+
+        const analysis = computeCandidateAnalysis(job, candSkills, app.profile);
+        totalScore += analysis.matchScore;
+        jobScoreSum += analysis.matchScore;
+
+        recentApplicants.push({
+          applicationId: app.id,
+          jobId: job.id,
+          jobTitle: job.title,
+          candidateName: app.profile.fullName,
+          candidateEmail: app.profile.email,
+          status: app.status,
+          matchScore: analysis.matchScore,
+          skills: candSkills.slice(0, 5),
+          answersCount: app.answers.length,
+          createdAt: app.createdAt,
+        });
+      }
+
+      const count = job.applications.length;
+      return {
+        id: job.id,
+        title: job.title,
+        companyName: job.companyName,
+        applicationMode: job.applicationMode,
+        salaryMin: job.salaryMin,
+        customQuestionsCount: Array.isArray(job.customQuestions) ? job.customQuestions.length : 0,
+        applicationsCount: count,
+        shortlistedCount: (perStatus['SHORTLISTED'] ?? 0) + (perStatus['INTERVIEW'] ?? 0) + (perStatus['OFFER'] ?? 0),
+        interviewCount: perStatus['INTERVIEW'] ?? 0,
+        offerCount: perStatus['OFFER'] ?? 0,
+        rejectedCount: perStatus['REJECTED'] ?? 0,
+        avgMatchScore: count > 0 ? Math.round(jobScoreSum / count) : 0,
+      };
+    });
+
+    recentApplicants.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const activeJobs = jobs.filter(
+      (j) => j.isBoardActive && (!j.expiresAt || j.expiresAt.getTime() > now.getTime()),
+    ).length;
+    const progressedCount =
+      (statusBreakdown.SHORTLISTED ?? 0) +
+      (statusBreakdown.ASSESSMENT ?? 0) +
+      (statusBreakdown.INTERVIEW ?? 0) +
+      (statusBreakdown.OFFER ?? 0);
+
+    return {
+      totalJobs: jobs.length,
+      activeJobs,
+      totalApplicants,
+      avgMatchScore: totalApplicants > 0 ? Math.round(totalScore / totalApplicants) : 0,
+      avgExperienceYears: expCount > 0 ? Number((expSum / expCount).toFixed(1)) : 0,
+      shortlistRate: totalApplicants > 0 ? Math.round((progressedCount / totalApplicants) * 100) : 0,
+      statusBreakdown,
+      topCandidateSkills: Array.from(skillFreq.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 12)
+        .map(([name, count]) => ({ name, count })),
+      jobsBreakdown,
+      recentApplicants: recentApplicants.slice(0, 15),
+    };
   }
 
   async updateApplicantStatus(userId: string, applicationId: string, status: string) {
@@ -357,6 +663,11 @@ export class RecruiterController {
     });
   }
 
+  @Get('analytics')
+  getAnalytics(@CurrentUser() user: AuthenticatedUser) {
+    return this.recruiterService.getAnalytics(user.userId);
+  }
+
   @Post('jobs')
   postJob(
     @CurrentUser() user: AuthenticatedUser,
@@ -374,6 +685,7 @@ export class RecruiterController {
       applicationMode: 'OUR_PLATFORM' | 'EXTERNAL_PORTAL';
       applicationUrl?: string | null;
       expiresAt?: string | null;
+      customQuestions?: CustomQuestionField[] | null;
     },
   ) {
     return this.recruiterService.postJob(user.userId, body);

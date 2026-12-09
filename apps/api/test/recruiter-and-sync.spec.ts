@@ -429,4 +429,28 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
       else process.env.SMTP_PASS = prevPass;
     }
   });
+
+  it('JobSourcesService scrapeCareerUrlListings auto-detects ATS boards and excludes Internshala', async () => {
+    const jobSources = new JobSourcesService();
+    await expect(
+      jobSources.scrapeCareerUrlListings('https://internshala.com/jobs'),
+    ).rejects.toThrow(BadRequestException);
+
+    const spy = jest.spyOn(jobSources, 'fetchPublicBoard').mockResolvedValue([
+      {
+        externalJobId: 'gh-99',
+        companyName: 'stripe',
+        title: 'Backend Engineer',
+        description: 'Distributed systems',
+        applicationUrl: 'https://boards.greenhouse.io/stripe/jobs/99',
+        sourcePlatform: 'GREENHOUSE',
+        atsPlatform: 'GREENHOUSE',
+      },
+    ]);
+
+    const scraped = await jobSources.scrapeCareerUrlListings('https://boards.greenhouse.io/stripe');
+    expect(spy).toHaveBeenCalledWith('GREENHOUSE', 'stripe', undefined);
+    expect(scraped).toHaveLength(1);
+    expect(scraped[0].title).toBe('Backend Engineer');
+  });
 });

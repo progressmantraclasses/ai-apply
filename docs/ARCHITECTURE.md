@@ -336,7 +336,9 @@ All endpoints except public auth/billing-plans/health checks require `Authorizat
 | `PATCH /api/v1/admin/jobs/:id` | Admin | Edit job fields, active state, expiry or application mode |
 | `DELETE /api/v1/admin/jobs/:id` | Admin | Delete job posting |
 | `POST /api/v1/admin/jobs/sync` | Admin | Sync single ATS board token or career URL (Internshala blocked) |
-| `POST /api/v1/admin/jobs/bulk-sync` | Admin | Linkless filter-based bulk ATS sync across curated boards (Internshala blocked) |
+| `POST /api/v1/admin/jobs/bulk-sync` | Admin | Linkless filter-based bulk ATS/feed scrape & sync (Internshala blocked) |
+| `POST /api/v1/admin/jobs/scrape-preview` | Admin | Scrape Remotive, Arbeitnow, Jobicy, ATS boards, or career URLs with filters and return preview listings |
+| `POST /api/v1/admin/jobs/sync-scraped` | Admin | Persist user-selected scraped listings into the live Job Board |
 | `GET /api/v1/admin/recruiters` | Admin | Paginated list of registered company recruiters & posting metrics |
 | `GET /api/v1/admin/recruiters/:id` | Admin | Inspect recruiter company, posted jobs & received applications |
 | `GET /api/v1/admin/recruiter-applications` | Admin | Paginated global list of all candidate applications submitted to recruiters |

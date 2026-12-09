@@ -349,9 +349,209 @@ export class JobSourcesService {
       }));
     }
 
+    if (upper === 'REMOTIVE') {
+      const url = 'https://remotive.com/api/remote-jobs?limit=150';
+      const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      if (!res.ok) throw new Error(`Remotive API responded with ${res.status}`);
+      const data = (await res.json()) as {
+        jobs?: Array<{
+          id: number;
+          url: string;
+          title: string;
+          company_name: string;
+          job_type?: string;
+          publication_date?: string;
+          candidate_required_location?: string;
+          salary?: string;
+          description?: string;
+          tags?: string[];
+        }>;
+      };
+      return (data.jobs ?? []).map((j) => {
+        const nums = (j.salary || '').replace(/,/g, '').match(/\d{4,7}/g);
+        const sMin = nums?.[0] ? Number(nums[0]) : undefined;
+        const sMax = nums?.[1] ? Number(nums[1]) : undefined;
+        return {
+          externalJobId: String(j.id),
+          companyName: companyOverride || j.company_name || 'Company',
+          title: j.title,
+          description: stripHtml(j.description || j.title),
+          location: j.candidate_required_location || 'Remote',
+          employmentType: j.job_type,
+          workMode: 'Remote',
+          ...(sMin ? { salaryMin: sMin } : {}),
+          ...(sMax ? { salaryMax: sMax } : {}),
+          applicationUrl: j.url,
+          sourcePlatform: 'MANUAL',
+          atsPlatform: 'REMOTIVE',
+          postedAt: j.publication_date,
+          metadata: { tags: j.tags ?? [], scrapedFrom: 'remotive.com' },
+        };
+      });
+    }
+
+    if (upper === 'ARBEITNOW') {
+      const url = 'https://www.arbeitnow.com/api/job-board-api';
+      const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+      if (!res.ok) throw new Error(`Arbeitnow API responded with ${res.status}`);
+      const data = (await res.json()) as {
+        data?: Array<{
+          slug: string;
+          company_name: string;
+          title: string;
+          description?: string;
+          remote?: boolean;
+          url: string;
+          tags?: string[];
+          job_types?: string[];
+          location?: string;
+          created_at?: number;
+        }>;
+      };
+      return (data.data ?? []).map((j) => ({
+        externalJobId: j.slug,
+        companyName: companyOverride || j.company_name || 'Company',
+        title: j.title,
+        description: stripHtml(j.description || j.title),
+        location: j.location || (j.remote ? 'Remote' : undefined),
+        employmentType: j.job_types?.[0],
+        workMode: j.remote ? 'Remote' : undefined,
+        applicationUrl: j.url,
+        sourcePlatform: 'MANUAL',
+        atsPlatform: 'ARBEITNOW',
+        postedAt: j.created_at ? new Date(j.created_at * 1000).toISOString() : undefined,
+        metadata: { tags: j.tags ?? [], scrapedFrom: 'arbeitnow.com' },
+      }));
+    }
+
+    if (upper === 'JOBICY') {
+      const url = 'https://jobicy.com/api/v2/remote-jobs?count=50';
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'ApplyPilot-Scraper/1.0' },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!res.ok) throw new Error(`Jobicy API responded with ${res.status}`);
+      const data = (await res.json()) as {
+        jobs?: Array<{
+          id: number;
+          url: string;
+          jobTitle: string;
+          companyName: string;
+          jobType?: string[];
+          jobGeo?: string;
+          pubDate?: string;
+          jobExcerpt?: string;
+          jobDescription?: string;
+        }>;
+      };
+      return (data.jobs ?? []).map((j) => ({
+        externalJobId: String(j.id),
+        companyName: companyOverride || j.companyName || 'Company',
+        title: j.jobTitle,
+        description: stripHtml(j.jobDescription || j.jobExcerpt || j.jobTitle),
+        location: j.jobGeo || 'Remote',
+        employmentType: j.jobType?.[0],
+        workMode: 'Remote',
+        applicationUrl: j.url,
+        sourcePlatform: 'MANUAL',
+        atsPlatform: 'JOBICY',
+        postedAt: j.pubDate,
+        metadata: { scrapedFrom: 'jobicy.com' },
+      }));
+    }
+
     throw new BadRequestException(
-      `${upper} does not have a public token API; provide a Career URL to sync jobs from ${upper}.`,
+      `${upper} does not have a public token API; provide a Career URL to scrape jobs from ${upper}.`,
     );
+  }
+
+  private extractHtmlJobLinks(html: string, baseUrl: string, platform: string): JobDetails[] {
+    const parsedBase = new URL(baseUrl);
+    const hostCompany = parsedBase.hostname.replace(/^www\./, '').split('.')[0];
+    const results: JobDetails[] = [];
+    const seen = new Set<string>();
+    const anchorRegex = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+    for (const m of html.matchAll(anchorRegex)) {
+      const rawHref = (m[1] || '').trim();
+      const titleText = stripHtml(m[2] || '').slice(0, 180);
+      if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:') || titleText.length < 4) {
+        continue;
+      }
+      let fullUrl: string;
+      try {
+        fullUrl = new URL(rawHref, baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (fullUrl.toLowerCase().includes('internshala.com')) continue;
+      if (!/(\/jobs?\/|\/careers?\/|\/positions?\/|\/openings?\/|\/roles?\/|\/apply|greenhouse\.io|lever\.co|ashbyhq\.com)/i.test(fullUrl)) {
+        continue;
+      }
+      if (/^(apply|learn more|view all|jobs|careers|sign in|login|privacy|terms)/i.test(titleText)) {
+        continue;
+      }
+      if (seen.has(fullUrl)) continue;
+      seen.add(fullUrl);
+
+      results.push({
+        externalJobId: Buffer.from(fullUrl).toString('base64url').slice(0, 40),
+        companyName: hostCompany || 'Company',
+        title: titleText,
+        description: `${titleText} — Scraped from ${parsedBase.hostname}`,
+        applicationUrl: fullUrl,
+        sourcePlatform: mapPlatformToJobSourceType(platform),
+        atsPlatform: platform.toUpperCase(),
+        metadata: { scrapedVia: 'html-links', sourceUrl: baseUrl },
+      });
+      if (results.length >= 100) break;
+    }
+    return results;
+  }
+
+  async scrapeCareerUrlListings(careerUrl: string, platformOverride?: string, companyName?: string): Promise<JobDetails[]> {
+    const cleanUrl = careerUrl.trim();
+    if (cleanUrl.toLowerCase().includes('internshala.com')) {
+      throw new BadRequestException('Internshala sync is excluded per admin policy.');
+    }
+    const u = new URL(cleanUrl);
+    const host = u.hostname.toLowerCase();
+    const parts = u.pathname.split('/').filter(Boolean);
+
+    if ((host.includes('greenhouse.io') || host.includes('boards.greenhouse')) && parts[0]) {
+      const slug = parts[0] === 'embed' ? u.searchParams.get('for') || parts[1] : parts[0];
+      if (slug) return this.fetchPublicBoard('GREENHOUSE', slug, companyName);
+    }
+    if (host.includes('lever.co') && parts[0]) {
+      return this.fetchPublicBoard('LEVER', parts[0], companyName);
+    }
+    if (host.includes('ashbyhq.com') && parts[0]) {
+      return this.fetchPublicBoard('ASHBY', parts[0], companyName);
+    }
+    if (host.includes('workable.com') && parts[0]) {
+      return this.fetchPublicBoard('WORKABLE', parts[0], companyName);
+    }
+    if (host.includes('smartrecruiters.com') && parts[0]) {
+      return this.fetchPublicBoard('SMARTRECRUITERS', parts[0], companyName);
+    }
+
+    const platform = (platformOverride || 'CUSTOM_CAREER_URL').toUpperCase();
+    const res = await fetch(cleanUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ApplyPilot-Scraper/1.0)' },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch career page (${res.status})`);
+    }
+    const html = await res.text();
+    const jsonLd = extractJsonLdJobPostings(html, cleanUrl, platform, companyName);
+    if (jsonLd.length > 0) return jsonLd;
+
+    const htmlLinks = this.extractHtmlJobLinks(html, cleanUrl, platform);
+    if (htmlLinks.length > 0) return htmlLinks;
+
+    const single = await this.importFromUrl(cleanUrl);
+    return [{ ...single, ...(companyName ? { companyName } : {}), atsPlatform: platform }];
   }
 
   async syncFromAtsOrUrl(input: {
@@ -512,6 +712,7 @@ export class JobSourcesService {
   async syncBulkWithoutLink(input: {
     platform: string;
     boardTokens?: string[];
+    careerUrl?: string;
     keyword?: string;
     location?: string;
     remoteOnly?: boolean;
@@ -528,12 +729,34 @@ export class JobSourcesService {
     boardBreakdown: Array<{ platform: string; token: string; company: string; fetched: number; matched: number }>;
   }> {
     const upper = input.platform.trim().toUpperCase();
-    if (upper === 'INTERNSHALA') {
+    if (upper === 'INTERNSHALA' || (input.careerUrl || '').toLowerCase().includes('internshala.com')) {
       throw new BadRequestException('Internshala sync is excluded per admin policy.');
     }
 
-    const targets: Array<{ platform: string; token: string; company: string }> = [];
-    if (upper === 'ALL_TOKEN_ATS') {
+    const targets: Array<{ platform: string; token: string; company: string; careerUrl?: string }> = [];
+    if (input.careerUrl?.trim()) {
+      targets.push({
+        platform: upper,
+        token: input.careerUrl.trim(),
+        company: new URL(input.careerUrl.trim()).hostname.replace(/^www\./, ''),
+        careerUrl: input.careerUrl.trim(),
+      });
+    } else if (upper === 'REMOTIVE' || upper === 'ARBEITNOW' || upper === 'JOBICY') {
+      targets.push({ platform: upper, token: 'public-feed', company: upper });
+    } else if (upper === 'ALL_OPEN_FEEDS') {
+      targets.push({ platform: 'REMOTIVE', token: 'public-feed', company: 'Remotive' });
+      targets.push({ platform: 'ARBEITNOW', token: 'public-feed', company: 'Arbeitnow' });
+      targets.push({ platform: 'JOBICY', token: 'public-feed', company: 'Jobicy' });
+    } else if (upper === 'ALL_PLATFORMS') {
+      targets.push({ platform: 'REMOTIVE', token: 'public-feed', company: 'Remotive' });
+      targets.push({ platform: 'ARBEITNOW', token: 'public-feed', company: 'Arbeitnow' });
+      targets.push({ platform: 'JOBICY', token: 'public-feed', company: 'Jobicy' });
+      for (const [plat, entries] of Object.entries(CURATED_ATS_BOARD_TOKENS)) {
+        for (const entry of entries) {
+          targets.push({ platform: plat, token: entry.token, company: entry.company });
+        }
+      }
+    } else if (upper === 'ALL_TOKEN_ATS') {
       for (const [plat, entries] of Object.entries(CURATED_ATS_BOARD_TOKENS)) {
         for (const entry of entries) {
           targets.push({ platform: plat, token: entry.token, company: entry.company });
@@ -552,7 +775,7 @@ export class JobSourcesService {
       const catalog = CURATED_ATS_BOARD_TOKENS[upper];
       if (!catalog || catalog.length === 0) {
         throw new BadRequestException(
-          `${upper} requires at least one board token or career URL. Select Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or All Supported ATS for linkless bulk sync.`,
+          `${upper} requires a board token or Career Page URL to scrape listings.`,
         );
       }
       for (const entry of catalog) {
@@ -581,12 +804,16 @@ export class JobSourcesService {
     let boardsSucceeded = 0;
     let fetchedTotal = 0;
 
-    // Query boards in bounded parallel batches of 6
+    // Query boards/scrapers in bounded parallel batches of 6
     for (let i = 0; i < targets.length; i += 6) {
       if (matchedJobs.length >= maxJobs) break;
       const chunk = targets.slice(i, i + 6);
       const settled = await Promise.allSettled(
-        chunk.map((t) => this.fetchPublicBoard(t.platform, t.token, t.company)),
+        chunk.map((t) =>
+          t.careerUrl
+            ? this.scrapeCareerUrlListings(t.careerUrl, t.platform)
+            : this.fetchPublicBoard(t.platform, t.token, t.company),
+        ),
       );
 
       settled.forEach((outcome, idx) => {

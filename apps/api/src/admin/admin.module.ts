@@ -22,10 +22,12 @@ import {
   adminBulkSyncAtsSchema,
   adminGrantPlanSchema,
   adminSyncAtsSchema,
+  adminSyncScrapedJobsSchema,
   adminUpdateJobSchema,
   adminUpdateUserSchema,
   updateApplicationStatusSchema,
 } from '@applypilot/validation';
+import type { JobDetails } from '@applypilot/shared-types';
 import { AdminGuard } from '../auth/admin.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { summarizeAiKeys } from '../common/ai-keys.util';
@@ -1271,10 +1273,28 @@ export class AdminService {
         recruiter: { select: { id: true, email: true, companyDomain: true, companyName: true } },
         applications: {
           orderBy: { createdAt: 'desc' },
-          take: 40,
+          take: 50,
           include: {
             user: { select: { id: true, email: true } },
-            profile: { select: { fullName: true, phone: true, location: true } },
+            profile: {
+              select: {
+                fullName: true,
+                email: true,
+                phone: true,
+                location: true,
+                linkedinUrl: true,
+                githubUrl: true,
+                portfolioUrl: true,
+                currentDesignation: true,
+                experienceYears: true,
+                profileSkills: { include: { skill: { select: { name: true } } } },
+              },
+            },
+            resume: { select: { id: true, fileName: true, fileType: true } },
+            answers: {
+              orderBy: { createdAt: 'asc' },
+              select: { id: true, question: true, questionType: true, answer: true },
+            },
           },
         },
         _count: { select: { applications: true, automationSessions: true, jobMatches: true } },
@@ -1365,6 +1385,7 @@ export class AdminService {
   async bulkSyncJobsFromAts(dto: {
     platform: string;
     boardTokens?: string[];
+    careerUrl?: string;
     keyword?: string;
     location?: string;
     remoteOnly?: boolean;
@@ -1376,6 +1397,32 @@ export class AdminService {
       throw new BadRequestException('Jobs sync service unavailable.');
     }
     const res = await this.jobsService.syncBulkAts(dto);
+    await this.invalidateGodViewCache();
+    return res;
+  }
+
+  async scrapeJobsPreview(dto: {
+    platform: string;
+    boardTokens?: string[];
+    careerUrl?: string;
+    keyword?: string;
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    minSalary?: number;
+    maxJobs?: number;
+  }) {
+    if (!this.jobsService) {
+      throw new BadRequestException('Jobs sync service unavailable.');
+    }
+    return this.jobsService.scrapePreview(dto);
+  }
+
+  async syncScrapedJobsList(jobs: JobDetails[]) {
+    if (!this.jobsService) {
+      throw new BadRequestException('Jobs sync service unavailable.');
+    }
+    const res = await this.jobsService.saveScrapedJobs(jobs);
     await this.invalidateGodViewCache();
     return res;
   }
@@ -1505,8 +1552,9 @@ export class AdminService {
     const recentApplications = await this.prisma.application.findMany({
       where: { job: { recruiterUserId: recruiterId } },
       orderBy: { createdAt: 'desc' },
-      take: 40,
+      take: 60,
       include: {
+        user: { select: { id: true, email: true, displayName: true } },
         job: { select: { id: true, title: true, companyName: true, salaryMin: true, applicationMode: true } },
         profile: {
           select: {
@@ -1517,9 +1565,16 @@ export class AdminService {
             currentDesignation: true,
             experienceYears: true,
             linkedinUrl: true,
+            githubUrl: true,
+            portfolioUrl: true,
+            profileSkills: { include: { skill: { select: { name: true } } } },
           },
         },
         resume: { select: { id: true, fileName: true, fileType: true } },
+        answers: {
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, question: true, questionType: true, answer: true },
+        },
       },
     });
 
@@ -1818,6 +1873,7 @@ export class AdminController {
     body: {
       platform: string;
       boardTokens?: string[];
+      careerUrl?: string;
       keyword?: string;
       location?: string;
       remoteOnly?: boolean;
@@ -1827,6 +1883,32 @@ export class AdminController {
     },
   ) {
     return this.adminService.bulkSyncJobsFromAts(body);
+  }
+
+  @Post('jobs/scrape-preview')
+  scrapePreview(
+    @Body(new ZodValidationPipe(adminBulkSyncAtsSchema))
+    body: {
+      platform: string;
+      boardTokens?: string[];
+      careerUrl?: string;
+      keyword?: string;
+      location?: string;
+      remoteOnly?: boolean;
+      employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+      minSalary?: number;
+      maxJobs?: number;
+    },
+  ) {
+    return this.adminService.scrapeJobsPreview(body);
+  }
+
+  @Post('jobs/sync-scraped')
+  syncScraped(
+    @Body(new ZodValidationPipe(adminSyncScrapedJobsSchema))
+    body: { jobs: JobDetails[] },
+  ) {
+    return this.adminService.syncScrapedJobsList(body.jobs);
   }
 
   @Get('recruiters')

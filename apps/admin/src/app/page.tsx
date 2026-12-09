@@ -1171,7 +1171,12 @@ function AdminWorkspace({
       )}
 
       {/* TAB: RECRUITERS & APPLICATIONS */}
-      {tab === 'recruiters' && <AdminRecruitersPanel refreshSignal={refreshTick} />}
+      {tab === 'recruiters' && (
+        <AdminRecruitersPanel
+          refreshSignal={refreshTick}
+          onSelectUser={(uid) => openUserInWorkspace(uid)}
+        />
+      )}
 
       {/* TAB: JOB BOARD */}
       {tab === 'jobs' && <AdminJobBoardPanel refreshSignal={refreshTick} />}

@@ -335,10 +335,6 @@ export const ADMIN_SYNC_ATS_PLATFORMS: Array<{
 
 export const CURATED_ATS_BOARD_TOKENS: Record<string, Array<{ token: string; company: string }>> = {
   GREENHOUSE: [
-    { token: 'razorpay', company: 'Razorpay' },
-    { token: 'groww', company: 'Groww' },
-    { token: 'postman', company: 'Postman' },
-    { token: 'browserstack', company: 'BrowserStack' },
     { token: 'stripe', company: 'Stripe' },
     { token: 'airbnb', company: 'Airbnb' },
     { token: 'databricks', company: 'Databricks' },
@@ -354,19 +350,16 @@ export const CURATED_ATS_BOARD_TOKENS: Record<string, Array<{ token: string; com
     { token: 'duolingo', company: 'Duolingo' },
     { token: 'mongodb', company: 'MongoDB' },
     { token: 'elastic', company: 'Elastic' },
-    { token: 'phonepe', company: 'PhonePe' },
+    { token: 'postman', company: 'Postman' },
+    { token: 'browserstack', company: 'BrowserStack' },
   ],
   LEVER: [
-    { token: 'meesho', company: 'Meesho' },
     { token: 'atlassian', company: 'Atlassian' },
     { token: 'palantir', company: 'Palantir' },
     { token: 'spotify', company: 'Spotify' },
-    { token: 'weride', company: 'WeRide' },
     { token: 'plaid', company: 'Plaid' },
-    { token: 'ro', company: 'Ro' },
     { token: 'zoox', company: 'Zoox' },
-    { token: 'kkr', company: 'KKR' },
-    { token: 'healthedge', company: 'HealthEdge' },
+    { token: 'meesho', company: 'Meesho' },
   ],
   ASHBY: [
     { token: 'linear', company: 'Linear' },
@@ -383,7 +376,6 @@ export const CURATED_ATS_BOARD_TOKENS: Record<string, Array<{ token: string; com
   SMARTRECRUITERS: [
     { token: 'Visa', company: 'Visa' },
     { token: 'BoschGroup', company: 'Bosch' },
-    { token: 'Skechers', company: 'Skechers' },
     { token: 'PublicisGroupe', company: 'Publicis Groupe' },
   ],
   WORKABLE: [

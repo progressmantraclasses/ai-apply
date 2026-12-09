@@ -626,9 +626,45 @@ export class JobsService {
     }
   }
 
+  async scrapePreview(input: {
+    platform: string;
+    boardTokens?: string[];
+    careerUrl?: string;
+    keyword?: string;
+    location?: string;
+    remoteOnly?: boolean;
+    employmentType?: 'ALL' | 'INTERNSHIP' | 'FULL_TIME' | 'CONTRACT';
+    minSalary?: number;
+    maxJobs?: number;
+  }) {
+    try {
+      return await this.jobSources.syncBulkWithoutLink(input);
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      throw new BadRequestException(
+        `Unable to scrape ${input.platform}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async saveScrapedJobs(jobs: JobDetails[]) {
+    const saved = [];
+    for (const job of jobs.slice(0, 500)) {
+      if (
+        (job.atsPlatform || '').toUpperCase() === 'INTERNSHALA' ||
+        (job.applicationUrl || '').toLowerCase().includes('internshala.com')
+      ) {
+        continue;
+      }
+      saved.push(await this.upsertNormalizedJob(job));
+    }
+    return { syncedCount: saved.length };
+  }
+
   async syncBulkAts(input: {
     platform: string;
     boardTokens?: string[];
+    careerUrl?: string;
     keyword?: string;
     location?: string;
     remoteOnly?: boolean;

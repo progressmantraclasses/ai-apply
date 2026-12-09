@@ -396,10 +396,15 @@ export const adminSyncAtsSchema = z.object({
 export const adminBulkSyncAtsSchema = z.object({
   platform: z.string().min(2).max(60),
   boardTokens: z.array(z.string().min(1).max(120)).max(50).optional(),
+  careerUrl: z.string().url().optional().or(z.literal('')),
   keyword: z.string().max(180).optional(),
   location: z.string().max(180).optional(),
   remoteOnly: z.boolean().optional(),
   employmentType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).default('ALL'),
   minSalary: z.number().int().nonnegative().optional(),
   maxJobs: z.number().int().min(1).max(500).default(150),
+});
+
+export const adminSyncScrapedJobsSchema = z.object({
+  jobs: z.array(createJobSchema).min(1).max(500),
 });

@@ -55,6 +55,16 @@ interface OtpRequestResponse {
   }>;
 }
 
+interface CandidateOtpRequestResponse {
+  sent: boolean;
+  email: string;
+  purpose: 'login' | 'register' | 'auto';
+  existingAccount: boolean;
+  expiresInSeconds: number;
+  delivery: 'SMTP' | 'RESEND' | 'CONSOLE_DEV';
+  devOtp?: string;
+}
+
 export function AuthScreen() {
   const router = useRouter();
   const { setSession } = useAuth();
@@ -65,6 +75,7 @@ export function AuthScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [candidateMethod, setCandidateMethod] = useState<'password' | 'otp'>('password');
 
   // Recruiter OTP + optional password fields
   const [recruiterMethod, setRecruiterMethod] = useState<'otp' | 'password'>('otp');
@@ -156,6 +167,12 @@ export function AuthScreen() {
     setInfoNotice(null);
   };
 
+  const resetOtpState = () => {
+    setOtpSent(false);
+    setOtpCode('');
+    setDevOtpHint(null);
+  };
+
   const checkCompanyEmailDomain = async (targetEmail: string) => {
     const clean = targetEmail.trim();
     if (!clean.includes('@')) {
@@ -170,6 +187,58 @@ export function AuthScreen() {
       setDomainInfo(info);
     } catch {
       setDomainInfo(null);
+    }
+  };
+
+  const handleRequestCandidateOtp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    resetFormAlerts();
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<CandidateOtpRequestResponse>('/auth/otp/request', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          email: email.trim(),
+          purpose: mode,
+        }),
+      });
+      setOtpSent(true);
+      setDevOtpHint(res.devOtp ?? null);
+      setInfoNotice(
+        res.delivery === 'SMTP'
+          ? `A 6-digit login code has been sent to ${res.email} via SMTP. Check your inbox or spam.`
+          : res.delivery === 'RESEND'
+            ? `A 6-digit login code was emailed to ${res.email}.`
+            : `6-digit OTP generated for ${res.email} (dev preview — configure SMTP in .env to deliver to real inboxes).`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to send OTP');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyCandidateOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetFormAlerts();
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<AuthTokensResponse>('/auth/otp/verify', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          email: email.trim(),
+          otp: otpCode.trim(),
+          purpose: mode,
+          ...(fullName.trim() ? { fullName: fullName.trim() } : {}),
+        }),
+      });
+      setSession(res.accessToken, res.refreshToken, res.user, res.settings);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'OTP verification failed');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -304,8 +373,7 @@ export function AuthScreen() {
             type="button"
             onClick={() => {
               setAccountType('candidate');
-              setOtpSent(false);
-              setDevOtpHint(null);
+              resetOtpState();
               resetFormAlerts();
             }}
             className={
@@ -321,8 +389,7 @@ export function AuthScreen() {
             type="button"
             onClick={() => {
               setAccountType('recruiter');
-              setOtpSent(false);
-              setDevOtpHint(null);
+              resetOtpState();
               resetFormAlerts();
             }}
             className={
@@ -368,51 +435,192 @@ export function AuthScreen() {
                 </span>
                 <div className="flex-grow border-t border-border" />
               </div>
+
+              <div className="grid grid-cols-2 rounded-lg border border-border bg-muted/60 p-1 text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCandidateMethod('password');
+                    resetOtpState();
+                    resetFormAlerts();
+                  }}
+                  className={
+                    candidateMethod === 'password'
+                      ? 'flex items-center justify-center gap-1.5 rounded-md bg-card py-1.5 text-foreground shadow-sm'
+                      : 'flex items-center justify-center gap-1.5 rounded-md py-1.5 text-muted-foreground hover:text-foreground'
+                  }
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCandidateMethod('otp');
+                    resetOtpState();
+                    resetFormAlerts();
+                  }}
+                  className={
+                    candidateMethod === 'otp'
+                      ? 'flex items-center justify-center gap-1.5 rounded-md bg-card py-1.5 text-foreground shadow-sm'
+                      : 'flex items-center justify-center gap-1.5 rounded-md py-1.5 text-muted-foreground hover:text-foreground'
+                  }
+                >
+                  <MailCheck className="h-3.5 w-3.5" />
+                  Email OTP
+                </button>
+              </div>
             </div>
 
-            <form onSubmit={handleCandidateSubmit} className="space-y-4">
-              {mode === 'register' && (
+            {candidateMethod === 'password' ? (
+              <form onSubmit={handleCandidateSubmit} className="space-y-4">
+                {mode === 'register' && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground">Full Name</label>
+                    <Input
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Alex Rivera"
+                    />
+                  </div>
+                )}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-muted-foreground">Full Name</label>
+                  <label className="text-xs font-medium text-muted-foreground">Email</label>
                   <Input
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Alex Rivera"
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="demo@applypilot.local"
                   />
                 </div>
-              )}
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Email</label>
-                <Input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="demo@applypilot.local"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground">Password</label>
-                <Input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 8 characters"
-                />
-              </div>
-
-              {error && (
-                <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
-                  {error}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground">Password</label>
+                  <Input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                  />
                 </div>
-              )}
 
-              <Button type="submit" className="w-full" disabled={submitting}>
-                {submitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Sign Up'}
-              </Button>
-            </form>
+                {error && (
+                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
+                    {error}
+                  </div>
+                )}
+
+                <Button type="submit" className="w-full" disabled={submitting}>
+                  {submitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Sign Up'}
+                </Button>
+              </form>
+            ) : (
+              <form
+                onSubmit={otpSent ? handleVerifyCandidateOtp : handleRequestCandidateOtp}
+                className="space-y-4"
+              >
+                {mode === 'register' && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground">Full Name</label>
+                    <Input
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Alex Rivera"
+                    />
+                  </div>
+                )}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-muted-foreground">Email</label>
+                    {otpSent && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetOtpState();
+                          resetFormAlerts();
+                        }}
+                        className="text-[11px] font-medium text-primary hover:underline"
+                      >
+                        Change email
+                      </button>
+                    )}
+                  </div>
+                  <Input
+                    type="email"
+                    required
+                    disabled={otpSent}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@gmail.com"
+                  />
+                </div>
+
+                {otpSent && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground">
+                      Enter 6-Digit Email OTP
+                    </label>
+                    <Input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456"
+                      className="text-center tracking-[0.35em] font-semibold text-base"
+                    />
+                  </div>
+                )}
+
+                {infoNotice && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
+                    <p>{infoNotice}</p>
+                    {devOtpHint && (
+                      <p className="font-mono text-xs">
+                        Dev Preview OTP: <strong className="tracking-widest">{devOtpHint}</strong>
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {error && (
+                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
+                    {error}
+                  </div>
+                )}
+
+                <Button
+                  type="submit"
+                  className="w-full"
+                  disabled={submitting || (otpSent && otpCode.trim().length !== 6)}
+                >
+                  {submitting
+                    ? otpSent
+                      ? 'Verifying OTP...'
+                      : 'Sending 6-Digit OTP...'
+                    : otpSent
+                      ? mode === 'login'
+                        ? 'Verify OTP & Sign In'
+                        : 'Verify OTP & Sign Up'
+                      : 'Send 6-Digit OTP'}
+                </Button>
+
+                {otpSent && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    disabled={submitting}
+                    onClick={() => void handleRequestCandidateOtp()}
+                  >
+                    Resend OTP
+                  </Button>
+                )}
+              </form>
+            )}
 
             <div className="text-center text-xs text-muted-foreground space-y-2.5 pt-1">
               <p>
@@ -421,6 +629,7 @@ export function AuthScreen() {
                   type="button"
                   onClick={() => {
                     setMode(mode === 'login' ? 'register' : 'login');
+                    resetOtpState();
                     resetFormAlerts();
                   }}
                   className="inline-flex items-center rounded-md bg-primary/10 px-2 py-0.5 font-medium text-primary hover:bg-primary/15 transition"

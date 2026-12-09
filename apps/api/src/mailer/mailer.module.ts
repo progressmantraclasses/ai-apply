@@ -227,27 +227,25 @@ export class MailerService {
     return { delivery: 'CONSOLE_DEV' };
   }
 
-  async sendRecruiterOtpEmail(input: {
+  private async sendOtpEmail(input: {
     to: string;
     otp: string;
-    companyDomain: string;
-    purpose: 'login' | 'register';
+    title: string;
+    subject: string;
+    introText: string;
+    introHtml: string;
   }): Promise<{ delivery: MailDeliveryDriver; messageId?: string }> {
-    const actionLabel = input.purpose === 'register' ? 'create your recruiter profile' : 'sign in to your recruiter portal';
-    const subject = `ApplyPilot Recruiter Verification Code: ${input.otp}`;
     const text = [
       `Your ApplyPilot verification code is: ${input.otp}`,
-      ``,
-      `Use this 6-digit OTP to ${actionLabel} for @${input.companyDomain}.`,
-      `This code expires in 10 minutes. Do not share it with anyone.`,
+      '',
+      input.introText,
+      'This code expires in 10 minutes. Do not share it with anyone.',
     ].join('\n');
 
     const html = `
       <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;background:#ffffff;color:#111827;">
-        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">ApplyPilot Recruiter Verification</div>
-        <p style="font-size:14px;color:#4b5563;margin:0 0 16px;">
-          Use this 6-digit OTP to ${actionLabel} for <strong>@${input.companyDomain}</strong>:
-        </p>
+        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">${input.title}</div>
+        <p style="font-size:14px;color:#4b5563;margin:0 0 16px;">${input.introHtml}</p>
         <div style="font-size:28px;font-weight:700;letter-spacing:8px;text-align:center;padding:16px;background:#f3f4f6;border-radius:8px;color:#111827;margin:0 0 16px;">
           ${input.otp}
         </div>
@@ -257,7 +255,46 @@ export class MailerService {
       </div>
     `;
 
-    return this.sendMail({ to: input.to, subject, text, html });
+    return this.sendMail({ to: input.to, subject: input.subject, text, html });
+  }
+
+  async sendRecruiterOtpEmail(input: {
+    to: string;
+    otp: string;
+    companyDomain: string;
+    purpose: 'login' | 'register';
+  }): Promise<{ delivery: MailDeliveryDriver; messageId?: string }> {
+    const actionLabel =
+      input.purpose === 'register' ? 'create your recruiter profile' : 'sign in to your recruiter portal';
+    return this.sendOtpEmail({
+      to: input.to,
+      otp: input.otp,
+      title: 'ApplyPilot Recruiter Verification',
+      subject: `ApplyPilot Recruiter Verification Code: ${input.otp}`,
+      introText: `Use this 6-digit OTP to ${actionLabel} for @${input.companyDomain}.`,
+      introHtml: `Use this 6-digit OTP to ${actionLabel} for <strong>@${input.companyDomain}</strong>:`,
+    });
+  }
+
+  async sendCandidateOtpEmail(input: {
+    to: string;
+    otp: string;
+    purpose: 'login' | 'register' | 'auto';
+  }): Promise<{ delivery: MailDeliveryDriver; messageId?: string }> {
+    const actionLabel =
+      input.purpose === 'register'
+        ? 'create your ApplyPilot account'
+        : input.purpose === 'login'
+          ? 'sign in to ApplyPilot'
+          : 'verify and access your ApplyPilot workspace';
+    return this.sendOtpEmail({
+      to: input.to,
+      otp: input.otp,
+      title: 'ApplyPilot Sign-In Code',
+      subject: `Your ApplyPilot Login OTP: ${input.otp}`,
+      introText: `Use this 6-digit OTP to ${actionLabel}.`,
+      introHtml: `Use this 6-digit OTP to ${actionLabel}:`,
+    });
   }
 
   async sendPasswordResetEmail(input: {

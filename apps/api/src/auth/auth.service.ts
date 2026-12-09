@@ -65,6 +65,9 @@ export class AuthService {
   }
 
   private async getActivePlanForUser(userId: string) {
+    if (!this.prisma.subscription) {
+      return { activePlanCode: 'FREE' as const, subscriptionEndsAt: null };
+    }
     const now = new Date();
     const sub = await this.prisma.subscription.findFirst({
       where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
@@ -618,8 +621,12 @@ export class AuthService {
     );
   }
 
-  private async readOtpRecord(email: string): Promise<OtpMemoryRecord | null> {
-    const key = `recruiter:otp:${email}`;
+  private getOtpStorageKey(scope: 'recruiter' | 'candidate', email: string): string {
+    return `${scope}:otp:${email}`;
+  }
+
+  private async readOtpRecord(scope: 'recruiter' | 'candidate', email: string): Promise<OtpMemoryRecord | null> {
+    const key = this.getOtpStorageKey(scope, email);
     const redis = this.queueService?.getRedisClient();
     if (redis) {
       try {
@@ -629,18 +636,23 @@ export class AuthService {
         // Fallback to process memory
       }
     }
-    const mem = this.otpMemoryFallback.get(email);
+    const mem = this.otpMemoryFallback.get(key);
     if (!mem) return null;
     if (mem.expiresAt <= Date.now()) {
-      this.otpMemoryFallback.delete(email);
+      this.otpMemoryFallback.delete(key);
       return null;
     }
     return mem;
   }
 
-  private async saveOtpRecord(email: string, record: OtpMemoryRecord, ttlSeconds = 600): Promise<void> {
-    const key = `recruiter:otp:${email}`;
-    this.otpMemoryFallback.set(email, record);
+  private async saveOtpRecord(
+    scope: 'recruiter' | 'candidate',
+    email: string,
+    record: OtpMemoryRecord,
+    ttlSeconds = 600,
+  ): Promise<void> {
+    const key = this.getOtpStorageKey(scope, email);
+    this.otpMemoryFallback.set(key, record);
     const redis = this.queueService?.getRedisClient();
     if (redis) {
       try {
@@ -651,16 +663,59 @@ export class AuthService {
     }
   }
 
-  private async deleteOtpRecord(email: string): Promise<void> {
-    this.otpMemoryFallback.delete(email);
+  private async deleteOtpRecord(scope: 'recruiter' | 'candidate', email: string): Promise<void> {
+    const key = this.getOtpStorageKey(scope, email);
+    this.otpMemoryFallback.delete(key);
     const redis = this.queueService?.getRedisClient();
     if (redis) {
       try {
-        await redis.del(`recruiter:otp:${email}`);
+        await redis.del(key);
       } catch {
         // ignore
       }
     }
+  }
+
+  private async generateAndStoreOtp(scope: 'recruiter' | 'candidate', email: string): Promise<string> {
+    const previous = await this.readOtpRecord(scope, email);
+    if (previous && Date.now() - previous.lastSentAt < 25_000 && process.env.NODE_ENV === 'production') {
+      throw new BadRequestException('Please wait 25 seconds before requesting another OTP.');
+    }
+
+    const otp = String(randomInt(100000, 999999));
+    const codeHash = this.hashToken(`${scope}:${email}:${otp}`);
+    await this.saveOtpRecord(scope, email, {
+      codeHash,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0,
+      lastSentAt: Date.now(),
+    });
+    return otp;
+  }
+
+  private async verifyAndConsumeOtp(scope: 'recruiter' | 'candidate', email: string, otp: string): Promise<void> {
+    const record = await this.readOtpRecord(scope, email);
+    if (!record || record.expiresAt <= Date.now()) {
+      throw new UnauthorizedException('OTP expired or not requested. Please request a fresh 6-digit OTP.');
+    }
+    if (record.attempts >= 5) {
+      await this.deleteOtpRecord(scope, email);
+      throw new UnauthorizedException('Too many invalid OTP attempts. Please request a new OTP.');
+    }
+
+    const expectedBuf = Buffer.from(record.codeHash, 'hex');
+    const providedBuf = Buffer.from(this.hashToken(`${scope}:${email}:${otp.trim()}`), 'hex');
+    const matched = expectedBuf.length === providedBuf.length && timingSafeEqual(expectedBuf, providedBuf);
+
+    if (!matched) {
+      await this.saveOtpRecord(scope, email, {
+        ...record,
+        attempts: record.attempts + 1,
+      });
+      throw new UnauthorizedException('Invalid 6-digit OTP code. Please check and try again.');
+    }
+
+    await this.deleteOtpRecord(scope, email);
   }
 
   private async dispatchRecruiterOtpEmail(
@@ -724,19 +779,7 @@ export class AuthService {
       );
     }
 
-    const previous = await this.readOtpRecord(email);
-    if (previous && Date.now() - previous.lastSentAt < 25_000 && process.env.NODE_ENV === 'production') {
-      throw new BadRequestException('Please wait 25 seconds before requesting another OTP.');
-    }
-
-    const otp = String(randomInt(100000, 999999));
-    const codeHash = this.hashToken(`${email}:${otp}`);
-    await this.saveOtpRecord(email, {
-      codeHash,
-      expiresAt: Date.now() + 10 * 60 * 1000,
-      attempts: 0,
-      lastSentAt: Date.now(),
-    });
+    const otp = await this.generateAndStoreOtp('recruiter', email);
 
     const delivery = await this.dispatchRecruiterOtpEmail(email, otp, domain, purpose);
     const isDevMode = process.env.NODE_ENV !== 'production';
@@ -767,28 +810,7 @@ export class AuthService {
       );
     }
 
-    const record = await this.readOtpRecord(email);
-    if (!record || record.expiresAt <= Date.now()) {
-      throw new UnauthorizedException('OTP expired or not requested. Please request a fresh 6-digit OTP.');
-    }
-    if (record.attempts >= 5) {
-      await this.deleteOtpRecord(email);
-      throw new UnauthorizedException('Too many invalid OTP attempts. Please request a new OTP.');
-    }
-
-    const expectedBuf = Buffer.from(record.codeHash, 'hex');
-    const providedBuf = Buffer.from(this.hashToken(`${email}:${input.otp.trim()}`), 'hex');
-    const matched = expectedBuf.length === providedBuf.length && timingSafeEqual(expectedBuf, providedBuf);
-
-    if (!matched) {
-      await this.saveOtpRecord(email, {
-        ...record,
-        attempts: record.attempts + 1,
-      });
-      throw new UnauthorizedException('Invalid 6-digit OTP code. Please check and try again.');
-    }
-
-    await this.deleteOtpRecord(email);
+    await this.verifyAndConsumeOtp('recruiter', email, input.otp);
 
     const domain = extractEmailDomain(email);
     const inferredCompany =
@@ -879,6 +901,148 @@ export class AuthService {
       user: this.formatUserSummary(created),
       settings: sanitizeSettingsForClient(created.settings),
       sameDomainRecruiters,
+      isNewUser: true,
+    };
+  }
+
+  private async dispatchCandidateOtpEmail(
+    email: string,
+    otp: string,
+    purpose: 'login' | 'register' | 'auto',
+  ): Promise<MailDeliveryDriver> {
+    if (this.mailerService) {
+      const result = await this.mailerService.sendCandidateOtpEmail({
+        to: email,
+        otp,
+        purpose,
+      });
+      return result.delivery;
+    }
+    this.logger.log(`[CANDIDATE OTP] ${email} (${purpose}) -> ${otp} (valid 10m)`);
+    return 'CONSOLE_DEV';
+  }
+
+  async requestCandidateOtp(input: { email: string; purpose?: 'login' | 'register' | 'auto' }) {
+    const email = input.email.trim().toLowerCase();
+    const purpose = input.purpose ?? 'auto';
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+
+    if (existing?.role === 'ADMIN') {
+      throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
+    }
+    if (existing && !existing.isActive) {
+      throw new UnauthorizedException('This account has been suspended by an administrator.');
+    }
+    if (purpose === 'login' && !existing) {
+      throw new BadRequestException(`No ApplyPilot account found for ${email}. Please sign up first.`);
+    }
+    if (purpose === 'register' && existing) {
+      throw new ConflictException(`An account already exists for ${email}. Please sign in instead.`);
+    }
+
+    const otp = await this.generateAndStoreOtp('candidate', email);
+    const delivery = await this.dispatchCandidateOtpEmail(email, otp, purpose);
+    const isDevMode = process.env.NODE_ENV !== 'production';
+
+    return {
+      sent: true,
+      email,
+      purpose,
+      existingAccount: Boolean(existing),
+      expiresInSeconds: 600,
+      delivery,
+      ...(isDevMode && delivery === 'CONSOLE_DEV' ? { devOtp: otp } : {}),
+    };
+  }
+
+  async verifyCandidateOtp(input: {
+    email: string;
+    otp: string;
+    purpose?: 'login' | 'register' | 'auto';
+    fullName?: string;
+    clientSurface?: 'WEB' | 'EXTENSION';
+  }) {
+    const email = input.email.trim().toLowerCase();
+    const purpose = input.purpose ?? 'auto';
+    const surface = input.clientSurface === 'EXTENSION' ? 'EXTENSION' : 'WEB';
+    await this.verifyAndConsumeOtp('candidate', email, input.otp);
+
+    const existing = await this.prisma.user.findUnique({
+      where: { email },
+      include: { settings: true },
+    });
+
+    const seenPatch =
+      surface === 'EXTENSION'
+        ? { lastExtensionSeenAt: new Date(), lastClientSurface: 'EXTENSION' }
+        : { lastWebSeenAt: new Date(), lastClientSurface: 'WEB' };
+
+    if (existing) {
+      if (existing.role === 'ADMIN') {
+        throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
+      }
+      if (!existing.isActive) {
+        throw new UnauthorizedException('This account has been suspended by an administrator.');
+      }
+
+      const updated = await this.prisma.user.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.fullName?.trim() && !existing.displayName ? { displayName: input.fullName.trim() } : {}),
+          lastLoginAt: new Date(),
+          ...seenPatch,
+        },
+        include: { settings: true },
+      });
+
+      const plan = await this.getActivePlanForUser(updated.id);
+      const tokens = await this.issueTokens(updated.id, updated.email, updated.role);
+      return {
+        ...tokens,
+        user: this.formatUserSummary(updated, plan),
+        settings: sanitizeSettingsForClient(updated.settings),
+        isNewUser: false,
+      };
+    }
+
+    if (purpose === 'login') {
+      throw new BadRequestException(`No ApplyPilot account found for ${email}. Please sign up first.`);
+    }
+
+    const cleanName = input.fullName?.trim() || email.split('@')[0];
+    const created = await this.prisma.$transaction(async (tx) => {
+      return tx.user.create({
+        data: {
+          email,
+          passwordHash: null,
+          role: 'USER',
+          authProvider: 'LOCAL',
+          displayName: cleanName,
+          lastLoginAt: new Date(),
+          ...seenPatch,
+          settings: {
+            create: {
+              automationMode: 'APPROVAL',
+              aiProvider: process.env.AI_PROVIDER || 'auto',
+            },
+          },
+          profiles: {
+            create: {
+              fullName: cleanName,
+              email,
+              isDefault: true,
+            },
+          },
+        },
+        include: { settings: true },
+      });
+    });
+
+    const tokens = await this.issueTokens(created.id, created.email, created.role);
+    return {
+      ...tokens,
+      user: this.formatUserSummary(created),
+      settings: sanitizeSettingsForClient(created.settings),
       isNewUser: true,
     };
   }

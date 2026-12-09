@@ -1,4 +1,4 @@
-import { BadRequestException, type ExecutionContext } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, type ExecutionContext } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ADMIN_SYNC_ATS_PLATFORMS, isCompanyWorkEmail } from '@applypilot/config';
 import { AuthService } from '../src/auth/auth.service';
@@ -452,5 +452,102 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
     expect(spy).toHaveBeenCalledWith('GREENHOUSE', 'stripe', undefined);
     expect(scraped).toHaveLength(1);
     expect(scraped[0].title).toBe('Backend Engineer');
+  });
+
+  it('AuthService supports Candidate Email + OTP sign-in/auto-signup, tracks EXTENSION surface, and blocks ADMIN OTP', async () => {
+    const users: any[] = [
+      {
+        id: 'admin-1',
+        email: 'admin@applypilot.local',
+        role: 'ADMIN',
+        isActive: true,
+        authProvider: 'LOCAL',
+        displayName: 'Admin',
+        createdAt: new Date(),
+        settings: null,
+      },
+    ];
+    const prismaMock = {
+      user: {
+        findUnique: jest.fn(async ({ where }: any) => users.find((u) => u.email === where.email) ?? null),
+        create: jest.fn(async ({ data }: any) => {
+          const created = {
+            id: `cand-${users.length + 1}`,
+            email: data.email,
+            role: data.role ?? 'USER',
+            authProvider: data.authProvider ?? 'LOCAL',
+            displayName: data.displayName ?? null,
+            lastClientSurface: data.lastClientSurface ?? null,
+            lastExtensionSeenAt: data.lastExtensionSeenAt ?? null,
+            isActive: true,
+            createdAt: new Date(),
+            settings: { automationMode: 'APPROVAL', aiProvider: 'auto' },
+          };
+          users.push(created);
+          return created;
+        }),
+        update: jest.fn(async ({ where, data }: any) => {
+          const found = users.find((u) => u.id === where.id);
+          Object.assign(found, data);
+          return found;
+        }),
+      },
+      refreshToken: { create: jest.fn(async () => ({ id: 'rt-cand' })) },
+      subscription: { findFirst: jest.fn(async () => null) },
+      $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
+    } as unknown as PrismaService;
+
+    const auth = new AuthService(prismaMock, new JwtService({ secret: 'test-secret' }));
+
+    // Admin must be blocked from candidate OTP
+    await expect(
+      auth.requestCandidateOtp({ email: 'admin@applypilot.local', purpose: 'login' }),
+    ).rejects.toThrow(ForbiddenException);
+
+    // Login-only OTP fails if candidate doesn't exist yet
+    await expect(
+      auth.requestCandidateOtp({ email: 'fresh@gmail.com', purpose: 'login' }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Extension OTP request with purpose='auto' succeeds and returns devOtp in CONSOLE_DEV mode
+    const req1 = await auth.requestCandidateOtp({ email: 'fresh@gmail.com', purpose: 'auto' });
+    expect(req1.existingAccount).toBe(false);
+    expect(req1.devOtp).toMatch(/^\d{6}$/);
+
+    // Wrong OTP fails
+    await expect(
+      auth.verifyCandidateOtp({
+        email: 'fresh@gmail.com',
+        otp: '000000',
+        purpose: 'auto',
+        clientSurface: 'EXTENSION',
+      }),
+    ).rejects.toThrow('Invalid 6-digit OTP code');
+
+    // Valid OTP auto-creates candidate account and marks EXTENSION surface
+    const verified1 = await auth.verifyCandidateOtp({
+      email: 'fresh@gmail.com',
+      otp: req1.devOtp as string,
+      purpose: 'auto',
+      fullName: 'Aryan Tiwari',
+      clientSurface: 'EXTENSION',
+    });
+    expect(verified1.isNewUser).toBe(true);
+    expect(verified1.user.role).toBe('USER');
+    expect(verified1.user.displayName).toBe('Aryan Tiwari');
+    expect(verified1.accessToken).toBeTruthy();
+    expect(users[1].lastClientSurface).toBe('EXTENSION');
+
+    // Subsequent login OTP recognizes existing account and logs in
+    const req2 = await auth.requestCandidateOtp({ email: 'fresh@gmail.com', purpose: 'login' });
+    expect(req2.existingAccount).toBe(true);
+    const verified2 = await auth.verifyCandidateOtp({
+      email: 'fresh@gmail.com',
+      otp: req2.devOtp as string,
+      purpose: 'login',
+      clientSurface: 'WEB',
+    });
+    expect(verified2.isNewUser).toBe(false);
+    expect(users[1].lastClientSurface).toBe('WEB');
   });
 });

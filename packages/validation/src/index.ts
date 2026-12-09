@@ -289,6 +289,18 @@ export const recruiterOtpVerifySchema = z.object({
   companyName: z.string().min(2).max(150).optional(),
 });
 
+export const candidateOtpRequestSchema = z.object({
+  email: z.string().email('Valid email is required'),
+  purpose: z.enum(['login', 'register', 'auto']).default('auto'),
+});
+
+export const candidateOtpVerifySchema = z.object({
+  email: z.string().email('Valid email is required'),
+  otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit code'),
+  purpose: z.enum(['login', 'register', 'auto']).default('auto'),
+  fullName: z.string().min(2).max(120).optional(),
+});
+
 export const customQuestionTypeSchema = z.enum([
   'SHORT_TEXT',
   'PARAGRAPH',

@@ -48,6 +48,12 @@ export function App() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpExistingAccount, setOtpExistingAccount] = useState<boolean>(true);
+  const [otpFullName, setOtpFullName] = useState('');
+  const [otpDevHint, setOtpDevHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -122,6 +128,66 @@ export function App() {
       await loadWorkspace();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRequestOtp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setError(null);
+    setStatusLog('');
+    setBusy(true);
+    try {
+      const res = await extensionApi<{
+        sent: boolean;
+        email: string;
+        existingAccount: boolean;
+        delivery: 'SMTP' | 'RESEND' | 'CONSOLE_DEV';
+        devOtp?: string;
+      }>('/auth/otp/request', {
+        method: 'POST',
+        body: JSON.stringify({ email: email.trim(), purpose: 'auto' }),
+        skipAuth: true,
+      });
+      setOtpSent(true);
+      setOtpExistingAccount(res.existingAccount);
+      setOtpDevHint(res.devOtp ?? null);
+      setStatusLog(
+        res.delivery === 'CONSOLE_DEV'
+          ? `6-digit OTP generated for ${res.email}`
+          : `6-digit OTP sent to ${res.email}. Check inbox or spam.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send OTP');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await extensionApi<AuthTokensResponse>('/auth/otp/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: email.trim(),
+          otp: otpCode.trim(),
+          purpose: 'auto',
+          ...(!otpExistingAccount && otpFullName.trim() ? { fullName: otpFullName.trim() } : {}),
+        }),
+        skipAuth: true,
+      });
+      await saveTokens(res.accessToken, res.refreshToken);
+      setStatusLog('');
+      setOtpSent(false);
+      setOtpCode('');
+      setOtpDevHint(null);
+      await loadWorkspace();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OTP verification failed');
     } finally {
       setBusy(false);
     }
@@ -892,14 +958,70 @@ export function App() {
         )}
 
         {screen === 'LOGIN' && (
-          <form className="card" onSubmit={handleLogin}>
+          <form
+            className="card"
+            onSubmit={
+              loginMethod === 'password'
+                ? handleLogin
+                : otpSent
+                  ? handleVerifyOtp
+                  : handleRequestOtp
+            }
+          >
             <div className="hero">
               <span className="logo">AP</span>
               <h1>Welcome back</h1>
               <p className="muted">Sign in to autofill applications with your profile.</p>
             </div>
+
+            <div className="auth-tabs" role="tablist" aria-label="Sign in method">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginMethod === 'password'}
+                className={`auth-tab${loginMethod === 'password' ? ' active' : ''}`}
+                onClick={() => {
+                  setLoginMethod('password');
+                  setError(null);
+                  setStatusLog('');
+                }}
+              >
+                Password
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={loginMethod === 'otp'}
+                className={`auth-tab${loginMethod === 'otp' ? ' active' : ''}`}
+                onClick={() => {
+                  setLoginMethod('otp');
+                  setError(null);
+                  setStatusLog('');
+                }}
+              >
+                Email OTP
+              </button>
+            </div>
+
             <div className="field-group">
-              <label htmlFor="ap-email">Email</label>
+              <div className="row between">
+                <label htmlFor="ap-email">Email</label>
+                {loginMethod === 'otp' && otpSent && (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => {
+                      setOtpSent(false);
+                      setOtpCode('');
+                      setOtpDevHint(null);
+                      setError(null);
+                      setStatusLog('');
+                    }}
+                  >
+                    Change email
+                  </button>
+                )}
+              </div>
               <input
                 id="ap-email"
                 className="input"
@@ -908,26 +1030,102 @@ export function App() {
                 placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                disabled={loginMethod === 'otp' && otpSent}
                 required
               />
             </div>
-            <div className="field-group">
-              <label htmlFor="ap-pass">Password</label>
-              <input
-                id="ap-pass"
-                className="input"
-                type="password"
-                autoComplete="current-password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            </div>
-            <button className="btn block" type="submit" disabled={busy}>
-              {busy && <span className="spinner" />}
-              {busy ? 'Signing in…' : 'Sign in'}
-            </button>
+
+            {loginMethod === 'password' ? (
+              <>
+                <div className="field-group">
+                  <label htmlFor="ap-pass">Password</label>
+                  <input
+                    id="ap-pass"
+                    className="input"
+                    type="password"
+                    autoComplete="current-password"
+                    placeholder="••••••••"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                  />
+                </div>
+                <button className="btn block" type="submit" disabled={busy}>
+                  {busy && <span className="spinner" />}
+                  {busy ? 'Signing in…' : 'Sign in'}
+                </button>
+              </>
+            ) : (
+              <>
+                {otpSent && (
+                  <>
+                    {otpDevHint && (
+                      <div className="banner info">
+                        <Icon name="info" size={14} />
+                        <span className="grow">
+                          Dev preview OTP: <strong>{otpDevHint}</strong>
+                        </span>
+                      </div>
+                    )}
+                    {!otpExistingAccount && (
+                      <div className="field-group">
+                        <label htmlFor="ap-otp-name">Full Name (new account)</label>
+                        <input
+                          id="ap-otp-name"
+                          className="input"
+                          type="text"
+                          placeholder="Alex Rivera"
+                          value={otpFullName}
+                          onChange={(e) => setOtpFullName(e.target.value)}
+                        />
+                      </div>
+                    )}
+                    <div className="field-group">
+                      <label htmlFor="ap-otp">6-Digit OTP</label>
+                      <input
+                        id="ap-otp"
+                        className="input otp-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        autoComplete="one-time-code"
+                        placeholder="000000"
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        required
+                      />
+                    </div>
+                  </>
+                )}
+
+                <button
+                  className="btn block"
+                  type="submit"
+                  disabled={busy || (otpSent && otpCode.trim().length !== 6)}
+                >
+                  {busy && <span className="spinner" />}
+                  {otpSent
+                    ? busy
+                      ? 'Verifying…'
+                      : 'Verify & sign in'
+                    : busy
+                      ? 'Sending OTP…'
+                      : 'Send 6-digit OTP'}
+                </button>
+
+                {otpSent && (
+                  <button
+                    className="btn secondary block"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRequestOtp()}
+                  >
+                    Resend OTP
+                  </button>
+                )}
+              </>
+            )}
+
             <button
               className="btn ghost block"
               type="button"

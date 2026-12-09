@@ -1,8 +1,10 @@
 import { Throttle } from '@nestjs/throttler';
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
   adminLoginSchema,
+  candidateOtpRequestSchema,
+  candidateOtpVerifySchema,
   forgotPasswordSchema,
   googleAuthSchema,
   loginSchema,
@@ -36,6 +38,33 @@ export class AuthController {
   }
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('otp/request')
+  requestCandidateOtp(
+    @Body(new ZodValidationPipe(candidateOtpRequestSchema))
+    body: { email: string; purpose?: 'login' | 'register' | 'auto' },
+  ) {
+    return this.authService.requestCandidateOtp(body);
+  }
+
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('otp/verify')
+  verifyCandidateOtp(
+    @Body(new ZodValidationPipe(candidateOtpVerifySchema))
+    body: {
+      email: string;
+      otp: string;
+      purpose?: 'login' | 'register' | 'auto';
+      fullName?: string;
+    },
+    @Headers('x-applypilot-client') clientHeader?: string,
+  ) {
+    return this.authService.verifyCandidateOtp({
+      ...body,
+      clientSurface: clientHeader?.toLowerCase() === 'extension' ? 'EXTENSION' : 'WEB',
+    });
+  }
+
   @Post('admin/login')
   adminLogin(@Body(new ZodValidationPipe(adminLoginSchema)) body: { email: string; password: string }) {
     return this.authService.adminLogin(body);

@@ -8,3 +8,4 @@ export * from './google-forms';
 export * from './extended-adapters';
 export * from './generic';
 export * from './registry';
+export * from './dates';

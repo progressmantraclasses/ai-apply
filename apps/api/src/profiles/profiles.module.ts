@@ -12,6 +12,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { formatDateParts, parseFlexibleDate } from '@applypilot/ats-adapters';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
 import { createProfileSchema, updateProfileSchema } from '@applypilot/validation';
@@ -84,6 +85,19 @@ const PROFILE_INCLUDE = {
   certifications: true,
   achievements: true,
 } as const;
+
+/** Stores dates in one shape ("Jun 2023" / "2023" / "Present") so autofill can always read the month and year. */
+function normalizeOne(value?: string | null): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  const parsed = parseFlexibleDate(value);
+  return formatDateParts(parsed) ?? (parsed?.present ? "Present" : value.trim() || null);
+}
+function normalizeDates<T extends { startDate?: string | null; endDate?: string | null }>(rows: T[]): T[] {
+  return rows.map((r) => ({ ...r, startDate: normalizeOne(r.startDate), endDate: normalizeOne(r.endDate) }));
+}
+function normalizeExperienceDates<T extends { startDate?: string | null; endDate?: string | null; isCurrent?: boolean }>(rows: T[]): T[] {
+  return normalizeDates(rows).map((r) => ({ ...r, isCurrent: r.isCurrent ?? r.endDate === "Present" }));
+}
 
 @Injectable()
 export class ProfilesService {
@@ -173,8 +187,8 @@ export class ProfilesService {
           noticePeriod: dto.noticePeriod || null,
           preferences: (dto.preferences ?? {}) as Prisma.InputJsonValue,
           isDefault: dto.isDefault ?? existingCount === 0,
-          educations: dto.educations?.length ? { create: dto.educations } : undefined,
-          experiences: dto.experiences?.length ? { create: dto.experiences } : undefined,
+          educations: dto.educations?.length ? { create: normalizeDates(dto.educations) } : undefined,
+          experiences: dto.experiences?.length ? { create: normalizeExperienceDates(dto.experiences) } : undefined,
           projects: dto.projects?.length
             ? {
                 create: dto.projects.map((p) => ({
@@ -235,7 +249,7 @@ export class ProfilesService {
         await tx.education.deleteMany({ where: { profileId: id } });
         if (dto.educations.length) {
           await tx.education.createMany({
-            data: dto.educations.map((e) => ({ ...e, profileId: id })),
+            data: normalizeDates(dto.educations).map((e) => ({ ...e, profileId: id })),
           });
         }
       }
@@ -244,7 +258,7 @@ export class ProfilesService {
         await tx.experience.deleteMany({ where: { profileId: id } });
         if (dto.experiences.length) {
           await tx.experience.createMany({
-            data: dto.experiences.map((e) => ({ ...e, profileId: id })),
+            data: normalizeExperienceDates(dto.experiences).map((e) => ({ ...e, profileId: id })),
           });
         }
       }

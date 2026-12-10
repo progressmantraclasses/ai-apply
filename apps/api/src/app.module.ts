@@ -17,6 +17,7 @@ import { JobsModule } from './jobs/jobs.module';
 import { MailerModule } from './mailer/mailer.module';
 import { MatchingModule } from './matching/matching.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { OutreachModule } from './outreach/outreach.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ProfilesModule } from './profiles/profiles.module';
 import { QueueModule } from './queue/queue.module';
@@ -56,6 +57,7 @@ import { UsersModule } from './users/users.module';
     BillingModule,
     AdminModule,
     RecruiterModule,
+    OutreachModule,
   ],
   providers: [
     {

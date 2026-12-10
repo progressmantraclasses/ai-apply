@@ -37,7 +37,14 @@ async function startWorker() {
 
       const buffer = await storage.read(resume.storagePath);
       const parsedText = await parser.extractText(buffer, resume.fileType);
-      const parsedData = parser.parseStructuredText(parsedText);
+      const parsedData = { ...parser.parseStructuredText(parsedText), parsedBy: 'rules' as const };
+
+      // The API request that uploaded this resume may already have stored a richer AI-verified parse: keep it.
+      const latest = await prisma.resume.findUnique({ where: { id: resumeId }, select: { parsedData: true } });
+      if ((latest?.parsedData as { parsedBy?: string } | null)?.parsedBy === 'ai') {
+        await prisma.resume.update({ where: { id: resumeId }, data: { parsedText, parseStatus: 'COMPLETED' } });
+        return;
+      }
 
       await prisma.resume.update({
         where: { id: resumeId },

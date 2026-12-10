@@ -125,6 +125,7 @@ function ProfileEditor() {
     preferredLocations: '',
     preferredWorkModes: 'Remote, Hybrid',
     preferredEmploymentTypes: 'Full-time',
+    targetRoles: '',
   });
   const [experiences, setExperiences] = useState<ExperienceDto[]>([]);
   const [educations, setEducations] = useState<EducationDto[]>([]);
@@ -161,6 +162,7 @@ function ProfileEditor() {
         preferredLocations: (activeProfile.preferences?.preferredJobLocations ?? []).join(', '),
         preferredWorkModes: (activeProfile.preferences?.preferredWorkModes ?? []).join(', '),
         preferredEmploymentTypes: (activeProfile.preferences?.preferredEmploymentTypes ?? []).join(', '),
+        targetRoles: (activeProfile.preferences?.targetRoles ?? []).join(', '),
       });
       setExperiences(activeProfile.experiences ?? []);
       setEducations(activeProfile.educations ?? []);
@@ -250,6 +252,10 @@ function ProfileEditor() {
         isDefault: setDefault ?? (isNew ? profiles.length === 0 : activeProfile?.isDefault),
         skills,
         preferences: {
+          targetRoles: form.targetRoles
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean),
           preferredJobLocations: form.preferredLocations
             .split(',')
             .map((v) => v.trim())
@@ -383,9 +389,22 @@ function ProfileEditor() {
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => {
+                onClick={async () => {
                   const found = resumes.find((r) => r.id === selectedResumeId);
-                  if (found) applyParsedResumeToForm(found);
+                  if (!found) return;
+                  // Older parses used rules only (wrong company / missing dates): re-read with the AI first.
+                  if (found.parsedData?.parsedBy === 'ai') {
+                    applyParsedResumeToForm(found);
+                    return;
+                  }
+                  setMessage('Reading your resume with AI...');
+                  try {
+                    const fresh = await apiFetch<ResumeDto>(`/resumes/${found.id}/parse`, { method: 'POST' });
+                    void queryClient.invalidateQueries({ queryKey: ['resumes'] });
+                    applyParsedResumeToForm(fresh);
+                  } catch {
+                    applyParsedResumeToForm(found);
+                  }
                 }}
               >
                 Fill from Resume
@@ -482,6 +501,16 @@ function ProfileEditor() {
           />
         </div>
 
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-muted-foreground">
+            Roles I am interested in (used by the extension for recruiter outreach)
+          </label>
+          <Input
+            value={form.targetRoles}
+            onChange={(e) => setForm({ ...form, targetRoles: e.target.value })}
+            placeholder="Software Developer Intern, Software Developer, AI/ML Engineer, Product Analyst"
+          />
+        </div>
         <div className="grid gap-4 md:grid-cols-3">
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-muted-foreground">Preferred Locations</label>

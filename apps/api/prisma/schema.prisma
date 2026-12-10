@@ -133,6 +133,8 @@ model User {
   subscriptions       Subscription[]
   payments            PaymentTransaction[]
   recruiterJobs       Job[]                @relation("RecruiterJobs")
+  gmailConnection     GmailConnection?
+  outreachMessages    OutreachMessage[]
 
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([role, createdAt(sort: Desc)])
@@ -637,4 +639,64 @@ model CareerPage {
   @@index([isActive, updatedAt(sort: Desc)])
   @@index([platform])
   @@map("career_pages")
+}
+
+enum OutreachChannel {
+  EMAIL
+  LINKEDIN
+}
+
+enum OutreachStatus {
+  DRAFT
+  SENT
+  FAILED
+  COPIED
+  TEST_SENT
+}
+
+model GmailConnection {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @unique @map("user_id") @db.Uuid
+  googleEmail     String    @map("google_email")
+  refreshTokenEnc String    @map("refresh_token_enc")
+  accessTokenEnc  String?   @map("access_token_enc")
+  accessExpiresAt DateTime? @map("access_expires_at")
+  scope           String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("gmail_connections")
+}
+
+model OutreachMessage {
+  id                 String          @id @default(uuid()) @db.Uuid
+  userId             String          @map("user_id") @db.Uuid
+  channel            OutreachChannel
+  status             OutreachStatus  @default(DRAFT)
+  recipientName      String?         @map("recipient_name")
+  recipientEmail     String?         @map("recipient_email")
+  recipientLinkedin  String?         @map("recipient_linkedin")
+  company            String?
+  roleTitle          String?         @map("role_title")
+  contextKind        String?         @map("context_kind")
+  contextText        String?         @map("context_text") @db.Text
+  sourceUrl          String?         @map("source_url")
+  subject            String?
+  body               String          @db.Text
+  attachResume       Boolean         @default(false) @map("attach_resume")
+  resumeId           String?         @map("resume_id") @db.Uuid
+  gmailMessageId     String?         @map("gmail_message_id")
+  error              String?
+  aiProvider         String?         @map("ai_provider")
+  sentAt             DateTime?       @map("sent_at")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, recipientEmail])
+  @@map("outreach_messages")
 }

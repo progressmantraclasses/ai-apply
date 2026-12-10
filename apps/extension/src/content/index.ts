@@ -1,4 +1,8 @@
 import { detectATSAdapter, detectATSAdapterSync, getAdapterByPlatform } from '@applypilot/ats-adapters';
+import './linkedin-inject';
+import { readOpenChat } from './linkedin-chat';
+import { composeLinkedInMessage, sendLinkedInMessage } from './linkedin-compose';
+import { extractOutreachContext } from './outreach-extract';
 import type {
   ATSPlatform,
   AutomationMode,
@@ -11,6 +15,11 @@ export type ContentRequest =
   | { type: 'TRIGGER_APPLY'; platform?: ATSPlatform }
   | { type: 'TRIGGER_NEXT_STEP'; platform?: ATSPlatform }
   | { type: 'INSPECT_PAGE'; inspectOptions?: boolean; prepare?: boolean }
+  | { type: 'EXTRACT_OUTREACH_CONTEXT' }
+  | { type: 'READ_LINKEDIN_CHAT'; readMessages: boolean }
+  | { type: 'GET_SELECTION' }
+  | { type: 'LINKEDIN_COMPOSE'; text: string }
+  | { type: 'LINKEDIN_SEND' }
   | {
       type: 'AUTOFILL_PAGE';
       profile: CandidateProfileDto;
@@ -77,6 +86,28 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
   window.addEventListener('pagehide', onUnload, { once: true });
 
   try {
+    if (message.type === 'EXTRACT_OUTREACH_CONTEXT') {
+      safeRespond({ context: extractOutreachContext(document, window.location) });
+      return;
+    }
+
+    if (message.type === 'READ_LINKEDIN_CHAT') {
+      safeRespond({ chat: readOpenChat(document, message.readMessages === true) });
+      return;
+    }
+    if (message.type === 'GET_SELECTION') {
+      safeRespond({ text: (window.getSelection()?.toString() || '').trim().slice(0, 6000) });
+      return;
+    }
+    if (message.type === 'LINKEDIN_COMPOSE') {
+      safeRespond({ result: await composeLinkedInMessage(document, message.text) });
+      return;
+    }
+    if (message.type === 'LINKEDIN_SEND') {
+      safeRespond({ result: await sendLinkedInMessage(document) });
+      return;
+    }
+
     const url = window.location.href;
     const adapter = await detectATSAdapter(url, document);
 

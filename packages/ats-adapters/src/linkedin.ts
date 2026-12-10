@@ -13,6 +13,7 @@ import {
   closeDropdown,
   extractRadioGroupInfo,
   inferSemanticKey,
+  detectFormSection,
   openDropdownAndReadOptions,
   querySelectorAllDeep,
   querySelectorDeep,
@@ -451,7 +452,7 @@ export class LinkedInAdapter extends BaseATSAdapter {
               .filter(Boolean)
           : undefined;
 
-      const semanticKey = inferSemanticKey(label, name, type);
+      const semanticKey = inferSemanticKey(label, name, type, detectFormSection(el));
 
       if (
         inspectOptions &&

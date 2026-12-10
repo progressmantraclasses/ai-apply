@@ -270,6 +270,8 @@ export interface ParsedResumeData {
   educations: EducationDto[];
   experiences: ExperienceDto[];
   projects?: ProjectDto[];
+  /** "ai" when an LLM read the resume (and the result was checked against the text), "rules" for the offline parser. */
+  parsedBy?: 'ai' | 'rules';
 }
 
 export interface ResumeDto {

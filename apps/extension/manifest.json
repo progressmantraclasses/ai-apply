@@ -87,7 +87,19 @@
         "https://jobs.gem.com/*",
         "https://docs.google.com/forms/*"
       ],
-      "js": ["dist/content.js"],
+      "js": [
+        "dist/content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.linkedin.com/*",
+        "https://mail.google.com/*"
+      ],
+      "js": [
+        "dist/linkedin-inject.js"
+      ],
       "run_at": "document_idle"
     }
   ]

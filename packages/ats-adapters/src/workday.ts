@@ -12,6 +12,7 @@ import {
   closeDropdown,
   extractRadioGroupInfo,
   inferSemanticKey,
+  detectFormSection,
   openDropdownAndReadOptions,
   querySelectorAllDeep,
   resolveElementLabel,
@@ -43,7 +44,7 @@ function resolveWorkdaySemanticKey(el: Element, label: string, name: string, typ
   if (autoId.includes('degree')) return 'educationDegree';
   if (autoId.includes('fieldofstudy')) return 'educationFieldOfStudy';
   if (autoId.includes('file-upload')) return 'resume';
-  return inferSemanticKey(label, `${name} ${autoId}`, type);
+  return inferSemanticKey(label, `${name} ${autoId}`, type, detectFormSection(el));
 }
 
 function resolveWorkdayLabel(el: Element, doc: Document): string {

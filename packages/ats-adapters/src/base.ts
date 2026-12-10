@@ -17,6 +17,8 @@ import type {
   ValidationResult,
 } from '@applypilot/shared-types';
 
+import { formatDateForControl, isPresentDate, monthCandidates, monthName, yearOf } from './dates';
+
 function escapeCssAttr(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
     return CSS.escape(value);
@@ -205,8 +207,85 @@ export function isInternshipCountQuestion(text: string): boolean {
   );
 }
 
-export function inferSemanticKey(label: string, name: string, type: string): string | undefined {
+export type FormSection = 'experience' | 'education';
+
+const EXPERIENCE_HEADING = /(work\s*experience|employment|work\s*history|professional\s*experience|job\s*history|internship|experience)/i;
+const EDUCATION_HEADING = /(education|academic|qualification|schooling)/i;
+const OTHER_HEADING = /(contact|personal|about\s*you|questions?|additional|skills?|links?|documents?|resume|cover|eeo|diversity|demographic|consent|privacy|review|submit)/i;
+
+function classifySection(text: string): FormSection | undefined {
+  const t = (text || '').toLowerCase();
+  if (EDUCATION_HEADING.test(t) && !/experience/.test(t)) return 'education';
+  if (EXPERIENCE_HEADING.test(t)) return 'experience';
+  if (EDUCATION_HEADING.test(t)) return 'education';
+  return undefined;
+}
+
+/**
+ * Which resume section a form control belongs to ("Work Experience" vs "Education"), from the control's own
+ * ids / automation ids, its ancestors, or the closest heading above it. Date, company and title fields mean
+ * different things in each, so this decides which part of the profile fills them.
+ */
+export function detectFormSection(el: Element): FormSection | undefined {
+  try {
+    return detectFormSectionUnsafe(el);
+  } catch {
+    return undefined; // an odd DOM node must never break form detection
+  }
+}
+
+function detectFormSectionUnsafe(el: Element): FormSection | undefined {
+  const attrs = (n: Element) =>
+    typeof n.getAttribute === 'function'
+      ? [n.getAttribute('id'), n.getAttribute('name'), n.getAttribute('data-automation-id'), n.getAttribute('data-testid'), n.getAttribute('aria-label')]
+          .filter(Boolean)
+          .join(' ')
+      : '';
+  let node: Element | null = el;
+  for (let depth = 0; node && depth < 10; depth += 1, node = node.parentElement) {
+    const hit = classifySection(attrs(node).replace(/years?[_\s-]*(of[_\s-]*)?experience/gi, ''));
+    if (hit) return hit;
+  }
+  const root = el.closest('form, main') ?? el.ownerDocument?.body;
+  if (!root) return undefined;
+  const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6, legend, [role="heading"]')).filter(
+    (h) => !h.contains(el) && Boolean(h.compareDocumentPosition(el) & 4 /* el follows h */),
+  );
+  for (const h of headings.slice(-4).reverse()) {
+    const text = (h.textContent || '').replace(/\s+/g, ' ').trim();
+    const hit = classifySection(text);
+    if (hit) return hit;
+    if (OTHER_HEADING.test(text)) return undefined;
+  }
+  return undefined;
+}
+
+const PLACEHOLDER_VALUES = /^(company|extracted from resume|not specified)$/i;
+
+export function inferSemanticKey(label: string, name: string, type: string, section?: FormSection): string | undefined {
   const combined = `${label} ${name}`.toLowerCase();
+  if (section) {
+    const p = section;
+    const mo = /month/.test(combined);
+    const yr = /year/.test(combined);
+    const dt = /date|mm\/yyyy|mm\/yy/.test(combined);
+    const startish = /\b(start|from|begin|began|joined|joining)\b|start[_-]|from[_-]/.test(combined);
+    const endish = /\b(end|until|finish|finished|graduation|graduat\w*|leaving|completion|to)\b|end[_-]|to[_-]/.test(combined);
+    if (p === 'experience' && type === 'checkbox' && /currently|present|current\s+(role|job|position)|still/.test(combined)) {
+      return 'experienceCurrent';
+    }
+    if ((mo || yr || dt) && (startish || endish)) {
+      const isEnd = endish && (!startish || /\b(end|until|graduat\w*)\b|end[_-]/.test(combined));
+      const part = mo && !yr ? 'Month' : yr && !mo ? 'Year' : 'Date';
+      return `${p}${isEnd ? 'End' : 'Start'}${part}`;
+    }
+    if (p === 'experience') {
+      if (/company|employer|organi[sz]ation|firm/.test(combined)) return 'experienceCompany';
+      if (/job\s*title|title|role|position|designation/.test(combined)) return 'experienceTitle';
+      if (/description|responsibilit|duties|achievement|summary/.test(combined)) return 'experienceDescription';
+      if (/location|city/.test(combined)) return 'experienceLocation';
+    }
+  }
   if (combined.includes('cover letter') || combined.includes('cover_letter')) return 'coverLetter';
   if (type === 'file' || combined.includes('resume') || combined.includes('cv')) return 'resume';
   if (combined.includes('first name') || combined.includes('first_name')) return 'firstName';
@@ -246,32 +325,21 @@ export function inferSemanticKey(label: string, name: string, type: string): str
   return undefined;
 }
 
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
-
-function extractDatePart(dateStr: string | null | undefined, part: 'month' | 'year'): string | undefined {
-  if (!dateStr) return undefined;
-  const trimmed = dateStr.trim();
-  const yearMatch = trimmed.match(/\b(19|20)\d{2}\b/);
-  if (part === 'year') return yearMatch?.[0];
-  const monthName = MONTHS.find((m) => trimmed.toLowerCase().includes(m.toLowerCase().slice(0, 3)));
-  if (monthName) return monthName;
-  const numMatch = trimmed.match(/(?:^|[-/])(0?[1-9]|1[0-2])(?:$|[-/])/);
-  if (numMatch) {
-    return MONTHS[Number(numMatch[1]) - 1];
-  }
-  return undefined;
-}
-
+/**
+ * `index` is which repeated block of the form this field is in (1st, 2nd... "Work Experience" entry), so the
+ * 2nd block gets the 2nd job and the 2nd school instead of repeating the first.
+ */
 export function mapSemanticValue(
   semanticKey: string | undefined,
   profile: CandidateProfileDto,
+  index = 0,
 ): string | undefined {
   if (!semanticKey) return undefined;
   const parts = (profile.fullName || '').trim().split(/\s+/);
-  const edu = profile.educations?.[0];
+  const edu = profile.educations?.[index];
+  const exp = profile.experiences?.[index];
+  const expEndsPresent = Boolean(exp && (exp.isCurrent || isPresentDate(exp.endDate)));
+  const usable = (v?: string | null) => (v && !PLACEHOLDER_VALUES.test(v.trim()) ? v.trim() : undefined);
   switch (semanticKey) {
     case 'firstName':
       return parts[0] || undefined;
@@ -321,13 +389,41 @@ export function mapSemanticValue(
     case 'educationFieldOfStudy':
       return edu?.fieldOfStudy || undefined;
     case 'educationStartMonth':
-      return extractDatePart(edu?.startDate, 'month');
+      return monthName(edu?.startDate);
     case 'educationStartYear':
-      return extractDatePart(edu?.startDate, 'year');
+      return yearOf(edu?.startDate);
     case 'educationEndMonth':
-      return extractDatePart(edu?.endDate, 'month');
+      return isPresentDate(edu?.endDate) ? undefined : monthName(edu?.endDate);
     case 'educationEndYear':
-      return extractDatePart(edu?.endDate, 'year');
+      return isPresentDate(edu?.endDate) ? undefined : yearOf(edu?.endDate);
+    case 'educationStartDate':
+      return edu?.startDate || undefined;
+    case 'educationEndDate':
+      return edu?.endDate || undefined;
+    case 'currentCompany': {
+      const cur = profile.experiences?.find((e) => e.isCurrent) ?? profile.experiences?.[0];
+      return usable(cur?.company);
+    }
+    case 'experienceCompany':
+      return usable(exp?.company);
+    case 'experienceTitle':
+      return usable(exp?.designation);
+    case 'experienceDescription':
+      return exp?.description?.trim() || undefined;
+    case 'experienceStartMonth':
+      return monthName(exp?.startDate);
+    case 'experienceStartYear':
+      return yearOf(exp?.startDate);
+    case 'experienceEndMonth':
+      return expEndsPresent ? undefined : monthName(exp?.endDate);
+    case 'experienceEndYear':
+      return expEndsPresent ? undefined : yearOf(exp?.endDate);
+    case 'experienceStartDate':
+      return exp?.startDate || undefined;
+    case 'experienceEndDate':
+      return expEndsPresent ? undefined : exp?.endDate || undefined;
+    case 'experienceCurrent':
+      return exp ? (expEndsPresent ? 'true' : 'false') : undefined;
     default:
       return undefined;
   }
@@ -575,7 +671,7 @@ export abstract class BaseATSAdapter implements ATSAdapter {
 
         const stampId = `ap-${this.platform.toLowerCase()}-${index}`;
         el.setAttribute('data-applypilot-field', stampId);
-        const semanticKey = inferSemanticKey(group.label, el.getAttribute('name') || group.groupKey, 'radio');
+        const semanticKey = inferSemanticKey(group.label, el.getAttribute('name') || group.groupKey, 'radio', detectFormSection(el));
         const required =
           el.hasAttribute('required') ||
           el.getAttribute('aria-required') === 'true' ||
@@ -625,7 +721,7 @@ export abstract class BaseATSAdapter implements ATSAdapter {
               .filter(Boolean)
           : undefined;
 
-      const semanticKey = inferSemanticKey(label, name, type);
+      const semanticKey = inferSemanticKey(label, name, type, detectFormSection(el));
 
       // Interactive option inspection: click each combobox/listbox one-by-one to read live screen options
       if (
@@ -697,7 +793,27 @@ export abstract class BaseATSAdapter implements ATSAdapter {
 
     let filledCount = 0;
 
+    // A repeated entry (Work Experience #2, Education #2) starts when a slot already filled in the current entry
+    // comes up again. "Start Month"+"Start Year" and a single "Start Date" cover the same slot, so entries that
+    // mix those shapes are still told apart.
+    const blocks: Record<string, { idx: number; seen: Set<string> }> = {};
+    const blockIndexFor = (key?: string): number => {
+      const m = key?.match(/^(experience|education)(.+?)(Month|Year|Date)?$/);
+      if (!m) return 0;
+      const [, group, slot, part] = m;
+      const tokens = (part === 'Month' ? ['M'] : part === 'Year' ? ['Y'] : part === 'Date' ? ['M', 'Y'] : ['-']).map(
+        (p) => `${slot}:${p}`,
+      );
+      const b = (blocks[group] ??= { idx: 0, seen: new Set<string>() });
+      if (tokens.some((t) => b.seen.has(t))) {
+        b.idx += 1;
+        b.seen.clear();
+      }
+      tokens.forEach((t) => b.seen.add(t));
+      return b.idx;
+    };
     for (const field of schema.fields) {
+      const blockIndex = blockIndexFor(field.semanticKey);
       if (field.type === 'file') {
         if (field.semanticKey === 'coverLetter') {
           details.push({
@@ -749,9 +865,19 @@ export abstract class BaseATSAdapter implements ATSAdapter {
       }
 
       const explicitAnswer = answers[field.id] ?? answers[field.label] ?? answers[field.name];
-      const semanticValue = mapSemanticValue(field.semanticKey, profile);
-      const valueToSet = semanticValue ?? explicitAnswer;
+      const semanticValue = mapSemanticValue(field.semanticKey, profile, blockIndex);
       const hintEl = doc && field.selectorHint ? querySelectorDeep(doc, field.selectorHint) : null;
+      let valueToSet: string | undefined = semanticValue ?? explicitAnswer;
+      // Whole-date controls ("Start date") take the date in the shape that control expects (type=month, MM/YYYY...).
+      const dateKey = field.semanticKey?.match(/(Start|End)Date$/);
+      if (dateKey && semanticValue) {
+        valueToSet = formatDateForControl(semanticValue, dateKey[1] === 'Start' ? 'start' : 'end', {
+          type: hintEl?.getAttribute('type') || undefined,
+          placeholder: hintEl?.getAttribute('placeholder') || field.placeholder,
+        });
+      }
+      const monthCands =
+        field.semanticKey?.endsWith('Month') && valueToSet ? monthCandidates(valueToSet).map((c) => c.toLowerCase()) : [];
       const isInteractiveDropdown =
         Boolean(hintEl || (doc && field.selectorHint)) &&
         (field.type === 'select' ||
@@ -845,6 +971,9 @@ export abstract class BaseATSAdapter implements ATSAdapter {
               if (valueToSet) {
                 match = options.find((o) => o.textContent?.trim().toLowerCase() === valueToSet.toLowerCase());
               }
+              if (!match && monthCands.length) {
+                match = options.find((o) => monthCands.includes((o.textContent || '').trim().toLowerCase()));
+              }
 
               if (!match && texts.length > 0 && onResolveOption) {
                 const resolvedText = await onResolveOption(field.label, valueToSet || '', texts);
@@ -886,13 +1015,21 @@ export abstract class BaseATSAdapter implements ATSAdapter {
             }
           } else if (target instanceof HTMLSelectElement) {
             const optTexts = Array.from(target.options).map((o) => o.text.trim()).filter(Boolean);
-            let matchOpt = valueToSet
+            // Month dropdowns spell months many ways ("June", "Jun", "6", "06", "06 - June"): match them all.
+            let monthOpt: HTMLOptionElement | undefined;
+            if (monthCands.length) {
+              const opts = Array.from(target.options);
+              monthOpt =
+                opts.find((o) => monthCands.includes(o.text.trim().toLowerCase()) || monthCands.includes(o.value.trim().toLowerCase())) ||
+                opts.find((o) => monthCands.slice(0, 2).some((c) => new RegExp(`\\b${c}\\b`, 'i').test(o.text)));
+            }
+            let matchOpt: HTMLOptionElement | undefined = monthOpt ?? (valueToSet
               ? Array.from(target.options).find(
                   (o) =>
                     o.text.trim().toLowerCase() === valueToSet.toLowerCase() ||
                     o.value.trim().toLowerCase() === valueToSet.toLowerCase(),
                 )
-              : undefined;
+              : undefined);
             if (!matchOpt && valueToSet) {
               const dialMatch = valueToSet.match(/\+\d{1,3}/);
               if (dialMatch) {
@@ -1003,7 +1140,16 @@ export abstract class BaseATSAdapter implements ATSAdapter {
             target.dispatchEvent(new Event('input', { bubbles: true }));
             target.dispatchEvent(new Event('change', { bubbles: true }));
           } else if (valueToSet) {
-            setNativeControlValue(target, valueToSet);
+            let v = valueToSet;
+            // A plain month box (type=number, "MM" placeholder) wants 6 / 06, not "June".
+            if (monthCands.length && target instanceof HTMLInputElement) {
+              const ph = (target.placeholder || '').toLowerCase();
+              if (target.type === 'number' || /^(mm|m)$/.test(ph) || target.maxLength === 2) {
+                v = /^mm$/.test(ph) || target.maxLength === 2 ? monthCands[3] : monthCands[2];
+              }
+            }
+            setNativeControlValue(target, v);
+            resolvedFinalValue = v;
           }
         }
       }

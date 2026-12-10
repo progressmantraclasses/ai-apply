@@ -15,6 +15,8 @@ import type {
   UserSummary,
 } from '@applypilot/shared-types';
 import { clearTokens, extensionApi, getTokens, saveTokens } from '../lib/api';
+import { linkedInCall, linkedInTabId } from './linkedin-bridge';
+import { OutreachScreen, type ChatInfo, type ComposeOutcome } from './OutreachScreen';
 
 type Screen =
   | 'LOGIN'
@@ -23,6 +25,7 @@ type Screen =
   | 'MATCH_DETAILS'
   | 'AUTOFILL_ASSISTANT'
   | 'AI_QA'
+  | 'OUTREACH'
   | 'REVIEW'
   | 'COMPLETED'
   | 'UNSUPPORTED';
@@ -842,6 +845,7 @@ export function App() {
     DASHBOARD: 0,
     UNSUPPORTED: 0,
     AI_QA: 0,
+    OUTREACH: 0,
     JOB_DETECTED: 1,
     MATCH_DETAILS: 2,
     AUTOFILL_ASSISTANT: 3,
@@ -856,6 +860,41 @@ export function App() {
     fillResult && fillResult.totalFields > 0
       ? Math.round((fillResult.filledCount / fillResult.totalFields) * 100)
       : 0;
+  const activeTabId = async (): Promise<number> => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id) throw new Error('No active tab found');
+    if (
+      tab.url &&
+      (/^(chrome|edge|about|devtools|view-source|chrome-extension):/i.test(tab.url) ||
+        /^https:\/\/chromewebstore\.google\.com/i.test(tab.url))
+    ) {
+      throw new Error('This tab cannot be read. Open LinkedIn in the active tab and retry.');
+    }
+    return tab.id;
+  };
+  const readChat = async (readMessages: boolean): Promise<ChatInfo> => {
+    const tabId = await linkedInTabId();
+    return (await linkedInCall<ChatInfo>(tabId, 'readChat', [readMessages])) ?? { source: 'none', messages: [] };
+  };
+  const getSelection = async (): Promise<string> => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || /^(chrome|edge|about|devtools|view-source|chrome-extension):/i.test(tab.url || '')) return '';
+    const res = await sendTabMessage<{ text?: string }>(tab.id, { type: 'GET_SELECTION' });
+    return res?.text ?? '';
+  };
+  const composeOnTab = async (text: string): Promise<ComposeOutcome> => {
+    const tabId = await linkedInTabId();
+    return linkedInCall<ComposeOutcome>(tabId, 'compose', [text]);
+  };
+  const sendOnTab = async () => {
+    const tabId = await linkedInTabId();
+    return linkedInCall<{ ok: boolean; reason?: string }>(tabId, 'send');
+  };
+  const outreachRoles = (() => {
+    const p = profiles.find((x) => x.id === selectedProfileId) ?? profiles[0];
+    const saved = (p?.preferences?.targetRoles ?? []) as string[];
+    return Array.from(new Set([...saved, p?.currentDesignation ?? ''].map((r) => r.trim()).filter(Boolean)));
+  })();
   const goBackToJob = () => setScreen(inspected?.jobDetails ? 'JOB_DETECTED' : 'DASHBOARD');
   const modeLabel: Record<string, string> = {
     AUTOFILL: 'Autofill only',
@@ -1251,6 +1290,9 @@ export function App() {
             <button className="btn secondary block" type="button" onClick={openAiQuestionHelper} disabled={busy}>
               <Icon name="sparkles" /> Ask AI to answer a question
             </button>
+            <button className="btn secondary block" type="button" onClick={() => setScreen('OUTREACH')} disabled={busy}>
+              <Icon name="arrow-up" /> Message a recruiter (LinkedIn / Email)
+            </button>
           </>
         )}
 
@@ -1311,6 +1353,9 @@ export function App() {
                 <Icon name="plus" size={14} /> New
               </button>
             </div>
+            <button className="btn secondary block" type="button" onClick={() => setScreen('OUTREACH')} disabled={busy}>
+              <Icon name="arrow-up" size={14} /> Message the recruiter for this job
+            </button>
           </div>
         )}
 
@@ -1477,6 +1522,20 @@ export function App() {
               </button>
             </div>
           </div>
+        )}
+
+        {screen === 'OUTREACH' && (
+          <OutreachScreen
+            profileId={selectedProfileId}
+            roles={outreachRoles}
+            webUrl={WEB_URL}
+            readChat={readChat}
+            getSelection={getSelection}
+            composeOnTab={composeOnTab}
+            sendOnTab={sendOnTab}
+            onBack={goBackToJob}
+            onError={setError}
+          />
         )}
 
         {screen === 'AI_QA' && (

@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   Injectable,
+  Logger,
   Module,
   NotFoundException,
   Param,
@@ -26,7 +27,8 @@ import { CurrentUser, type AuthenticatedUser } from '../common/current-user.deco
 import { PrismaService } from '../prisma/prisma.module';
 import { QueueService } from '../queue/queue.module';
 import { LocalStorageService } from '../storage/storage.module';
-import { ResumeParserService } from './resume-parser.service';
+import { AIModule, AIService } from '../ai/ai.module';
+import { ResumeParserService, mergeAiResume } from './resume-parser.service';
 
 @Injectable()
 export class ResumesService {
@@ -35,7 +37,10 @@ export class ResumesService {
     private readonly storage: LocalStorageService,
     private readonly parser: ResumeParserService,
     private readonly queueService: QueueService,
+    private readonly ai: AIService,
   ) {}
+
+  private readonly logger = new Logger(ResumesService.name);
 
   async list(userId: string) {
     return this.prisma.resume.findMany({
@@ -118,7 +123,16 @@ export class ResumesService {
     try {
       const buffer = await this.storage.read(resume.storagePath);
       const parsedText = await this.parser.extractText(buffer, resume.fileType);
-      const parsedData = this.parser.parseStructuredText(parsedText);
+      const rules = this.parser.parseStructuredText(parsedText);
+      // The LLM reads company / role / dates / descriptions far better than rules; its answer is verified against
+      // the resume text and merged. Any failure (no key, rate limit, bad JSON) keeps the rule-based result.
+      let parsedData = mergeAiResume(rules, null, parsedText);
+      try {
+        const aiResult = await this.ai.parseResume(userId, parsedText);
+        parsedData = mergeAiResume(rules, aiResult, parsedText);
+      } catch (err) {
+        this.logger.warn(`AI resume parsing failed, using rule-based parse: ${err instanceof Error ? err.message : String(err)}`);
+      }
 
       return await this.prisma.resume.update({
         where: { id: resume.id },
@@ -257,6 +271,7 @@ export class ResumesController {
 }
 
 @Module({
+  imports: [AIModule],
   controllers: [ResumesController],
   providers: [ResumesService, ResumeParserService],
   exports: [ResumesService, ResumeParserService],

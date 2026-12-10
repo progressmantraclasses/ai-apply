@@ -410,9 +410,27 @@ export function AuthScreen() {
               {!googleReady && (
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     if (!googleClientId) {
-                      setError('Google Sign-In requires a Google OAuth Client ID in .env.');
+                      // Config may have failed to load earlier (API restarting) - retry once before erroring.
+                      try {
+                        const cfg = await apiFetch<{ enabled: boolean; clientId: string | null }>(
+                          '/auth/google/config',
+                          { skipAuth: true },
+                        );
+                        if (cfg.enabled && cfg.clientId) {
+                          setGoogleClientId(cfg.clientId);
+                          setError('Google Sign-In loaded. Click again in a second.');
+                          return;
+                        }
+                      } catch {
+                        // fall through to the message below
+                      }
+                      setError(
+                        'Google Sign-In is not available: the API has no GOOGLE_CLIENT_ID, or the API is unreachable at ' +
+                          (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1') +
+                          '.',
+                      );
                     } else {
                       setError('Google Sign-In script is still initializing. Please wait a second and retry.');
                     }

@@ -9,6 +9,7 @@ await esbuild.build({
     popup: 'src/popup/main.tsx',
     background: 'src/background/index.ts',
     content: 'src/content/index.ts',
+    'linkedin-inject': 'src/content/linkedin-inject.ts',
   },
   bundle: true,
   outdir: 'dist',

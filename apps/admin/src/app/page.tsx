@@ -18,7 +18,10 @@ import type { AuthTokensResponse, BillingCycle, PlanCode, UserSummary } from '@a
 import { ActivityLogPanel } from '@/components/activity-log-panel';
 import { AdminShell, type AdminNavTab } from '@/components/admin-shell';
 import { AdminAtsSyncPanel } from '@/components/ats-sync-panel';
+import { PaymentAnalyticsPanel, UserAnalyticsPanel } from '@/components/analytics-panels';
+import { AdminAuditLogPanel } from '@/components/audit-log-panel';
 import { AdminCareerPagesPanel } from '@/components/career-pages-panel';
+import { AdminCompaniesPanel } from '@/components/companies-panel';
 import { AdminJobBoardPanel } from '@/components/job-board-panel';
 import { AdminRecruitersPanel } from '@/components/recruiters-panel';
 import {
@@ -311,6 +314,7 @@ function AdminWorkspace({
 }) {
   const [tab, setTab] = useState<AdminNavTab>('overview');
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
+  const [recruiterToOpen, setRecruiterToOpen] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [overview, setOverview] = useState<GodViewOverview | null>(null);
@@ -500,9 +504,17 @@ function AdminWorkspace({
         ? 'Account dossier, Web vs Extension surface telemetry, and controls'
         : 'Keyset cursor pagination + trigram search built for 10L+ users',
     },
+    'user-analytics': {
+      title: 'User Analytics',
+      subtitle: 'Sign-ups, active users, plans and the activation funnel',
+    },
     recruiters: {
-      title: 'Recruiters & Startup Applications',
-      subtitle: 'Dedicated directory of company recruiters, posted roles, and all candidate applications',
+      title: 'Recruiters & Applications',
+      subtitle: 'Manage recruiter accounts and jobs; applications open per recruiter, one candidate at a time',
+    },
+    companies: {
+      title: 'Companies',
+      subtitle: 'Every hiring company with its jobs, recruiters and applications; hide jobs or suspend recruiters',
     },
     jobs: {
       title: 'Job Board Directory',
@@ -519,6 +531,10 @@ function AdminWorkspace({
     payments: {
       title: 'Payments & Plans',
       subtitle: 'Cursor-paginated INR revenue ledger and manual grants',
+    },
+    'payment-analytics': {
+      title: 'Payment Analytics',
+      subtitle: 'Revenue, success rate, subscriptions and failures',
     },
     activity: {
       title: 'Activity Log',
@@ -1169,9 +1185,27 @@ function AdminWorkspace({
 
       {/* TAB: ACTIVITY LOG */}
       {tab === 'activity' && (
-        <ActivityLogPanel
-          onSelectUser={(uid) => openUserInWorkspace(uid)}
+        <>
+          <ActivityLogPanel
+            onSelectUser={(uid) => openUserInWorkspace(uid)}
+            refreshSignal={refreshTick}
+          />
+          <AdminAuditLogPanel refreshSignal={refreshTick} />
+        </>
+      )}
+
+      {/* TAB: USER / PAYMENT ANALYTICS */}
+      {tab === 'user-analytics' && <UserAnalyticsPanel refreshSignal={refreshTick} />}
+      {tab === 'payment-analytics' && <PaymentAnalyticsPanel refreshSignal={refreshTick} />}
+
+      {/* TAB: COMPANIES */}
+      {tab === 'companies' && (
+        <AdminCompaniesPanel
           refreshSignal={refreshTick}
+          onOpenRecruiter={(id) => {
+            setRecruiterToOpen(id);
+            handleSelectTab('recruiters');
+          }}
         />
       )}
 
@@ -1179,6 +1213,7 @@ function AdminWorkspace({
       {tab === 'recruiters' && (
         <AdminRecruitersPanel
           refreshSignal={refreshTick}
+          openRecruiterId={recruiterToOpen}
           onSelectUser={(uid) => openUserInWorkspace(uid)}
         />
       )}

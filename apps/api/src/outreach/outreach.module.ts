@@ -15,6 +15,7 @@ import {
   Res,
   ServiceUnavailableException,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
@@ -26,7 +27,10 @@ import type { OutreachChannel, OutreachTone } from '../ai/ai-provider';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { decryptSecret, encryptSecret } from '../common/ai-keys.util';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
+import { guardAiOutput, looksLikePromptLeak, sanitizeUntrusted, wrapUntrusted } from '../common/ai-guard';
+import { MockAIProvider } from '../ai/ai-provider';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
+import { jwtAccessSecret } from '../common/security';
 import { PrismaService } from '../prisma/prisma.module';
 import { ProfilesModule, ProfilesService } from '../profiles/profiles.module';
 import { LocalStorageService } from '../storage/storage.module';
@@ -44,7 +48,7 @@ export function isValidEmail(value: string): boolean {
 }
 
 function stateSecret(): string {
-  return process.env.JWT_ACCESS_SECRET || 'applypilot_dev_access_secret_change_me';
+  return jwtAccessSecret();
 }
 
 /** Signed, short-lived OAuth `state` so the public callback can trust which user is connecting. */
@@ -378,22 +382,37 @@ export class OutreachService {
       select: { id: true, fileName: true, parsedText: true, parsedData: true },
     });
     const provider = await this.ai.getProviderForUser(userId);
-    const result = await provider.generateOutreach({
+    // Everything the user pasted or read off a page is untrusted: strip instruction-like text and fence it as data.
+    const oneLine = (v?: string) => sanitizeUntrusted(v, 120).text.replace(/s+/g, ' ') || undefined;
+    const params = {
       channel: input.channel as OutreachChannel,
       tone: input.tone as OutreachTone,
       profile,
       resumeText: resume?.parsedText,
       resumeData: resume?.parsedData ?? undefined,
-      conversation: input.conversation,
+      conversation: input.conversation?.map((m) => ({ from: m.from, text: sanitizeUntrusted(m.text, 1200).text })),
       variant: input.variant,
       maxChars: input.maxChars,
-      recruiterName: input.recruiterName,
-      company: input.company,
-      roleTitle: input.roleTitle,
-      context: input.context,
+      recruiterName: oneLine(input.recruiterName),
+      company: oneLine(input.company),
+      roleTitle: oneLine(input.roleTitle),
+      context: input.context ? wrapUntrusted('pasted_context', input.context, 6000) : undefined,
       contextKind: input.contextKind,
-      senderNote: input.senderNote,
-    });
+      senderNote: input.senderNote ? sanitizeUntrusted(input.senderNote, 400).text : undefined,
+    };
+    let result = await provider.generateOutreach(params);
+    // Output guard: no secrets / HTML / foreign links, and never a leaked system prompt. A bad draft is replaced
+    // with the deterministic template, which only contains the candidate's own facts.
+    const allowedUrls = [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
+    const cleanBody = guardAiOutput(result.data.body, { allowedUrls, maxLen: 4000 });
+    if (!cleanBody || looksLikePromptLeak(result.data.body) || looksLikePromptLeak(result.data.subject || '')) {
+      result = await new MockAIProvider().generateOutreach(params);
+    } else {
+      result = {
+        ...result,
+        data: { subject: guardAiOutput(result.data.subject || '', { maxLen: 200 }).replace(/s+/g, ' '), body: cleanBody },
+      };
+    }
     return {
       channel: input.channel,
       subject: result.data.subject,
@@ -681,7 +700,7 @@ export class OutreachController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
   @Delete(':id')
-  remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  remove(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.outreach.remove(user.userId, id);
   }
 }

@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Briefcase,
   Building2,
   CreditCard,
@@ -14,6 +15,8 @@ import {
   Menu,
   RefreshCw,
   Shield,
+  Store,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
@@ -23,11 +26,14 @@ import { ActionButton, cn } from './ui';
 export type AdminNavTab =
   | 'overview'
   | 'users'
+  | 'user-analytics'
   | 'recruiters'
+  | 'companies'
   | 'jobs'
   | 'sync'
   | 'career-pages'
   | 'payments'
+  | 'payment-analytics'
   | 'activity';
 
 interface AdminShellProps {
@@ -70,11 +76,14 @@ export function AdminShell({
   }> = [
     { id: 'overview', label: 'Overview', icon: LayoutGrid },
     { id: 'users', label: 'Users', icon: Users, badge: userCount },
+    { id: 'user-analytics', label: 'User Analytics', icon: BarChart3 },
     { id: 'recruiters', label: 'Recruiters & Apps', icon: Building2 },
+    { id: 'companies', label: 'Companies', icon: Store },
     { id: 'jobs', label: 'Job Board', icon: Briefcase, badge: jobCount },
     { id: 'sync', label: 'ATS Sync', icon: DownloadCloud },
     { id: 'career-pages', label: 'Career Pages', icon: Globe },
     { id: 'payments', label: 'Payments & Plans', icon: CreditCard, badge: paymentCount },
+    { id: 'payment-analytics', label: 'Payment Analytics', icon: TrendingUp },
     { id: 'activity', label: 'Activity Log', icon: Activity },
   ];
 

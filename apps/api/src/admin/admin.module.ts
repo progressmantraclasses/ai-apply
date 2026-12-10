@@ -1,6 +1,8 @@
 import {
   BadRequestException,
   Body,
+  ParseUUIDPipe,
+  UseInterceptors,
   Controller,
   Delete,
   Get,
@@ -14,6 +16,10 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import { z } from 'zod';
+import { AdminAuditInterceptor } from './admin-audit.interceptor';
+import { AdminInsightsController } from './admin-insights.controller';
+import { AdminAuditService, AdminInsightsService } from './admin-insights.service';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Prisma } from '@prisma/client';
 import type { BillingCycle, PlanCode } from '@applypilot/shared-types';
@@ -95,6 +101,19 @@ function decodeCursor(raw?: string): KeysetCursor | null {
     return null;
   }
 }
+
+const APPLICATION_STATUSES = new Set([
+  'SAVED',
+  'SHORTLISTED',
+  'READY_TO_APPLY',
+  'AWAITING_APPROVAL',
+  'APPLIED',
+  'INTERVIEW',
+  'ASSESSMENT',
+  'REJECTED',
+  'OFFER',
+  'WITHDRAWN',
+]);
 
 function clampLimit(raw?: string | number, fallback = 25, max = 100): number {
   const num = Number(raw);
@@ -1749,6 +1768,7 @@ export class AdminService {
         createdAt: true,
         recruiterJobs: {
           orderBy: { createdAt: 'desc' },
+          take: 100,
           include: {
             _count: { select: { applications: true, automationSessions: true } },
           },
@@ -1757,78 +1777,86 @@ export class AdminService {
     });
     if (!recruiter) throw new NotFoundException('Recruiter not found');
 
-    const recentApplications = await this.prisma.application.findMany({
-      where: { job: { recruiterUserId: recruiterId } },
-      orderBy: { createdAt: 'desc' },
-      take: 60,
-      include: {
-        user: { select: { id: true, email: true, displayName: true } },
-        job: { select: { id: true, title: true, companyName: true, salaryMin: true, applicationMode: true } },
-        profile: {
-          select: {
-            fullName: true,
-            email: true,
-            phone: true,
-            location: true,
-            currentDesignation: true,
-            experienceYears: true,
-            linkedinUrl: true,
-            githubUrl: true,
-            portfolioUrl: true,
-            profileSkills: { include: { skill: { select: { name: true } } } },
-          },
+    // Candidate details are NOT bundled here: only counts and the latest few, without contact data or answers.
+    // A single application's full details are opened on demand (and logged) via recruiter-applications/:id.
+    const [statusCounts, latest] = await Promise.all([
+      this.prisma.application.groupBy({
+        by: ['status'],
+        where: { job: { recruiterUserId: recruiterId } },
+        _count: { _all: true },
+      }),
+      this.prisma.application.findMany({
+        where: { job: { recruiterUserId: recruiterId } },
+        orderBy: { createdAt: 'desc' },
+        take: 10,
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
+          profile: { select: { fullName: true } },
+          job: { select: { id: true, title: true, companyName: true } },
         },
-        resume: { select: { id: true, fileName: true, fileType: true } },
-        answers: {
-          orderBy: { createdAt: 'asc' },
-          select: { id: true, question: true, questionType: true, answer: true },
-        },
-      },
-    });
+      }),
+    ]);
 
     return {
       recruiter,
-      recentApplications,
+      applicationStats: statusCounts.map((s) => ({ status: s.status, count: s._count._all })),
+      recentApplications: latest,
     };
   }
 
+  /**
+   * Applications are personal data, so they are never listed all at once: the admin must scope the list to one
+   * recruiter or one company, results are paged, and only non-sensitive summary fields are returned. Contact
+   * details, answers and resume are opened one application at a time through recruiter-applications/:id.
+   */
   async listRecruiterApplications(params: {
     page?: number | string;
     limit?: number | string;
     q?: string;
     status?: string;
     recruiterId?: string;
+    company?: string;
     domain?: string;
   }) {
     const started = Date.now();
-    const page = Math.max(1, Number(params.page || 1));
-    const limit = clampLimit(params.limit, 20, 50);
-    const q = params.q?.trim();
+    const page = Math.max(1, Math.floor(Number(params.page) || 1));
+    const limit = clampLimit(params.limit, 10, 25);
+    const q = params.q?.trim().slice(0, 120);
     const status = params.status?.trim().toUpperCase();
     const recruiterId = params.recruiterId?.trim();
-    const domain = params.domain?.trim().toLowerCase();
+    const company = params.company?.trim().slice(0, 200);
+    const domain = params.domain?.trim().toLowerCase().slice(0, 200);
 
-    const conditions: Prisma.ApplicationWhereInput[] = [
-      { job: { recruiterUserId: { not: null } } },
-    ];
-    if (recruiterId) {
-      conditions.push({ job: { recruiterUserId: recruiterId } });
+    if (!recruiterId && !company && !domain) {
+      return {
+        items: [],
+        total: 0,
+        page,
+        limit,
+        totalPages: 1,
+        requiresScope: true,
+        message: 'Choose a recruiter or a company to view its applications.',
+        queryTimeMs: Date.now() - started,
+      };
     }
+
+    const conditions: Prisma.ApplicationWhereInput[] = [{ job: { recruiterUserId: { not: null } } }];
+    if (recruiterId) conditions.push({ job: { recruiterUserId: recruiterId } });
+    if (company) conditions.push({ job: { companyName: { equals: company, mode: 'insensitive' } } });
     if (domain) {
       conditions.push({ job: { recruiter: { companyDomain: { contains: domain, mode: 'insensitive' } } } });
     }
     if (status && status !== 'ALL') {
+      if (!APPLICATION_STATUSES.has(status)) throw new BadRequestException('Unknown application status.');
       conditions.push({ status: status as Prisma.EnumApplicationStatusFilter['equals'] });
     }
     if (q) {
       conditions.push({
         OR: [
           { profile: { fullName: { contains: q, mode: 'insensitive' } } },
-          { profile: { email: { contains: q, mode: 'insensitive' } } },
-          { user: { email: { contains: q, mode: 'insensitive' } } },
           { job: { title: { contains: q, mode: 'insensitive' } } },
-          { job: { companyName: { contains: q, mode: 'insensitive' } } },
-          { job: { recruiter: { email: { contains: q, mode: 'insensitive' } } } },
         ],
       });
     }
@@ -1840,41 +1868,18 @@ export class AdminService {
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
-        include: {
-          user: { select: { id: true, email: true, displayName: true } },
-          profile: {
-            select: {
-              fullName: true,
-              email: true,
-              phone: true,
-              location: true,
-              currentDesignation: true,
-              experienceYears: true,
-              linkedinUrl: true,
-              githubUrl: true,
-              profileSkills: {
-                take: 8,
-                include: { skill: { select: { name: true } } },
-              },
-            },
-          },
-          resume: { select: { id: true, fileName: true, fileType: true } },
-          answers: {
-            orderBy: { createdAt: 'asc' },
-            select: { id: true, question: true, questionType: true, answer: true },
-          },
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
+          submittedAt: true,
+          profile: { select: { fullName: true, currentDesignation: true } },
           job: {
             select: {
               id: true,
               title: true,
               companyName: true,
-              location: true,
-              salaryMin: true,
-              salaryMax: true,
-              applicationMode: true,
-              recruiter: {
-                select: { id: true, email: true, companyName: true, companyDomain: true },
-              },
+              recruiter: { select: { id: true, companyName: true } },
             },
           },
         },
@@ -1888,6 +1893,7 @@ export class AdminService {
       page,
       limit,
       totalPages: Math.max(1, Math.ceil(total / limit)),
+      requiresScope: false,
       queryTimeMs: Date.now() - started,
     };
   }
@@ -2384,6 +2390,7 @@ export class AdminService {
 @ApiTags('Admin')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, AdminGuard)
+@UseInterceptors(AdminAuditInterceptor)
 @Controller('admin')
 export class AdminController {
   constructor(private readonly adminService: AdminService) {}
@@ -2407,14 +2414,14 @@ export class AdminController {
   }
 
   @Get('users/:id')
-  getUserDossier(@Param('id') id: string) {
+  getUserDossier(@Param('id', ParseUUIDPipe) id: string) {
     return this.adminService.getUserDossier(id);
   }
 
   @Patch('users/:id')
   updateUser(
     @CurrentUser() admin: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(adminUpdateUserSchema))
     body: { isActive?: boolean; role?: 'USER' | 'RECRUITER' | 'ADMIN'; displayName?: string | null },
   ) {
@@ -2424,7 +2431,7 @@ export class AdminController {
   @Post('users/:id/grant-plan')
   grantPlan(
     @CurrentUser() admin: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(adminGrantPlanSchema))
     body: { planCode: PlanCode; billingCycle: BillingCycle; durationDays?: number; notes?: string },
   ) {
@@ -2496,13 +2503,13 @@ export class AdminController {
   }
 
   @Get('jobs/:id')
-  getJobDetail(@Param('id') id: string) {
+  getJobDetail(@Param('id', ParseUUIDPipe) id: string) {
     return this.adminService.getAdminJobDetail(id);
   }
 
   @Patch('jobs/:id')
   updateJob(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(adminUpdateJobSchema))
     body: Record<string, unknown>,
   ) {
@@ -2512,7 +2519,7 @@ export class AdminController {
   @Patch('jobs/:id/approval')
   approveJob(
     @CurrentUser() admin: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(adminJobApprovalSchema))
     body: { approvalStatus: 'APPROVED' | 'PENDING_APPROVAL' | 'REJECTED'; approvalNotes?: string | null; activateBoard?: boolean },
   ) {
@@ -2540,7 +2547,7 @@ export class AdminController {
   }
 
   @Delete('jobs/:id')
-  deleteJob(@Param('id') id: string) {
+  deleteJob(@Param('id', ParseUUIDPipe) id: string) {
     return this.adminService.deleteAdminJob(id);
   }
 
@@ -2617,7 +2624,7 @@ export class AdminController {
   }
 
   @Get('recruiters/:id')
-  getRecruiterDetail(@Param('id') id: string) {
+  getRecruiterDetail(@Param('id', ParseUUIDPipe) id: string) {
     return this.adminService.getAdminRecruiterDetail(id);
   }
 
@@ -2628,14 +2635,15 @@ export class AdminController {
     @Query('q') q?: string,
     @Query('status') status?: string,
     @Query('recruiterId') recruiterId?: string,
+    @Query('company') company?: string,
     @Query('domain') domain?: string,
   ) {
-    return this.adminService.listRecruiterApplications({ page, limit, q, status, recruiterId, domain });
+    return this.adminService.listRecruiterApplications({ page, limit, q, status, recruiterId, company, domain });
   }
 
   @Patch('recruiter-applications/:id/status')
   updateRecruiterAppStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(updateApplicationStatusSchema))
     body: { status: string },
   ) {
@@ -2648,7 +2656,7 @@ export class AdminController {
   }
 
   @Post('smtp/test')
-  testSmtp(@Body() body: { to: string }) {
+  testSmtp(@Body(new ZodValidationPipe(z.object({ to: z.string().email().max(254) }))) body: { to: string }) {
     return this.adminService.testSmtpDelivery(body?.to || '');
   }
 
@@ -2729,7 +2737,7 @@ export class AdminController {
 
   @Patch('career-pages/:id')
   updateCareerPage(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(updateCareerPageSchema))
     body: Record<string, unknown>,
   ) {
@@ -2737,25 +2745,25 @@ export class AdminController {
   }
 
   @Delete('career-pages/:id')
-  deleteCareerPage(@Param('id') id: string) {
+  deleteCareerPage(@Param('id', ParseUUIDPipe) id: string) {
     return this.adminService.deleteCareerPage(id);
   }
 
   @Post('career-pages/:id/test')
-  testSavedCareerPage(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+  testSavedCareerPage(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>) {
     return this.adminService.testSavedCareerPage(id, body as never);
   }
 
   @Post('career-pages/:id/sync')
-  syncSavedCareerPage(@Param('id') id: string, @Body() body: Record<string, unknown>) {
+  syncSavedCareerPage(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>) {
     return this.adminService.syncSavedCareerPage(id, body as never);
   }
 }
 
 @Module({
   imports: [JobsModule],
-  controllers: [AdminController],
-  providers: [AdminService, AdminGuard],
+  controllers: [AdminController, AdminInsightsController],
+  providers: [AdminService, AdminGuard, AdminInsightsService, AdminAuditService, AdminAuditInterceptor],
   exports: [AdminService],
 })
 export class AdminModule {}

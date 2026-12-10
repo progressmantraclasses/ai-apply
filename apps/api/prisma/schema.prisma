@@ -700,3 +700,22 @@ model OutreachMessage {
   @@index([userId, recipientEmail])
   @@map("outreach_messages")
 }
+
+/// Every state-changing or sensitive-read action an admin takes. Kept without a User relation on purpose: the
+/// trail must survive even if the admin (or the target) is later deleted.
+model AdminAuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  adminId    String   @map("admin_id") @db.Uuid
+  adminEmail String   @map("admin_email")
+  action     String
+  targetType String?  @map("target_type")
+  targetId   String?  @map("target_id")
+  metadata   Json?    @db.JsonB
+  ip         String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt(sort: Desc)])
+  @@index([adminId, createdAt(sort: Desc)])
+  @@index([action, createdAt(sort: Desc)])
+  @@map("admin_audit_logs")
+}

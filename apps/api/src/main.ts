@@ -17,11 +17,21 @@ async function bootstrap() {
   app.enableShutdownHooks();
   app.use(json({ limit: process.env.JSON_BODY_LIMIT || '1mb' }));
   app.use(urlencoded({ extended: true, limit: '1mb' }));
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    if (!req.path.startsWith('/api/docs')) {
+      // The API only returns JSON / files: it never needs to run scripts or be framed.
+      res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+      // Authenticated responses must never be stored by browsers or shared proxies.
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Pragma', 'no-cache');
+    }
     next();
   });
 
@@ -37,9 +47,23 @@ async function bootstrap() {
         'http://127.0.0.1:3001',
       ];
 
+  // Only the ApplyPilot extension may call the API from a chrome-extension:// origin. Set EXTENSION_IDS (comma
+  // separated) in production; without it any extension is accepted (development convenience) and a warning is logged.
+  const extensionIds = (process.env.EXTENSION_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (!extensionIds.length && process.env.NODE_ENV === 'production') {
+    logger.warn('EXTENSION_IDS is not set: any browser extension can call this API. Set it to the ApplyPilot extension id.');
+  }
+  const isAllowedExtension = (origin: string) => {
+    if (!origin.startsWith('chrome-extension://')) return false;
+    return extensionIds.length === 0 || extensionIds.includes(origin.slice('chrome-extension://'.length));
+  };
+
   app.enableCors({
     origin: (origin, callback) => {
-      if (!origin || corsOrigin.includes(origin) || origin.startsWith('chrome-extension://')) {
+      if (!origin || corsOrigin.includes(origin) || isAllowedExtension(origin)) {
         callback(null, true);
       } else {
         callback(null, false);

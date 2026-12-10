@@ -35,4 +35,5 @@ COPY --from=builder /app/apps/web/.next/standalone ./
 COPY --from=builder /app/apps/web/.next/static ./apps/web/.next/static
 
 EXPOSE 3000
+USER node
 CMD ["node", "apps/web/server.js"]

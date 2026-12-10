@@ -13,6 +13,7 @@ import {
   Post,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Prisma } from '@prisma/client';
@@ -716,7 +717,7 @@ export class RecruiterController {
   @Patch('jobs/:id')
   updateJob(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(recruiterUpdateJobSchema))
     body: Record<string, unknown>,
   ) {
@@ -724,19 +725,19 @@ export class RecruiterController {
   }
 
   @Delete('jobs/:id')
-  deleteJob(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  deleteJob(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.recruiterService.deleteJob(user.userId, id);
   }
 
   @Get('jobs/:id/applicants')
-  getApplicants(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  getApplicants(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.recruiterService.getJobApplicants(user.userId, id);
   }
 
   @Patch('applications/:id/status')
   updateApplicantStatus(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(updateApplicationStatusSchema))
     body: { status: string },
   ) {

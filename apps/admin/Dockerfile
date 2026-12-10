@@ -31,4 +31,5 @@ COPY --from=builder /app/apps/admin/.next/standalone ./
 COPY --from=builder /app/apps/admin/.next/static ./apps/admin/.next/static
 
 EXPOSE 3001
+USER node
 CMD ["node", "apps/admin/server.js"]

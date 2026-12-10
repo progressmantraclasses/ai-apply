@@ -10,6 +10,7 @@ import {
   Post,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
@@ -242,7 +243,7 @@ export class MatchingController {
   @Post('analyze/:jobId')
   analyze(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('jobId') jobId: string,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
     @Body() body: { profileId?: string },
   ) {
     return this.matchingService.analyzeJobForUser(user.userId, jobId, body?.profileId);

@@ -1,3 +1,5 @@
+import { z } from 'zod';
+import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import {
   BadRequestException,
   Body,
@@ -228,6 +230,31 @@ export class ATSService {
   }
 }
 
+const urlBodySchema = z.object({ url: z.string().url().max(2048) });
+const autofillSchema = z.object({
+  url: z.string().url().max(2048),
+  profileId: z.string().uuid().optional(),
+  resumeId: z.string().uuid().optional(),
+  fields: z.array(z.any()).max(300).optional(),
+  jobId: z.string().uuid().optional(),
+});
+const validateSchema = z.object({
+  fields: z
+    .array(z.object({ label: z.string().max(400), required: z.boolean(), value: z.union([z.string().max(5000), z.boolean()]).optional() }))
+    .max(300)
+    .default([]),
+});
+const submitSchema = z.object({
+  applicationId: z.string().uuid().optional(),
+  jobId: z.string().uuid(),
+  profileId: z.string().uuid(),
+  resumeId: z.string().uuid().nullable().optional(),
+  platform: z.string().max(40),
+  explicitUserApproval: z.boolean(),
+  externalApplicationId: z.string().max(200).optional(),
+});
+
+
 @ApiTags('ATS')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
@@ -241,19 +268,19 @@ export class ATSController {
   }
 
   @Post('detect')
-  detect(@Body() body: { url: string }) {
+  detect(@Body(new ZodValidationPipe(urlBodySchema)) body: { url: string }) {
     return this.atsService.detect(body.url);
   }
 
   @Post('extract-job')
-  extractJob(@Body() body: { url: string }) {
+  extractJob(@Body(new ZodValidationPipe(urlBodySchema)) body: { url: string }) {
     return this.atsService.extractJob(body.url);
   }
 
   @Post('autofill')
   autofill(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
+    @Body(new ZodValidationPipe(autofillSchema))
     body: {
       url: string;
       profileId?: string;
@@ -266,14 +293,17 @@ export class ATSController {
   }
 
   @Post('validate')
-  validate(@Body() body: { fields: Array<{ label: string; required: boolean; value?: string | boolean }> }) {
+  validate(
+    @Body(new ZodValidationPipe(validateSchema))
+    body: { fields: Array<{ label: string; required: boolean; value?: string | boolean }> },
+  ) {
     return this.atsService.validateFields(body.fields ?? []);
   }
 
   @Post('submit')
   submit(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
+    @Body(new ZodValidationPipe(submitSchema))
     body: {
       applicationId?: string;
       jobId: string;

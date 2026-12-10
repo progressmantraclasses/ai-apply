@@ -1,12 +1,16 @@
-import { Body, Controller, Injectable, Module, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Injectable, Module, Post, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
 import type { CandidateProfileDto, FormField } from '@applypilot/shared-types';
 import { generateAnswerSchema } from '@applypilot/validation';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { type DecryptedAiKeys, extractDecryptedAiKeys } from '../common/ai-keys.util';
+import { guardAiOutput, sanitizeUntrusted, wrapUntrusted } from '../common/ai-guard';
+import { assertPublicHttpUrl, isSafeProviderBaseUrl } from '../common/security';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
+import { z } from 'zod';
 import { PrismaService } from '../prisma/prisma.module';
 import { ProfilesModule, ProfilesService } from '../profiles/profiles.module';
 import {
@@ -18,6 +22,19 @@ import {
   NvidiaAIProvider,
   OpenAICompatibleProvider,
 } from './ai-provider';
+
+const profileUrls = (profile: CandidateProfileDto): string[] =>
+  [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
+
+/** Form labels / options come from third-party pages: clean them and cap how many we send to the model. */
+function cleanFormFields(fields: FormField[] | undefined): FormField[] {
+  return (fields ?? []).slice(0, 150).map((f) => ({
+    ...f,
+    label: sanitizeUntrusted(f.label, 200).text,
+    placeholder: f.placeholder ? sanitizeUntrusted(f.placeholder, 120).text : f.placeholder,
+    options: f.options?.slice(0, 200).map((o) => sanitizeUntrusted(o, 200).text),
+  }));
+}
 
 @Injectable()
 export class AIService {
@@ -40,7 +57,9 @@ export class AIService {
     const nvidia = new NvidiaAIProvider(nvidiaKey, userKeys?.nvidiaModel || undefined);
     const openai = new OpenAICompatibleProvider(
       openaiKey,
-      userKeys?.openaiBaseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+      (isSafeProviderBaseUrl(userKeys?.openaiBaseUrl) ? userKeys?.openaiBaseUrl : '') ||
+        process.env.OPENAI_BASE_URL ||
+        'https://api.openai.com/v1',
       'openai',
       userKeys?.openaiModel || undefined,
     );
@@ -82,6 +101,13 @@ export class AIService {
   ) {
     const settings = await this.prisma.userSetting.findUnique({ where: { userId } });
     const saved = extractDecryptedAiKeys(settings?.preferences);
+    const requestedBase = input.baseUrl?.trim();
+    if (requestedBase) {
+      if (!isSafeProviderBaseUrl(requestedBase)) {
+        throw new BadRequestException('Custom API base URL must be a public https:// address.');
+      }
+      await assertPublicHttpUrl(requestedBase);
+    }
     let instance: AIProvider;
     if (input.provider === 'gemini') {
       instance = new GeminiAIProvider(input.apiKey?.trim() || saved.geminiApiKey || '', input.model || saved.geminiModel);
@@ -92,7 +118,7 @@ export class AIService {
     } else {
       instance = new OpenAICompatibleProvider(
         input.apiKey?.trim() || saved.openaiApiKey || '',
-        input.baseUrl?.trim() || saved.openaiBaseUrl || 'https://api.openai.com/v1',
+        requestedBase || (isSafeProviderBaseUrl(saved.openaiBaseUrl) ? saved.openaiBaseUrl : '') || 'https://api.openai.com/v1',
         'openai',
         input.model || saved.openaiModel,
       );
@@ -180,13 +206,19 @@ export class AIService {
     }
 
     const result = await provider.generateAnswer({
-      question: input.question,
+      question: sanitizeUntrusted(input.question, 1500).text,
       profile,
       resumeText: defaultResume?.parsedText,
-      jobTitle,
-      companyName,
-      jobDescription,
+      jobTitle: sanitizeUntrusted(jobTitle, 200).text || undefined,
+      companyName: sanitizeUntrusted(companyName, 200).text || undefined,
+      jobDescription: wrapUntrusted('job_description', jobDescription, 8000) || undefined,
     });
+    result.data = {
+      ...result.data,
+      suggestedAnswer: result.data.suggestedAnswer
+        ? guardAiOutput(result.data.suggestedAnswer, { allowedUrls: profileUrls(profile), maxLen: 4000 }) || null
+        : null,
+    };
 
     await this.logGeneration({
       userId,
@@ -226,14 +258,23 @@ export class AIService {
       : await this.prisma.resume.findFirst({ where: { userId, isDefault: true }, select: { parsedText: true } });
 
     const result = await provider.mapFullForm({
-      fields: input.fields,
+      fields: cleanFormFields(input.fields),
       profile,
       resumeText: resume?.parsedText,
-      screenText: input.screenText,
-      jobTitle: input.jobTitle,
-      companyName: input.companyName,
-      jobDescription: input.jobDescription,
+      screenText: wrapUntrusted('page_text', input.screenText, 4500) || undefined,
+      jobTitle: sanitizeUntrusted(input.jobTitle, 200).text || undefined,
+      companyName: sanitizeUntrusted(input.companyName, 200).text || undefined,
+      jobDescription: wrapUntrusted('job_description', input.jobDescription, 8000) || undefined,
     });
+    result.data = {
+      ...result.data,
+      mappedValues: Object.fromEntries(
+        Object.entries(result.data.mappedValues ?? {}).map(([k, v]) => [
+          k,
+          typeof v === 'string' ? guardAiOutput(v, { allowedUrls: profileUrls(profile), maxLen: 3000 }) : v,
+        ]),
+      ) as Record<string, string>,
+    };
 
     await this.logGeneration({
       userId,
@@ -271,9 +312,9 @@ export class AIService {
     });
 
     const result = await provider.selectBestOption({
-      label: input.label,
-      desiredValue: input.desiredValue,
-      options: input.options,
+      label: sanitizeUntrusted(input.label, 200).text,
+      desiredValue: sanitizeUntrusted(input.desiredValue, 200).text,
+      options: (input.options ?? []).slice(0, 200).map((o) => sanitizeUntrusted(o, 200).text),
       profile,
       resumeText: defaultResume?.parsedText,
     });
@@ -287,7 +328,7 @@ export class AIService {
 
   async analyzeJob(userId: string, description: string) {
     const provider = await this.getProviderForUser(userId);
-    const res = await provider.analyzeJob(description);
+    const res = await provider.analyzeJob(wrapUntrusted('job_description', description, 12000));
     await this.logGeneration({
       userId,
       provider: res.provider,
@@ -301,7 +342,7 @@ export class AIService {
 
   async parseResume(userId: string, text: string) {
     const provider = await this.getProviderForUser(userId);
-    const res = await provider.parseResumeText(text);
+    const res = await provider.parseResumeText(sanitizeUntrusted(text, 30000).text);
     await this.logGeneration({
       userId,
       provider: res.provider,
@@ -314,9 +355,56 @@ export class AIService {
   }
 }
 
+const uuid = z.string().uuid();
+const fieldSchema = z
+  .object({
+    id: z.string().max(300),
+    name: z.string().max(300).optional(),
+    label: z.string().max(400),
+    type: z.string().max(40),
+    required: z.boolean().optional(),
+    placeholder: z.string().max(300).optional(),
+    options: z.array(z.string().max(300)).max(300).optional(),
+    semanticKey: z.string().max(80).optional(),
+    selectorHint: z.string().max(500).optional(),
+  })
+  .passthrough();
+const fillFormSchema = z.object({
+  profileId: uuid,
+  resumeId: uuid.optional(),
+  jobId: uuid.optional(),
+  fields: z.array(fieldSchema).max(200),
+  screenText: z.string().max(20000).optional(),
+  jobTitle: z.string().max(300).optional(),
+  companyName: z.string().max(300).optional(),
+  jobDescription: z.string().max(30000).optional(),
+});
+const selectOptionSchema = z.object({
+  profileId: uuid.optional(),
+  label: z.string().max(400),
+  desiredValue: z.string().max(400).default(''),
+  options: z.array(z.string().max(300)).max(300),
+});
+const textSchema = (key: string, max: number) => z.object({ [key]: z.string().max(max).default('') });
+const matchJobSchema = z.object({
+  jobTitle: z.string().max(300),
+  companyName: z.string().max(300),
+  matchScore: z.number().min(0).max(100),
+  matchedSkills: z.array(z.string().max(80)).max(60),
+  missingSkills: z.array(z.string().max(80)).max(60),
+});
+const testKeySchema = z.object({
+  provider: z.enum(['gemini', 'groq', 'nvidia', 'openai']),
+  apiKey: z.string().max(400).optional(),
+  model: z.string().max(120).optional(),
+  baseUrl: z.string().max(300).optional(),
+});
+
 @ApiTags('AI')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
+// Every AI call costs money and is a prompt-injection surface: cap how fast one client can use them.
+@Throttle({ default: { limit: 40, ttl: 60_000 } })
 @Controller('ai')
 export class AIController {
   constructor(private readonly aiService: AIService) {}
@@ -339,7 +427,7 @@ export class AIController {
   @Post('fill-form')
   fillForm(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
+    @Body(new ZodValidationPipe(fillFormSchema))
     body: {
       profileId: string;
       resumeId?: string;
@@ -357,7 +445,7 @@ export class AIController {
   @Post('select-option')
   selectOption(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
+    @Body(new ZodValidationPipe(selectOptionSchema))
     body: {
       profileId?: string;
       label: string;
@@ -369,19 +457,25 @@ export class AIController {
   }
 
   @Post('analyze-job')
-  analyzeJob(@CurrentUser() user: AuthenticatedUser, @Body() body: { description: string }) {
+  analyzeJob(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(textSchema('description', 30000))) body: { description: string },
+  ) {
     return this.aiService.analyzeJob(user.userId, body.description || '');
   }
 
   @Post('parse-resume')
-  parseResume(@CurrentUser() user: AuthenticatedUser, @Body() body: { text: string }) {
+  parseResume(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(textSchema('text', 60000))) body: { text: string },
+  ) {
     return this.aiService.parseResume(user.userId, body.text || '');
   }
 
   @Post('match-job')
   async matchJobSummary(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
+    @Body(new ZodValidationPipe(matchJobSchema))
     body: {
       jobTitle: string;
       companyName: string;
@@ -398,7 +492,7 @@ export class AIController {
   @Post('test-key')
   testKey(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
+    @Body(new ZodValidationPipe(testKeySchema))
     body: {
       provider: 'gemini' | 'groq' | 'nvidia' | 'openai';
       apiKey?: string;

@@ -11,6 +11,7 @@ import {
   Post,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { ApplicationStatus, Prisma } from '@prisma/client';
@@ -336,14 +337,14 @@ export class ApplicationsController {
   }
 
   @Get(':id')
-  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.applicationsService.getById(user.userId, id);
   }
 
   @Patch(':id/status')
   updateStatus(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(updateApplicationStatusSchema))
     body: {
       status: ApplicationStatus;
@@ -358,14 +359,14 @@ export class ApplicationsController {
   }
 
   @Get(':id/events')
-  getEvents(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  getEvents(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.applicationsService.getEvents(user.userId, id);
   }
 
   @Post(':id/answers')
   saveAnswers(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(saveApplicationAnswersSchema))
     body: {
       answers: Array<{

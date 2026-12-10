@@ -11,6 +11,7 @@ import {
   Post,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JobSourceType, Prisma } from '@prisma/client';
@@ -1072,7 +1073,7 @@ export class JobsController {
   }
 
   @Get(':id')
-  getOne(@Param('id') id: string) {
+  getOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.jobsService.getById(id);
   }
 
@@ -1104,7 +1105,7 @@ export class JobsController {
   @Post(':id/apply-on-platform')
   applyOnPlatform(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(applyOnPlatformSchema))
     body?: {
       answers?: Array<{

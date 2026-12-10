@@ -1,4 +1,4 @@
-import { Controller, Get, Injectable, Module, Param, Patch, UseGuards } from '@nestjs/common';
+import { Controller, Get, Injectable, Module, Param, Patch, UseGuards, ParseUUIDPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
@@ -37,7 +37,7 @@ export class NotificationsController {
   }
 
   @Patch(':id/read')
-  markRead(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  markRead(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.service.markRead(user.userId, id);
   }
 }

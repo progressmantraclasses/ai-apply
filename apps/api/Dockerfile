@@ -20,7 +20,7 @@ RUN npm run build --workspace=@applypilot/api
 
 FROM node:22-alpine AS runner
 WORKDIR /app
-RUN apk add --no-cache openssl
+RUN apk add --no-cache openssl su-exec
 ENV NODE_ENV=production
 
 COPY --from=builder /app/package.json /app/tsconfig.base.json ./
@@ -30,7 +30,10 @@ COPY --from=builder /app/apps/api/package.json /app/apps/api/tsconfig.json ./app
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma ./apps/api/prisma
 
-RUN mkdir -p /app/uploads
+RUN mkdir -p /app/uploads && chown -R node:node /app/uploads
+COPY apps/api/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh
+ENTRYPOINT ["docker-entrypoint.sh"]
 
 EXPOSE 4000
 # Migrations must use a DIRECT Postgres URL (not PgBouncer); replicas race safely via Prisma advisory lock.

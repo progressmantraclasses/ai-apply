@@ -1,3 +1,4 @@
+import { safeFetch } from '../common/security';
 import { BadRequestException, Injectable, Logger, Module } from '@nestjs/common';
 import {
   ADMIN_SYNC_ROLE_PRESETS,
@@ -661,7 +662,7 @@ export class JobSourcesService {
     }
 
     const platform = (platformOverride || meta.detectedPlatform || 'CUSTOM_CAREER_URL').toUpperCase();
-    const res = await fetch(careerUrl.trim(), {
+    const res = await safeFetch(careerUrl.trim(), {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ApplyPilot-Scraper/1.0)' },
       signal: AbortSignal.timeout(12000),
     });
@@ -722,7 +723,7 @@ export class JobSourcesService {
     }
 
     try {
-      const res = await fetch(url, {
+      const res = await safeFetch(url, {
         headers: { 'User-Agent': 'ApplyPilot-ATS-Sync/1.0' },
         signal: AbortSignal.timeout(12000),
       });
@@ -1221,7 +1222,7 @@ export class JobSourcesService {
 
     if (sourcePlatform !== 'LINKEDIN') {
       try {
-        const res = await fetch(url, {
+        const res = await safeFetch(url, {
           headers: { 'User-Agent': 'ApplyPilot-JobImporter/1.0' },
           signal: AbortSignal.timeout(5000),
         });

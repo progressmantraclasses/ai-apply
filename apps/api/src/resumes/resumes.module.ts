@@ -15,6 +15,7 @@ import {
   UploadedFile,
   UseGuards,
   UseInterceptors,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -64,10 +65,16 @@ export class ResumesService {
 
     const ext = path.extname(file.originalname).toLowerCase();
     const allowedExt = (ALLOWED_RESUME_EXTENSIONS as readonly string[]).includes(ext);
-    const allowedMime = (ALLOWED_RESUME_MIME_TYPES as readonly string[]).includes(file.mimetype);
 
-    if (!allowedExt && !allowedMime) {
+    if (!allowedExt) {
       throw new BadRequestException('Only PDF and DOCX resume files are supported');
+    }
+    // The name and MIME type come from the client and can lie: check the file's real signature too.
+    const head = file.buffer?.subarray(0, 5).toString('latin1') ?? '';
+    const isPdf = head.startsWith('%PDF-');
+    const isZip = head.startsWith('PK\u0003\u0004'); // .docx is a zip container
+    if ((ext === '.pdf' && !isPdf) || (ext === '.docx' && !isZip)) {
+      throw new BadRequestException('The file content does not match its type. Upload a real PDF or DOCX.');
     }
 
     const maxBytes = Number(process.env.MAX_RESUME_SIZE_MB || 10) * 1024 * 1024;
@@ -230,14 +237,14 @@ export class ResumesController {
   }
 
   @Get(':id')
-  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.resumesService.getById(user.userId, id);
   }
 
   @Get(':id/file')
   async downloadFile(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Res() res: Response,
   ) {
     const { resume, buffer } = await this.resumesService.getFileBuffer(user.userId, id);
@@ -253,19 +260,19 @@ export class ResumesController {
   @Patch(':id')
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: { isDefault?: boolean; profileId?: string | null; fileName?: string },
   ) {
     return this.resumesService.updateMeta(user.userId, id, body);
   }
 
   @Delete(':id')
-  remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  remove(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.resumesService.remove(user.userId, id);
   }
 
   @Post(':id/parse')
-  parse(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  parse(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.resumesService.parseResume(user.userId, id);
   }
 }

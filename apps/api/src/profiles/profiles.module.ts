@@ -11,6 +11,7 @@ import {
   Patch,
   Post,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { formatDateParts, parseFlexibleDate } from '@applypilot/ats-adapters';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -331,21 +332,21 @@ export class ProfilesController {
   }
 
   @Get(':id')
-  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.profilesService.getById(user.userId, id);
   }
 
   @Patch(':id')
   update(
     @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body(new ZodValidationPipe(updateProfileSchema)) body: ProfileUpsertPayload,
   ) {
     return this.profilesService.update(user.userId, id, body);
   }
 
   @Delete(':id')
-  remove(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
+  remove(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.profilesService.remove(user.userId, id);
   }
 }

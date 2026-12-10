@@ -15,6 +15,7 @@ import { extractEmailDomain, isCompanyWorkEmail } from '@applypilot/config';
 import { sanitizeSettingsForClient } from '../common/ai-keys.util';
 import { MailerService, type MailDeliveryDriver } from '../mailer/mailer.module';
 import { PrismaService } from '../prisma/prisma.module';
+import { jwtAccessSecret } from '../common/security';
 import { QueueService } from '../queue/queue.module';
 
 interface OtpMemoryRecord {
@@ -44,7 +45,7 @@ export class AuthService {
     const accessToken = await this.jwtService.signAsync(
       { sub: userId, email, role },
       {
-        secret: process.env.JWT_ACCESS_SECRET || 'applypilot_dev_access_secret_change_me',
+        secret: jwtAccessSecret(),
         expiresIn: process.env.JWT_ACCESS_TTL || '15m',
       },
     );

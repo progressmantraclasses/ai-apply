@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Injectable, Module, Patch, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Injectable, Module, Patch, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
 import { updateSettingsSchema } from '@applypilot/validation';
@@ -9,6 +9,7 @@ import {
   sanitizeSettingsForClient,
 } from '../common/ai-keys.util';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
+import { isSafeProviderBaseUrl } from '../common/security';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { PrismaService } from '../prisma/prisma.module';
 
@@ -72,6 +73,10 @@ export class UsersService {
     }
 
     if (dto.aiKeys) {
+      const customBase = dto.aiKeys.openaiBaseUrl?.trim();
+      if (customBase && !isSafeProviderBaseUrl(customBase)) {
+        throw new BadRequestException('Custom API base URL must be a public https:// address.');
+      }
       const normalizedKeys: Partial<DecryptedAiKeys> = {};
       for (const [k, v] of Object.entries(dto.aiKeys)) {
         if (v === null) {

@@ -77,7 +77,7 @@ export class LocalStorageService implements StorageProvider {
       return Buffer.from(await out.Body.transformToByteArray());
     }
     const fullPath = path.resolve(this.baseDir, storagePath);
-    if (!fullPath.startsWith(this.baseDir)) {
+    if (fullPath !== this.baseDir && !fullPath.startsWith(this.baseDir + path.sep)) {
       throw new Error('Invalid storage path');
     }
     return fs.readFile(fullPath);
@@ -90,7 +90,7 @@ export class LocalStorageService implements StorageProvider {
       return;
     }
     const fullPath = path.resolve(this.baseDir, storagePath);
-    if (!fullPath.startsWith(this.baseDir)) {
+    if (fullPath !== this.baseDir && !fullPath.startsWith(this.baseDir + path.sep)) {
       throw new Error('Invalid storage path');
     }
     await fs.unlink(fullPath).catch(() => undefined);

@@ -9,15 +9,18 @@ import {
   CheckCircle2,
   ExternalLink,
   Flame,
+  ListPlus,
   MapPin,
   Search,
   Sparkles,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import type { CandidateProfileDto, CustomQuestionField, JobDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { CustomQuestionFormRenderer } from '@/components/recruiter-form-builder';
+import { ApplyResumePicker } from '@/components/resume-assistant';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
 
@@ -88,10 +91,14 @@ function JobBoardContent() {
   const [page, setPage] = useState(1);
 
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
+  const [selectedForQueue, setSelectedForQueue] = useState<string[]>([]);
+  const [queueResumeMode, setQueueResumeMode] = useState<'DEFAULT' | 'TAILORED'>('DEFAULT');
   const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
   const [applyingJob, setApplyingJob] = useState<BoardJobItem | null>(null);
   const [answerValues, setAnswerValues] = useState<Record<string, string>>({});
   const [answerErrors, setAnswerErrors] = useState<Record<string, string>>({});
+  const [applyResumeId, setApplyResumeId] = useState('');
   const [feedback, setFeedback] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
 
   useEffect(() => {
@@ -161,13 +168,15 @@ function JobBoardContent() {
     mutationFn: ({
       jobId,
       answers,
+      resumeId,
     }: {
       jobId: string;
       answers?: Array<{ questionId: string; question: string; questionType: string; answer: string }>;
+      resumeId?: string;
     }) =>
       apiFetch(`/jobs/${jobId}/apply-on-platform`, {
         method: 'POST',
-        body: JSON.stringify(answers ? { answers } : {}),
+        body: JSON.stringify({ ...(answers ? { answers } : {}), ...(resumeId ? { resumeId } : {}) }),
       }),
     onSuccess: (_res, vars) => {
       setAppliedIds((prev) => ({ ...prev, [vars.jobId]: true }));
@@ -190,17 +199,45 @@ function JobBoardContent() {
     },
   });
 
+  const enqueueJobsMutation = useMutation({
+    mutationFn: (payload: { jobIds: string[]; resumeMode: 'DEFAULT' | 'TAILORED' }) =>
+      apiFetch<{ addedCount: number }>('/auto-apply/queue', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (res, vars) => {
+      setQueuedIds((prev) => {
+        const next = { ...prev };
+        for (const id of vars.jobIds) next[id] = true;
+        return next;
+      });
+      setSelectedForQueue([]);
+      setFeedback({
+        tone: 'green',
+        text: `Added ${res.addedCount} job${res.addedCount === 1 ? '' : 's'} to Auto-Apply Queue (${vars.resumeMode === 'TAILORED' ? 'Tailored PDF mode' : 'Default resume mode'}).`,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['auto-apply-queue'] });
+    },
+    onError: (err) => {
+      setFeedback({
+        tone: 'red',
+        text: err instanceof Error ? err.message : 'Failed to queue job(s).',
+      });
+    },
+  });
+
+  const toggleJobSelection = (jobId: string) => {
+    setSelectedForQueue((prev) =>
+      prev.includes(jobId) ? prev.filter((id) => id !== jobId) : [...prev, jobId],
+    );
+  };
+
   const handlePlatformApplyClick = (job: BoardJobItem) => {
-    const questions = Array.isArray(job.customQuestions)
-      ? (job.customQuestions as CustomQuestionField[])
-      : [];
-    if (questions.length > 0) {
-      setApplyingJob(job);
-      setAnswerValues({});
-      setAnswerErrors({});
-      return;
-    }
-    applyPlatformMutation.mutate({ jobId: job.id });
+    // Always open the apply dialog so the candidate can pick, check or tailor the resume for this specific job.
+    setApplyingJob(job);
+    setAnswerValues({});
+    setAnswerErrors({});
+    setApplyResumeId('');
   };
 
   const submitCustomApplyForm = (e: React.FormEvent) => {
@@ -225,6 +262,7 @@ function JobBoardContent() {
 
     applyPlatformMutation.mutate({
       jobId: applyingJob.id,
+      resumeId: applyResumeId || undefined,
       answers: questions.map((q) => ({
         questionId: q.id,
         question: q.label,
@@ -471,6 +509,41 @@ function JobBoardContent() {
         </div>
       </Card>
 
+      {/* Bulk Auto-Apply Queue Bar when jobs selected */}
+      {selectedForQueue.length > 0 && (
+        <Card className="p-3 flex flex-wrap items-center justify-between gap-3 border-primary/40 bg-primary/5">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Badge tone="blue">{selectedForQueue.length} selected</Badge>
+            <select
+              value={queueResumeMode}
+              onChange={(e) => setQueueResumeMode(e.target.value as 'DEFAULT' | 'TAILORED')}
+              className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+            >
+              <option value="DEFAULT">Auto / Default Resume</option>
+              <option value="TAILORED">Customize Resume per Job (AI PDF)</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setSelectedForQueue([])}>
+              Clear
+            </Button>
+            <Button
+              size="sm"
+              disabled={enqueueJobsMutation.isPending}
+              onClick={() =>
+                enqueueJobsMutation.mutate({
+                  jobIds: selectedForQueue,
+                  resumeMode: queueResumeMode,
+                })
+              }
+            >
+              <Zap className="h-3.5 w-3.5" />
+              Add Selected to Auto-Apply Queue
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {/* Listings Grid */}
       {isLoading ? (
         <div className="grid gap-4 lg:grid-cols-2">
@@ -509,6 +582,13 @@ function JobBoardContent() {
                   {/* Top Meta Row */}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedForQueue.includes(job.id)}
+                        onChange={() => toggleJobSelection(job.id)}
+                        aria-label={`Select ${job.title} for Auto-Apply`}
+                        className="h-4 w-4 rounded border-border cursor-pointer"
+                      />
                       <Badge tone="blue">{platformLabel}</Badge>
                       {fillCount > 0 && (
                         <Badge tone="green">
@@ -573,7 +653,30 @@ function JobBoardContent() {
                     {deadline.subtext || `Added ${new Date(job.createdAt).toLocaleDateString('en-IN')}`}
                   </span>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={enqueueJobsMutation.isPending || Boolean(queuedIds[job.id])}
+                      onClick={() =>
+                        enqueueJobsMutation.mutate({
+                          jobIds: [job.id],
+                          resumeMode: queueResumeMode,
+                        })
+                      }
+                    >
+                      {queuedIds[job.id] ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                          Queued
+                        </>
+                      ) : (
+                        <>
+                          <ListPlus className="h-3.5 w-3.5" />
+                          Queue
+                        </>
+                      )}
+                    </Button>
                     <Button
                       size="sm"
                       variant="outline"
@@ -653,7 +756,7 @@ function JobBoardContent() {
                 <Badge tone="green" className="mb-1">Apply on ApplyPilot</Badge>
                 <h3 className="text-lg font-bold">{applyingJob.title}</h3>
                 <p className="text-xs text-muted-foreground">
-                  {applyingJob.companyName} · Your default Profile & Resume will be attached alongside your answers below.
+                  {applyingJob.companyName} · Your profile and the resume you pick below will be attached.
                 </p>
               </div>
               <button
@@ -666,6 +769,7 @@ function JobBoardContent() {
             </div>
 
             <form onSubmit={submitCustomApplyForm} className="space-y-4">
+              <ApplyResumePicker jobId={applyingJob.id} value={applyResumeId} onChange={setApplyResumeId} />
               <CustomQuestionFormRenderer
                 questions={(applyingJob.customQuestions ?? []) as CustomQuestionField[]}
                 values={answerValues}

@@ -33,6 +33,7 @@ interface Draft {
   body: string;
   provider: string;
   model: string;
+  usedTemplate?: boolean;
   resume: { id: string; fileName: string } | null;
 }
 interface HistoryItem {
@@ -407,7 +408,9 @@ function OutreachContent() {
             <h2 className="font-semibold">Your message</h2>
             {draftMeta && (
               <Badge tone="blue">
-                {draftMeta.provider === 'mock' ? 'Template (no AI key)' : `${draftMeta.provider} · ${draftMeta.model}`}
+                {draftMeta.usedTemplate || draftMeta.provider === 'mock'
+                  ? 'Template draft (AI unavailable or failed checks)'
+                  : `${draftMeta.provider} · ${draftMeta.model}`}
               </Badge>
             )}
           </div>

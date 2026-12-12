@@ -6,6 +6,7 @@ import type { ResumeDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Skeleton } from '@/components/ui';
 import { apiFetch, getStoredTokens } from '@/lib/api';
+import { downloadResumeFile, ResumeSuggestionsPanel } from '@/components/resume-assistant';
 
 export default function ResumesPage() {
   return (
@@ -63,6 +64,16 @@ function ResumesManager() {
       setSelectedResume(updated);
       void queryClient.invalidateQueries({ queryKey: ['resumes'] });
     },
+  });
+
+  const generateMutation = useMutation({
+    mutationFn: (id: string) => apiFetch<ResumeDto>(`/resumes/${id}/generate`, { method: 'POST' }),
+    onSuccess: (created) => {
+      setError(null);
+      setSelectedResume(created);
+      void queryClient.invalidateQueries({ queryKey: ['resumes'] });
+    },
+    onError: (err) => setError(err instanceof Error ? err.message : 'Could not generate resume'),
   });
 
   const deleteMutation = useMutation({
@@ -123,7 +134,14 @@ function ResumesManager() {
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <p className="font-medium text-sm">{resume.fileName}</p>
+                    <p className="font-medium text-sm">
+                      {resume.fileName}
+                      {resume.kind && resume.kind !== 'ORIGINAL' && (
+                        <Badge tone="blue" className="ml-2">
+                          {resume.kind === 'TAILORED' ? `Tailored v${resume.version ?? 1}` : 'Generated'}
+                        </Badge>
+                      )}
+                    </p>
                     <p className="text-xs text-muted-foreground">
                       {resume.fileType.toUpperCase()} • {(resume.fileSize / 1024).toFixed(1)} KB
                     </p>
@@ -203,9 +221,21 @@ function ResumesManager() {
                     >
                       Open Saved PDF
                     </Button>
+                    <Button size="sm" variant="outline" onClick={() => void downloadResumeFile(preview.id, preview.fileName)}>
+                      Download
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={generateMutation.isPending || !preview.parsedData}
+                      onClick={() => generateMutation.mutate(preview.id)}
+                    >
+                      {generateMutation.isPending ? 'Generating...' : 'Generate clean PDF'}
+                    </Button>
                     <Badge tone="blue">{preview.parseStatus}</Badge>
                   </div>
                 </div>
+                {preview.parsedData && <ResumeSuggestionsPanel key={preview.id} resumeId={preview.id} />}
                 {preview.parsedData && (
                   <div className="space-y-2">
                     <p className="text-xs font-medium text-muted-foreground">Extracted Skills</p>

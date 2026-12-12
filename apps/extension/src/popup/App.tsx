@@ -11,6 +11,7 @@ import type {
   JobDto,
   JobMatchDto,
   ResumeDto,
+  TailorQuotaDto,
   UserSettingsDto,
   UserSummary,
 } from '@applypilot/shared-types';
@@ -64,6 +65,8 @@ export function App() {
   const [savedJob, setSavedJob] = useState<JobDto | null>(null);
   const [matchResult, setMatchResult] = useState<JobMatchDto | null>(null);
   const [tailoring, setTailoring] = useState(false);
+  const [tailorQuota, setTailorQuota] = useState<TailorQuotaDto | null>(null);
+  const [tailorLimitHit, setTailorLimitHit] = useState(false);
   const [tailoredResult, setTailoredResult] = useState<{
     resume: ResumeDto;
     changes: Array<{ section: string; label: string; before: string; after: string }>;
@@ -94,13 +97,15 @@ export function App() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadWorkspace = async () => {
-    const [me, profs, resList] = await Promise.all([
+    const [me, profs, resList, quota] = await Promise.all([
       extensionApi<UserSummary & { settings?: UserSettingsDto }>('/auth/me'),
       extensionApi<CandidateProfileDto[]>('/profiles'),
       extensionApi<ResumeDto[]>('/resumes'),
+      extensionApi<TailorQuotaDto>('/resumes/tailor-quota').catch(() => null),
     ]);
     setUser(me);
     if (me.settings) setSettings(me.settings);
+    if (quota) setTailorQuota(quota);
     setProfiles(profs);
     setResumes(resList);
     const defProfile = profs.find((p) => p.isDefault) ?? profs[0];
@@ -351,6 +356,7 @@ export function App() {
       });
       setSavedJob(job);
       setTailoredResult(null);
+      setTailorLimitHit(false);
       setScreen('JOB_DETECTED');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to inspect current page';
@@ -811,6 +817,7 @@ export function App() {
         rejected: string[];
         provider: string;
         model: string;
+        quota?: TailorQuotaDto;
       }>(`/resumes/${activeSource.id}/tailor`, {
         method: 'POST',
         body: JSON.stringify({ jobId: savedJob.id }),
@@ -819,10 +826,19 @@ export function App() {
       setResumes((prev) => [res.resume, ...prev.filter((r) => r.id !== res.resume.id)]);
       setSelectedResumeId(res.resume.id);
       setTailoredResult(res);
+      setTailorLimitHit(false);
+      if (res.quota) setTailorQuota(res.quota);
       setAiProviderUsed(`${res.provider} (${res.model})`);
       readyToApply = res.resume;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to generate customized resume');
+      const msg = err instanceof Error ? err.message : 'Failed to generate customized resume';
+      if (/daily limit|5 customized resumes/i.test(msg)) {
+        setTailorLimitHit(true);
+        extensionApi<TailorQuotaDto>('/resumes/tailor-quota')
+          .then((q) => setTailorQuota(q))
+          .catch(() => undefined);
+      }
+      setError(msg);
       setStatusLog('');
       setTailoring(false);
       setBusy(false);
@@ -1520,8 +1536,46 @@ export function App() {
               disabled={busy || !resumes.length}
             >
               {tailoring ? <span className="spinner" /> : <Icon name="sparkles" size={15} />}
-              {tailoring ? 'Generating tailored resume…' : 'Generate tailored resume & apply'}
+              {tailoring
+                ? 'Generating tailored resume…'
+                : tailorQuota && !tailorQuota.isUnlimited
+                  ? `Generate tailored resume & apply (${tailorQuota.remaining ?? 0}/5 left)`
+                  : 'Generate tailored resume & apply'}
             </button>
+            {(tailorLimitHit || tailorQuota?.upgradeRequired) && (
+              <div
+                className="banner"
+                style={{
+                  background: 'var(--warn-soft)',
+                  color: 'var(--warn)',
+                  borderColor: 'transparent',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  gap: 6,
+                }}
+              >
+                <span>
+                  Daily 5/5 tailored limit reached ({tailorQuota?.planCode ?? 'FREE'}). Continue with normal resume or upgrade to Pro.
+                </span>
+                <div className="action-row">
+                  <button
+                    type="button"
+                    className="btn secondary sm"
+                    onClick={() => void runEndToEndAutoFill()}
+                    disabled={busy}
+                  >
+                    Use Normal Resume
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
+                  >
+                    Upgrade to Pro
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="action-row">
               <button className="btn secondary" onClick={analyzeMatch} disabled={busy}>
                 <Icon name="target" size={14} /> Match score
@@ -1591,8 +1645,46 @@ export function App() {
               disabled={busy || !resumes.length}
             >
               {tailoring ? <span className="spinner" /> : <Icon name="sparkles" size={15} />}
-              {tailoring ? 'Generating tailored resume…' : 'Generate tailored resume & apply'}
+              {tailoring
+                ? 'Generating tailored resume…'
+                : tailorQuota && !tailorQuota.isUnlimited
+                  ? `Generate tailored resume & apply (${tailorQuota.remaining ?? 0}/5 left)`
+                  : 'Generate tailored resume & apply'}
             </button>
+            {(tailorLimitHit || tailorQuota?.upgradeRequired) && (
+              <div
+                className="banner"
+                style={{
+                  background: 'var(--warn-soft)',
+                  color: 'var(--warn)',
+                  borderColor: 'transparent',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  gap: 6,
+                }}
+              >
+                <span>
+                  Daily 5/5 tailored limit reached ({tailorQuota?.planCode ?? 'FREE'}). Continue with normal resume or upgrade to Pro.
+                </span>
+                <div className="action-row">
+                  <button
+                    type="button"
+                    className="btn secondary sm"
+                    onClick={() => void runEndToEndAutoFill()}
+                    disabled={busy}
+                  >
+                    Use Normal Resume
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
+                  >
+                    Upgrade to Pro
+                  </button>
+                </div>
+              </div>
+            )}
             <button className="btn block" onClick={generateSuggestedAnswers} disabled={busy}>
               {busy && !tailoring && <span className="spinner" />} Continue to autofill
             </button>

@@ -1,5 +1,14 @@
 import type { CandidateProfileDto } from '@applypilot/shared-types';
-import { buildOutreachPrompt, buildTemplateOutreach, MockAIProvider, normalizeOutreachDraft } from '../src/ai/ai-provider';
+import {
+  buildOutreachPrompt,
+  buildTemplateOutreach,
+  compactJson,
+  findUngroundedClaims,
+  MockAIProvider,
+  normalizeOutreachDraft,
+  parseOutreachJson,
+  truncateAtSentence,
+} from '../src/ai/ai-provider';
 import {
   buildRawMessage,
   GmailService,
@@ -149,6 +158,56 @@ describe('outreach: AI drafts', () => {
     expect(normalizeOutreachDraft({ body: 'a'.repeat(500) }, { ...base, variant: 'note' }).body.length).toBe(300);
     expect(n.subject).toBe('');
     expect(() => normalizeOutreachDraft({ body: '  ' }, base)).toThrow();
+  });
+});
+
+describe('outreach: LLM output validation', () => {
+  const base = { channel: 'EMAIL' as const, tone: 'professional' as const, profile };
+  const email = (extra = '') =>
+    `Hi Rohit,
+
+I am applying for the Backend Engineer role at Globex. At Acme I built REST APIs in TypeScript and tuned PostgreSQL queries, which is close to what your team needs. I also built JobPilot, a job tracker on NestJS and PostgreSQL with Docker based deployment.${extra}
+
+My resume is attached. Would you be open to a short call this week to discuss how I could contribute to the team?
+
+Best regards,
+Asha Verma`;
+
+  it('parses fenced / prose-wrapped JSON and rejects garbage', () => {
+    const fence = '`'.repeat(3);
+    expect(parseOutreachJson(`${fence}json\n{"body":"x"}\n${fence}`)).toEqual({ body: 'x' });
+    expect(parseOutreachJson('Sure! {"subject":"s","body":"b"} done')).toEqual({ subject: 's', body: 'b' });
+    expect(() => parseOutreachJson('not json')).toThrow('malformed');
+  });
+
+  it('accepts a grounded email and rejects invented numbers, tech and placeholders', () => {
+    expect(normalizeOutreachDraft({ subject: 'Backend Engineer - TypeScript APIs', body: email() }, base).body).toContain('JobPilot');
+    expect(() => normalizeOutreachDraft({ subject: 's', body: email(' I improved latency by 73%.') }, base)).toThrow('73');
+    expect(() => normalizeOutreachDraft({ subject: 's', body: email(' I run Kubernetes clusters.') }, base)).toThrow('Kubernetes');
+    expect(() => normalizeOutreachDraft({ subject: 's', body: email(' [Company Name] rocks.') }, base)).toThrow('placeholder');
+  });
+
+  it('rejects emails that are far too short or long', () => {
+    expect(() => normalizeOutreachDraft({ subject: 's', body: 'Hi, please hire me.' }, base)).toThrow('length');
+    expect(() => normalizeOutreachDraft({ subject: 's', body: 'word '.repeat(400) }, base)).toThrow('length');
+  });
+
+  it('allows numbers that exist in the resume/profile/job context', () => {
+    expect(findUngroundedClaims('Cut load time 40% over 2 years', { ...base, resumeText: 'Cut load time by 40%' })).toEqual([]);
+    expect(findUngroundedClaims('I scaled to 5000 users', { ...base, context: 'must handle 5000 users' })).toEqual([]);
+  });
+
+  it('truncates at a sentence boundary and compacts JSON without breaking it', () => {
+    const t = truncateAtSentence('First sentence here. Second sentence is much longer than the limit allows.', 40);
+    expect(t).toBe('First sentence here.');
+    const big = { projects: Array.from({ length: 30 }, (_, i) => ({ title: `P${i}`, description: 'x'.repeat(500) })) };
+    expect(() => JSON.parse(compactJson(big, 3000))).not.toThrow();
+    expect(compactJson(big, 3000).length).toBeLessThanOrEqual(3000);
+  });
+
+  it('keeps letters intact when sanitizing names (regression for /s+/ bug)', () => {
+    const d = buildTemplateOutreach({ ...base, channel: 'LINKEDIN', recruiterName: 'Stripe Sam', company: 'Stripe', roleTitle: 'Senior Software Engineer' });
+    expect(d.body).toContain('Senior Software Engineer role at Stripe');
   });
 });
 

@@ -286,6 +286,11 @@ export interface ResumeDto {
   parsedData?: ParsedResumeData | null;
   parseStatus: ResumeParseStatus;
   isDefault: boolean;
+  /** ORIGINAL (uploaded), TAILORED (rewritten for one job) or GENERATED (rendered from parsed data). */
+  kind?: 'ORIGINAL' | 'TAILORED' | 'GENERATED' | string;
+  parentResumeId?: string | null;
+  jobId?: string | null;
+  version?: number;
   fileBase64?: string;
   createdAt: string;
   updatedAt: string;
@@ -554,4 +559,52 @@ export interface ATSSupportedPlatform {
   supportsAutofill: boolean;
   supportsRestrictedAutoSubmit: boolean;
   notes: string;
+}
+
+export interface TailorQuotaDto {
+  planCode: PlanCode;
+  isUnlimited: boolean;
+  usedToday: number;
+  dailyLimit: number | null;
+  remaining: number | null;
+  upgradeRequired: boolean;
+}
+
+export type AutoApplyResumeMode = 'DEFAULT' | 'SELECTED' | 'TAILORED';
+
+export type AutoApplyQueueStatus =
+  | 'QUEUED'
+  | 'RUNNING'
+  | 'FILLED'
+  | 'NEEDS_USER'
+  | 'APPLIED'
+  | 'FAILED'
+  | 'SKIPPED';
+
+export interface AutoApplyQueueItemDto {
+  id: string;
+  userId: string;
+  jobId: string;
+  profileId?: string | null;
+  resumeMode: AutoApplyResumeMode;
+  resumeId?: string | null;
+  tailoredResumeId?: string | null;
+  status: AutoApplyQueueStatus;
+  position: number;
+  filledCount: number;
+  totalFields: number;
+  missingFields?: string[] | null;
+  warnings?: string[] | null;
+  tabUrl?: string | null;
+  errorMessage?: string | null;
+  usedNormalFallback: boolean;
+  upgradeSuggested: boolean;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  job?: JobDto;
+  profile?: { id: string; fullName: string; email: string } | null;
+  resume?: ResumeDto | null;
+  tailoredResume?: ResumeDto | null;
 }

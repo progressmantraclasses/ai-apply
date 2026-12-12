@@ -135,6 +135,7 @@ model User {
   recruiterJobs       Job[]                @relation("RecruiterJobs")
   gmailConnection     GmailConnection?
   outreachMessages    OutreachMessage[]
+  autoApplyQueueItems AutoApplyQueueItem[]
 
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([role, createdAt(sort: Desc)])
@@ -267,7 +268,8 @@ model CandidateProfile {
   achievements   Achievement[]
   resumes        Resume[]
   jobMatches     JobMatch[]
-  applications   Application[]
+  applications        Application[]
+  autoApplyQueueItems AutoApplyQueueItem[]
 
   @@index([userId])
   @@map("candidate_profiles")
@@ -382,15 +384,22 @@ model Resume {
   parsedData  Json?             @map("parsed_data") @db.JsonB
   parseStatus ResumeParseStatus @default(PENDING) @map("parse_status")
   isDefault   Boolean           @default(false) @map("is_default")
+  /// ORIGINAL (uploaded) | TAILORED (rewritten for one job) | GENERATED (rendered from parsed data)
+  kind           String  @default("ORIGINAL")
+  parentResumeId String? @map("parent_resume_id") @db.Uuid
+  jobId          String? @map("job_id") @db.Uuid
+  version        Int     @default(1)
   createdAt   DateTime          @default(now()) @map("created_at")
   updatedAt   DateTime          @updatedAt @map("updated_at")
 
   user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   profile      CandidateProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
-  applications Application[]
+  applications        Application[]
+  autoApplyQueueItems AutoApplyQueueItem[]
 
   @@index([userId])
   @@index([profileId])
+  @@index([userId, parentResumeId, jobId])
   @@map("resumes")
 }
 
@@ -447,7 +456,8 @@ model Job {
   recruiter          User?               @relation("RecruiterJobs", fields: [recruiterUserId], references: [id], onDelete: SetNull)
   jobMatches         JobMatch[]
   applications       Application[]
-  automationSessions AutomationSession[]
+  automationSessions  AutomationSession[]
+  autoApplyQueueItems AutoApplyQueueItem[]
 
   @@unique([sourceId, externalJobId])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
@@ -718,4 +728,53 @@ model AdminAuditLog {
   @@index([adminId, createdAt(sort: Desc)])
   @@index([action, createdAt(sort: Desc)])
   @@map("admin_audit_logs")
+}
+
+enum AutoApplyResumeMode {
+  DEFAULT
+  SELECTED
+  TAILORED
+}
+
+enum AutoApplyQueueStatus {
+  QUEUED
+  RUNNING
+  FILLED
+  NEEDS_USER
+  APPLIED
+  FAILED
+  SKIPPED
+}
+
+model AutoApplyQueueItem {
+  id                 String               @id @default(uuid()) @db.Uuid
+  userId             String               @map("user_id") @db.Uuid
+  jobId              String               @map("job_id") @db.Uuid
+  profileId          String?              @map("profile_id") @db.Uuid
+  resumeMode         AutoApplyResumeMode  @default(DEFAULT) @map("resume_mode")
+  resumeId           String?              @map("resume_id") @db.Uuid
+  tailoredResumeId   String?              @map("tailored_resume_id") @db.Uuid
+  status             AutoApplyQueueStatus @default(QUEUED)
+  position           Int                  @default(0)
+  filledCount        Int                  @default(0) @map("filled_count")
+  totalFields        Int                  @default(0) @map("total_fields")
+  missingFields      Json?                @map("missing_fields") @db.JsonB
+  warnings           Json?                @db.JsonB
+  tabUrl             String?              @map("tab_url")
+  errorMessage       String?              @map("error_message")
+  usedNormalFallback Boolean              @default(false) @map("used_normal_fallback")
+  upgradeSuggested   Boolean              @default(false) @map("upgrade_suggested")
+  startedAt          DateTime?            @map("started_at")
+  completedAt        DateTime?            @map("completed_at")
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job     Job               @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  profile CandidateProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
+  resume  Resume?           @relation(fields: [resumeId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, jobId])
+  @@index([userId, status, position])
+  @@map("auto_apply_queue_items")
 }

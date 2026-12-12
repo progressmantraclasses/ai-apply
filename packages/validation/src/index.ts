@@ -343,6 +343,8 @@ export const applyOnPlatformSchema = z.object({
     )
     .max(40)
     .optional(),
+  /** Which of the user's resumes to attach (e.g. a version tailored for this job). Defaults to the default resume. */
+  resumeId: z.string().uuid().optional(),
 });
 
 export const recruiterPostJobSchema = z
@@ -506,4 +508,37 @@ export const syncCareerPagesBatchSchema = z.object({
   postedAfter: z.string().max(40).optional(),
   postedBefore: z.string().max(40).optional(),
   maxJobsPerPage: z.number().int().min(1).max(300).default(150),
+});
+
+export const enqueueAutoApplySchema = z.object({
+  jobIds: z.array(z.string().uuid()).max(50).optional(),
+  urls: z.array(z.string().url().max(1500)).max(30).optional(),
+  profileId: z.string().uuid().optional().nullable(),
+  resumeMode: z.enum(['DEFAULT', 'SELECTED', 'TAILORED']).default('DEFAULT'),
+  resumeId: z.string().uuid().optional().nullable(),
+});
+
+export const updateAutoApplyItemSchema = z.object({
+  profileId: z.string().uuid().optional().nullable(),
+  resumeMode: z.enum(['DEFAULT', 'SELECTED', 'TAILORED']).optional(),
+  resumeId: z.string().uuid().optional().nullable(),
+  status: z.enum(['QUEUED', 'RUNNING', 'FILLED', 'NEEDS_USER', 'APPLIED', 'FAILED', 'SKIPPED']).optional(),
+});
+
+export const prepareAutoApplySchema = z.object({
+  fallbackToNormal: z.boolean().default(true),
+  resumeModeOverride: z.enum(['DEFAULT', 'SELECTED', 'TAILORED']).optional(),
+});
+
+export const recordAutoApplyResultSchema = z.object({
+  status: z.enum(['FILLED', 'NEEDS_USER', 'APPLIED', 'FAILED', 'SKIPPED']),
+  filledCount: z.number().int().min(0).default(0),
+  totalFields: z.number().int().min(0).default(0),
+  missingFields: z.array(z.string()).max(100).optional(),
+  warnings: z.array(z.string()).max(50).optional(),
+  tabUrl: z.string().max(2000).optional().nullable(),
+  errorMessage: z.string().max(1000).optional().nullable(),
+  tailoredResumeId: z.string().uuid().optional().nullable(),
+  usedNormalFallback: z.boolean().optional(),
+  upgradeSuggested: z.boolean().optional(),
 });

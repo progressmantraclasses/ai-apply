@@ -514,3 +514,9 @@ export function inferSyncGroup(
   }
   return 'General';
 }
+
+export const FREE_DAILY_TAILOR_LIMIT = 5;
+
+export function hasUnlimitedTailorPlan(planCode?: string | null): boolean {
+  return planCode === 'PRO' || planCode === 'MAX';
+}

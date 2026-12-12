@@ -133,7 +133,7 @@ export function extractDeadlineFromText(text?: string | null): Date | null {
   return null;
 }
 
-function inferAtsPlatformFromUrl(url: string): string {
+export function inferAtsPlatformFromUrl(url: string): string {
   const lower = url.toLowerCase();
   if (lower.includes('linkedin.com')) return 'LINKEDIN';
   if (lower.includes('myworkdayjobs.com') || lower.includes('workday.com')) return 'WORKDAY';
@@ -849,6 +849,7 @@ export class JobsService {
         questionType: string;
         answer: string;
       }>;
+      resumeId?: string;
     },
   ) {
     const job = await this.prisma.job.findUnique({ where: { id: jobId } });
@@ -886,7 +887,13 @@ export class JobsService {
       throw new BadRequestException('Please complete your Candidate Profile before applying.');
     }
 
+    let chosenResume = null;
+    if (input?.resumeId) {
+      chosenResume = await this.prisma.resume.findFirst({ where: { id: input.resumeId, userId } });
+      if (!chosenResume) throw new BadRequestException('Selected resume was not found.');
+    }
     const resume =
+      chosenResume ??
       (await this.prisma.resume.findFirst({
         where: { userId, isDefault: true },
         orderBy: { createdAt: 'desc' },
@@ -1114,6 +1121,7 @@ export class JobsController {
         questionType: string;
         answer: string;
       }>;
+      resumeId?: string;
     },
   ) {
     return this.jobsService.applyOnPlatform(user.userId, id, body);

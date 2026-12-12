@@ -77,6 +77,7 @@ describe('MatchingService & MockAIProvider', () => {
       mapFullForm: jest.fn(),
       selectBestOption: jest.fn(),
       generateOutreach: jest.fn(),
+      generateJson: jest.fn(),
     };
     const workingGroq: AIProvider = {
       providerName: 'groq',
@@ -100,6 +101,7 @@ describe('MatchingService & MockAIProvider', () => {
       mapFullForm: jest.fn(),
       selectBestOption: jest.fn(),
       generateOutreach: jest.fn(),
+      generateJson: jest.fn(),
     };
 
     const chain = new FallbackAIProvider([failingGemini, workingGroq, new MockAIProvider()]);

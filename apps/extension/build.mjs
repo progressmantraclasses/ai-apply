@@ -33,6 +33,7 @@ await esbuild.build({
     background: 'src/background/index.ts',
     content: 'src/content/index.ts',
     'linkedin-inject': 'src/content/linkedin-inject.ts',
+    'web-bridge': 'src/content/web-bridge.ts',
   },
   bundle: true,
   outdir: 'dist',

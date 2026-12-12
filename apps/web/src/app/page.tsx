@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { AppGate } from '@/components/app-gate';
+import { AutoApplyPanel } from '@/components/auto-apply-panel';
 import { OnboardingWizard } from '@/components/onboarding-wizard';
 import { Badge, Button, Card, Skeleton } from '@/components/ui';
 import { useAuth } from '@/components/providers';
@@ -165,6 +166,24 @@ function OverviewContent() {
           ))}
         </div>
       )}
+
+      {/* Browser Auto-Apply Queue Section directly on Dashboard */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold tracking-tight">Browser Auto-Apply Queue</h2>
+            <p className="text-xs text-muted-foreground">
+              Add jobs below and autofill them all at once directly in your Chrome browser.
+            </p>
+          </div>
+          <Link href="/auto-apply">
+            <Button size="sm" variant="outline">
+              Open Full Queue
+            </Button>
+          </Link>
+        </div>
+        <AutoApplyPanel compact />
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="p-5 space-y-4">

@@ -7,6 +7,7 @@ import { AdminModule } from './admin/admin.module';
 import { ApplicationsModule } from './applications/applications.module';
 import { ATSModule } from './ats/ats.module';
 import { AuthModule } from './auth/auth.module';
+import { AutoApplyModule } from './auto-apply/auto-apply.module';
 import { BillingModule } from './billing/billing.module';
 import { CacheModule, CacheService } from './common/cache.module';
 import { ClientSurfaceInterceptor } from './common/client-surface.interceptor';
@@ -58,6 +59,7 @@ import { UsersModule } from './users/users.module';
     AdminModule,
     RecruiterModule,
     OutreachModule,
+    AutoApplyModule,
   ],
   providers: [
     {

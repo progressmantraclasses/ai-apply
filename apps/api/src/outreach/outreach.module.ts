@@ -18,6 +18,7 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { CandidateProfileDto } from '@applypilot/shared-types';
@@ -383,7 +384,7 @@ export class OutreachService {
     });
     const provider = await this.ai.getProviderForUser(userId);
     // Everything the user pasted or read off a page is untrusted: strip instruction-like text and fence it as data.
-    const oneLine = (v?: string) => sanitizeUntrusted(v, 120).text.replace(/s+/g, ' ') || undefined;
+    const oneLine = (v?: string) => sanitizeUntrusted(v, 120).text.replace(/\s+/g, ' ') || undefined;
     const params = {
       channel: input.channel as OutreachChannel,
       tone: input.tone as OutreachTone,
@@ -401,16 +402,18 @@ export class OutreachService {
       senderNote: input.senderNote ? sanitizeUntrusted(input.senderNote, 400).text : undefined,
     };
     let result = await provider.generateOutreach(params);
+    let usedTemplate = result.provider === 'mock';
     // Output guard: no secrets / HTML / foreign links, and never a leaked system prompt. A bad draft is replaced
     // with the deterministic template, which only contains the candidate's own facts.
     const allowedUrls = [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
     const cleanBody = guardAiOutput(result.data.body, { allowedUrls, maxLen: 4000 });
     if (!cleanBody || looksLikePromptLeak(result.data.body) || looksLikePromptLeak(result.data.subject || '')) {
       result = await new MockAIProvider().generateOutreach(params);
+      usedTemplate = true;
     } else {
       result = {
         ...result,
-        data: { subject: guardAiOutput(result.data.subject || '', { maxLen: 200 }).replace(/s+/g, ' '), body: cleanBody },
+        data: { subject: guardAiOutput(result.data.subject || '', { maxLen: 200 }).replace(/\s+/g, ' '), body: cleanBody },
       };
     }
     return {
@@ -420,6 +423,7 @@ export class OutreachService {
       charCount: result.data.body.length,
       provider: result.provider,
       model: result.model,
+      usedTemplate,
       resume: resume ? { id: resume.id, fileName: resume.fileName } : null,
       grounding: {
         profileId: profile.id,
@@ -661,6 +665,7 @@ export class OutreachController {
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('generate')
   generate(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(generateSchema)) body: GenerateInput) {
     return this.outreach.generate(user.userId, body);

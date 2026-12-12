@@ -2,8 +2,10 @@
 
 import React, { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { CheckCircle2, ListPlus } from 'lucide-react';
 import type { CandidateProfileDto, GeneratedAnswerResult, JobDto, JobMatchDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
+import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
 
@@ -19,6 +21,9 @@ function RecommendedContent() {
   const [question, setQuestion] = useState('Why are you a strong fit for this role?');
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [answerResult, setAnswerResult] = useState<GeneratedAnswerResult | null>(null);
+  const [queueModalJobs, setQueueModalJobs] = useState<QueueTargetJob[]>([]);
+  const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const { data: recommendations = [], isLoading } = useQuery({
     queryKey: ['recommendations'],
@@ -55,6 +60,10 @@ function RecommendedContent() {
           Transparent rule-based & skill-weighted match scores grounded in your profile and default resume.
         </p>
       </div>
+
+      {feedback && (
+        <div className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm">{feedback}</div>
+      )}
 
       {isLoading ? (
         <Skeleton className="h-64 w-full" />
@@ -131,6 +140,24 @@ function RecommendedContent() {
                 >
                   Draft AI Answer
                 </Button>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    setQueueModalJobs([{ id: job.id, title: job.title, companyName: job.companyName }])
+                  }
+                >
+                  {queuedIds[job.id] ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Queued
+                    </>
+                  ) : (
+                    <>
+                      <ListPlus className="h-3.5 w-3.5" />
+                      Add to Queue
+                    </>
+                  )}
+                </Button>
               </div>
 
               {selectedJobId === job.id && answerResult && (
@@ -153,6 +180,20 @@ function RecommendedContent() {
           ))}
         </div>
       )}
+
+      <QueueResumeModal
+        open={queueModalJobs.length > 0}
+        jobs={queueModalJobs}
+        onClose={() => setQueueModalJobs([])}
+        onSuccess={({ message }) => {
+          setQueuedIds((prev) => {
+            const next = { ...prev };
+            for (const j of queueModalJobs) next[j.id] = true;
+            return next;
+          });
+          setFeedback(message);
+        }}
+      />
     </div>
   );
 }

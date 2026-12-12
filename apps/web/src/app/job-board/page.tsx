@@ -20,6 +20,7 @@ import {
 import type { CandidateProfileDto, CustomQuestionField, JobDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { CustomQuestionFormRenderer } from '@/components/recruiter-form-builder';
+import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
 import { ApplyResumePicker } from '@/components/resume-assistant';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
@@ -93,7 +94,7 @@ function JobBoardContent() {
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
   const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
   const [selectedForQueue, setSelectedForQueue] = useState<string[]>([]);
-  const [queueResumeMode, setQueueResumeMode] = useState<'DEFAULT' | 'TAILORED'>('DEFAULT');
+  const [queueModalJobs, setQueueModalJobs] = useState<QueueTargetJob[]>([]);
   const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
   const [applyingJob, setApplyingJob] = useState<BoardJobItem | null>(null);
   const [answerValues, setAnswerValues] = useState<Record<string, string>>({});
@@ -195,33 +196,6 @@ function JobBoardContent() {
       setFeedback({
         tone: 'red',
         text: err instanceof Error ? err.message : 'Platform application failed.',
-      });
-    },
-  });
-
-  const enqueueJobsMutation = useMutation({
-    mutationFn: (payload: { jobIds: string[]; resumeMode: 'DEFAULT' | 'TAILORED' }) =>
-      apiFetch<{ addedCount: number }>('/auto-apply/queue', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
-    onSuccess: (res, vars) => {
-      setQueuedIds((prev) => {
-        const next = { ...prev };
-        for (const id of vars.jobIds) next[id] = true;
-        return next;
-      });
-      setSelectedForQueue([]);
-      setFeedback({
-        tone: 'green',
-        text: `Added ${res.addedCount} job${res.addedCount === 1 ? '' : 's'} to Auto-Apply Queue (${vars.resumeMode === 'TAILORED' ? 'Tailored PDF mode' : 'Default resume mode'}).`,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['auto-apply-queue'] });
-    },
-    onError: (err) => {
-      setFeedback({
-        tone: 'red',
-        text: err instanceof Error ? err.message : 'Failed to queue job(s).',
       });
     },
   });
@@ -514,14 +488,9 @@ function JobBoardContent() {
         <Card className="p-3 flex flex-wrap items-center justify-between gap-3 border-primary/40 bg-primary/5">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <Badge tone="blue">{selectedForQueue.length} selected</Badge>
-            <select
-              value={queueResumeMode}
-              onChange={(e) => setQueueResumeMode(e.target.value as 'DEFAULT' | 'TAILORED')}
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs"
-            >
-              <option value="DEFAULT">Auto / Default Resume</option>
-              <option value="TAILORED">Customize Resume per Job (AI PDF)</option>
-            </select>
+            <span className="text-xs text-muted-foreground">
+              Choose customized ATS resume or available resume and start browser autofill.
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="ghost" onClick={() => setSelectedForQueue([])}>
@@ -529,13 +498,12 @@ function JobBoardContent() {
             </Button>
             <Button
               size="sm"
-              disabled={enqueueJobsMutation.isPending}
-              onClick={() =>
-                enqueueJobsMutation.mutate({
-                  jobIds: selectedForQueue,
-                  resumeMode: queueResumeMode,
-                })
-              }
+              onClick={() => {
+                const picked = (data?.items ?? [])
+                  .filter((j) => selectedForQueue.includes(j.id))
+                  .map((j) => ({ id: j.id, title: j.title, companyName: j.companyName }));
+                if (picked.length > 0) setQueueModalJobs(picked);
+              }}
             >
               <Zap className="h-3.5 w-3.5" />
               Add Selected to Auto-Apply Queue
@@ -657,12 +625,8 @@ function JobBoardContent() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={enqueueJobsMutation.isPending || Boolean(queuedIds[job.id])}
                       onClick={() =>
-                        enqueueJobsMutation.mutate({
-                          jobIds: [job.id],
-                          resumeMode: queueResumeMode,
-                        })
+                        setQueueModalJobs([{ id: job.id, title: job.title, companyName: job.companyName }])
                       }
                     >
                       {queuedIds[job.id] ? (
@@ -796,6 +760,21 @@ function JobBoardContent() {
           </Card>
         </div>
       )}
+
+      <QueueResumeModal
+        open={queueModalJobs.length > 0}
+        jobs={queueModalJobs}
+        onClose={() => setQueueModalJobs([])}
+        onSuccess={({ message }) => {
+          setQueuedIds((prev) => {
+            const next = { ...prev };
+            for (const j of queueModalJobs) next[j.id] = true;
+            return next;
+          });
+          setSelectedForQueue([]);
+          setFeedback({ tone: 'green', text: message });
+        }}
+      />
     </div>
   );
 }

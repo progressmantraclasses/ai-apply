@@ -1,9 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, ListPlus, Zap } from 'lucide-react';
 import type { CandidateProfileDto, JobDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
+import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
 
@@ -23,6 +26,9 @@ function DiscoverJobsContent() {
   const [boardSource, setBoardSource] = useState<'GREENHOUSE' | 'LEVER' | 'ASHBY'>('GREENHOUSE');
   const [boardToken, setBoardToken] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [selectedJobs, setSelectedJobs] = useState<string[]>([]);
+  const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
+  const [queueModalJobs, setQueueModalJobs] = useState<QueueTargetJob[]>([]);
 
   const { data, isLoading } = useQuery({
     queryKey: ['jobs', search, sourceFilter],
@@ -49,7 +55,8 @@ function DiscoverJobsContent() {
       }),
     onSuccess: (job) => {
       setImportUrl('');
-      setFeedback(`Imported "${job.title}" at ${job.companyName}`);
+      setFeedback(`Imported "${job.title}" at ${job.companyName}. Choose resume to queue & apply if desired.`);
+      setQueueModalJobs([{ id: job.id, title: job.title, companyName: job.companyName }]);
       void queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },
     onError: (err) => setFeedback(err instanceof Error ? err.message : 'Failed to import URL'),
@@ -96,7 +103,12 @@ function DiscoverJobsContent() {
       </div>
 
       {feedback && (
-        <div className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm">{feedback}</div>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-4 py-2.5 text-sm">
+          <span>{feedback}</span>
+          <Link href="/auto-apply" className="text-xs font-semibold text-primary hover:underline">
+            View Auto-Apply Queue →
+          </Link>
+        </div>
       )}
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -169,6 +181,34 @@ function DiscoverJobsContent() {
         </span>
       </Card>
 
+      {selectedJobs.length > 0 && (
+        <Card className="p-3 flex flex-wrap items-center justify-between gap-3 border-primary/40 bg-primary/5">
+          <div className="flex items-center gap-2 text-sm">
+            <Badge tone="blue">{selectedJobs.length} selected</Badge>
+            <span className="text-xs text-muted-foreground">
+              Click Next to choose customized ATS resume or available resume &amp; start applying.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setSelectedJobs([])}>
+              Clear
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                const picked = (data?.items ?? [])
+                  .filter((j) => selectedJobs.includes(j.id))
+                  .map((j) => ({ id: j.id, title: j.title, companyName: j.companyName }));
+                if (picked.length > 0) setQueueModalJobs(picked);
+              }}
+            >
+              <Zap className="h-3.5 w-3.5" />
+              Add Selected to Queue ({selectedJobs.length})
+            </Button>
+          </div>
+        </Card>
+      )}
+
       {isLoading ? (
         <Skeleton className="h-64 w-full" />
       ) : !data?.items?.length ? (
@@ -181,6 +221,17 @@ function DiscoverJobsContent() {
             <Card key={job.id} className="p-5 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
               <div className="space-y-1 max-w-3xl">
                 <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={selectedJobs.includes(job.id)}
+                    onChange={() =>
+                      setSelectedJobs((prev) =>
+                        prev.includes(job.id) ? prev.filter((id) => id !== job.id) : [...prev, job.id],
+                      )
+                    }
+                    aria-label={`Select ${job.title} for Auto-Apply Queue`}
+                    className="h-4 w-4 rounded border-border cursor-pointer"
+                  />
                   <h3 className="font-semibold text-base">{job.title}</h3>
                   <Badge tone="blue">{job.source?.sourceType ?? job.sourcePlatform}</Badge>
                   {job.workMode && <Badge>{job.workMode}</Badge>}
@@ -191,6 +242,25 @@ function DiscoverJobsContent() {
                 <p className="text-xs text-muted-foreground line-clamp-2">{job.description}</p>
               </div>
               <div className="flex flex-wrap gap-2 shrink-0">
+                <Button
+                  size="sm"
+                  variant={queuedIds[job.id] ? 'outline' : 'secondary'}
+                  onClick={() =>
+                    setQueueModalJobs([{ id: job.id, title: job.title, companyName: job.companyName }])
+                  }
+                >
+                  {queuedIds[job.id] ? (
+                    <>
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      Queued
+                    </>
+                  ) : (
+                    <>
+                      <ListPlus className="h-3.5 w-3.5" />
+                      Add to Queue
+                    </>
+                  )}
+                </Button>
                 <Button
                   size="sm"
                   variant="outline"
@@ -206,6 +276,21 @@ function DiscoverJobsContent() {
           ))}
         </div>
       )}
+
+      <QueueResumeModal
+        open={queueModalJobs.length > 0}
+        jobs={queueModalJobs}
+        onClose={() => setQueueModalJobs([])}
+        onSuccess={({ message }) => {
+          setQueuedIds((prev) => {
+            const next = { ...prev };
+            for (const j of queueModalJobs) next[j.id] = true;
+            return next;
+          });
+          setSelectedJobs([]);
+          setFeedback(message);
+        }}
+      />
     </div>
   );
 }

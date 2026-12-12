@@ -63,6 +63,14 @@ export function App() {
   const [inspected, setInspected] = useState<InspectResponse | null>(null);
   const [savedJob, setSavedJob] = useState<JobDto | null>(null);
   const [matchResult, setMatchResult] = useState<JobMatchDto | null>(null);
+  const [tailoring, setTailoring] = useState(false);
+  const [tailoredResult, setTailoredResult] = useState<{
+    resume: ResumeDto;
+    changes: Array<{ section: string; label: string; before: string; after: string }>;
+    rejected: string[];
+    provider: string;
+    model: string;
+  } | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [aiProviderUsed, setAiProviderUsed] = useState<string>('');
   const [fillResult, setFillResult] = useState<FillResult | null>(null);
@@ -208,6 +216,7 @@ export function App() {
     setInspected(null);
     setSavedJob(null);
     setMatchResult(null);
+    setTailoredResult(null);
     setAnswers({});
     setFillResult(null);
     setAiAnswerResult(null);
@@ -341,6 +350,7 @@ export function App() {
         body: JSON.stringify(safeJobPayload),
       });
       setSavedJob(job);
+      setTailoredResult(null);
       setScreen('JOB_DETECTED');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to inspect current page';
@@ -519,6 +529,7 @@ export function App() {
   const readScreenAndMapAllFields = async (
     seedAnswers: Record<string, string> = answers,
     ensureOpen = false,
+    overrideResumeId?: string,
   ): Promise<{
     schema: FormSchema;
     mappedAnswers: Record<string, string>;
@@ -561,7 +572,7 @@ export function App() {
         method: 'POST',
         body: JSON.stringify({
           profileId: selectedProfileId,
-          resumeId: selectedResumeId || undefined,
+          resumeId: overrideResumeId || selectedResumeId || undefined,
           jobId: savedJob?.id,
           fields: targetFields,
           screenText: schema.screenText,
@@ -578,9 +589,12 @@ export function App() {
     return { schema, mappedAnswers: nextAnswers };
   };
 
-  const runEndToEndAutoFill = async () => {
+  const runEndToEndAutoFill = async (resumeOverride?: ResumeDto | null) => {
     const profile = profiles.find((p) => p.id === selectedProfileId);
-    const selectedResume = resumes.find((r) => r.id === selectedResumeId) ?? null;
+    const selectedResume =
+      (resumeOverride && typeof resumeOverride === 'object' && 'id' in resumeOverride
+        ? resumeOverride
+        : resumes.find((r) => r.id === selectedResumeId)) ?? null;
     if (!profile) {
       setError('Select a candidate profile first');
       return;
@@ -597,7 +611,11 @@ export function App() {
       const maxSteps = 8;
 
       for (let step = 1; step <= maxSteps; step++) {
-        const { schema, mappedAnswers } = await readScreenAndMapAllFields(rollingAnswers, step === 1);
+        const { schema, mappedAnswers } = await readScreenAndMapAllFields(
+          rollingAnswers,
+          step === 1,
+          selectedResume?.id,
+        );
         rollingAnswers = mappedAnswers;
 
         if (schema.fields.length === 0 && step === 1) {
@@ -731,6 +749,94 @@ export function App() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const downloadResumeById = async (resumeId: string, fileName: string) => {
+    try {
+      const { accessToken } = await getTokens();
+      const apiBase = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
+      const res = await fetch(`${apiBase}/resumes/${resumeId}/file?download=1`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
+      });
+      if (!res.ok) throw new Error('Could not download resume PDF');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Resume download failed');
+    }
+  };
+
+  const tailorResumeAndApply = async (autoApplyAfter = true) => {
+    if (!savedJob?.id) {
+      setError('Detect a job on this tab first.');
+      return;
+    }
+    const picked = resumes.find((r) => r.id === selectedResumeId) ?? null;
+    const parentOriginal = picked?.parentResumeId
+      ? resumes.find((r) => r.id === picked.parentResumeId) ?? null
+      : null;
+    const sourceResume =
+      parentOriginal ?? picked ?? resumes.find((r) => r.isDefault) ?? resumes[0] ?? null;
+
+    if (!sourceResume) {
+      setError('Upload a base resume in ApplyPilot Web (Resumes tab) first before tailoring for this job.');
+      return;
+    }
+
+    setBusy(true);
+    setTailoring(true);
+    setError(null);
+    let readyToApply: ResumeDto | null = null;
+    try {
+      let activeSource = sourceResume;
+      if (activeSource.parseStatus !== 'COMPLETED') {
+        setStatusLog('Parsing base resume before tailoring…');
+        activeSource = await extensionApi<ResumeDto>(`/resumes/${activeSource.id}/parse`, {
+          method: 'POST',
+        });
+        setResumes((prev) => prev.map((r) => (r.id === activeSource.id ? activeSource : r)));
+      }
+
+      setStatusLog(`Generating customized resume PDF for ${savedJob.companyName}…`);
+      const res = await extensionApi<{
+        resume: ResumeDto;
+        changes: Array<{ section: string; label: string; before: string; after: string }>;
+        rejected: string[];
+        provider: string;
+        model: string;
+      }>(`/resumes/${activeSource.id}/tailor`, {
+        method: 'POST',
+        body: JSON.stringify({ jobId: savedJob.id }),
+      });
+
+      setResumes((prev) => [res.resume, ...prev.filter((r) => r.id !== res.resume.id)]);
+      setSelectedResumeId(res.resume.id);
+      setTailoredResult(res);
+      setAiProviderUsed(`${res.provider} (${res.model})`);
+      readyToApply = res.resume;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate customized resume');
+      setStatusLog('');
+      setTailoring(false);
+      setBusy(false);
+      return;
+    }
+
+    setTailoring(false);
+    if (!autoApplyAfter || !readyToApply) {
+      setStatusLog(`Tailored PDF "${readyToApply?.fileName ?? 'resume'}" generated & selected!`);
+      setBusy(false);
+      return;
+    }
+
+    await runEndToEndAutoFill(readyToApply);
   };
 
   const generateSuggestedAnswers = async () => {
@@ -1337,9 +1443,84 @@ export function App() {
                 <span className="grow">CAPTCHA detected — you'll need to verify manually.</span>
               </div>
             )}
-            <button className="btn block" onClick={runEndToEndAutoFill} disabled={busy}>
-              {busy ? <span className="spinner" /> : <Icon name="bolt" />}
-              {busy ? 'Reading & filling…' : 'Auto-fill end to end'}
+            {resumes.length > 0 ? (
+              <div className="field-group">
+                <div className="row between">
+                  <label htmlFor="ap-job-resume">Resume for this job</label>
+                  {tailoredResult?.resume.id === selectedResumeId && (
+                    <span className="badge green">Tailored v{tailoredResult.resume.version ?? 1}</span>
+                  )}
+                </div>
+                <select
+                  id="ap-job-resume"
+                  className="select"
+                  value={selectedResumeId}
+                  onChange={(e) => setSelectedResumeId(e.target.value)}
+                >
+                  {resumes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.fileName}
+                      {r.kind === 'TAILORED' ? ` (Tailored v${r.version ?? 1})` : r.isDefault ? ' (Default)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="banner info">
+                <Icon name="info" size={14} />
+                <span className="grow">No base resume uploaded yet. Upload one in Web to customize & attach.</span>
+                <button type="button" onClick={() => chrome.tabs.create({ url: `${WEB_URL}/resumes` })}>
+                  Upload
+                </button>
+              </div>
+            )}
+            {tailoredResult && (
+              <div
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                  background: 'var(--surface-2)',
+                  fontSize: 12,
+                }}
+              >
+                <div className="row between" style={{ marginBottom: 4 }}>
+                  <span style={{ fontWeight: 600, color: 'var(--success)' }}>
+                    Customized PDF ready ({tailoredResult.changes.length} updates)
+                  </span>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() =>
+                      void downloadResumeById(tailoredResult.resume.id, tailoredResult.resume.fileName)
+                    }
+                  >
+                    Download PDF
+                  </button>
+                </div>
+                <p className="muted" style={{ fontSize: 11, margin: 0 }}>
+                  {tailoredResult.changes.length > 0
+                    ? `Updated: ${tailoredResult.changes.map((c) => c.label).join(', ')}`
+                    : 'Kept verified wording ordered for this role.'}
+                </p>
+              </div>
+            )}
+            <button className="btn block" onClick={() => void runEndToEndAutoFill()} disabled={busy}>
+              {busy && !tailoring ? <span className="spinner" /> : <Icon name="bolt" />}
+              {busy && !tailoring
+                ? 'Reading & filling…'
+                : tailoredResult?.resume.id === selectedResumeId
+                  ? 'Auto-fill with tailored resume'
+                  : 'Auto-fill end to end'}
+            </button>
+            <button
+              className="btn secondary block"
+              type="button"
+              onClick={() => void tailorResumeAndApply(true)}
+              disabled={busy || !resumes.length}
+            >
+              {tailoring ? <span className="spinner" /> : <Icon name="sparkles" size={15} />}
+              {tailoring ? 'Generating tailored resume…' : 'Generate tailored resume & apply'}
             </button>
             <div className="action-row">
               <button className="btn secondary" onClick={analyzeMatch} disabled={busy}>
@@ -1403,8 +1584,17 @@ export function App() {
                 <span className="muted">Nothing missing 🎉</span>
               )}
             </div>
+            <button
+              className="btn secondary block"
+              type="button"
+              onClick={() => void tailorResumeAndApply(true)}
+              disabled={busy || !resumes.length}
+            >
+              {tailoring ? <span className="spinner" /> : <Icon name="sparkles" size={15} />}
+              {tailoring ? 'Generating tailored resume…' : 'Generate tailored resume & apply'}
+            </button>
             <button className="btn block" onClick={generateSuggestedAnswers} disabled={busy}>
-              {busy && <span className="spinner" />} Continue to autofill
+              {busy && !tailoring && <span className="spinner" />} Continue to autofill
             </button>
             <button className="btn ghost block" type="button" onClick={goBackToJob}>
               Back
@@ -1476,6 +1666,9 @@ export function App() {
             </div>
             <p className="muted">
               <Icon name="file" size={12} /> {resumes.find((r) => r.id === selectedResumeId)?.fileName ?? 'No resume attached'}
+              {tailoredResult?.resume.id === selectedResumeId && (
+                <span className="badge green" style={{ marginLeft: 6 }}>Tailored</span>
+              )}
             </p>
             {Boolean(fillResult?.details?.length) && (
               <div className="review-list">
@@ -1515,7 +1708,7 @@ export function App() {
               Save as awaiting approval
             </button>
             <div className="action-row">
-              <button className="btn ghost" type="button" onClick={runEndToEndAutoFill} disabled={busy}>
+              <button className="btn ghost" type="button" onClick={() => void runEndToEndAutoFill()} disabled={busy}>
                 <Icon name="refresh" size={14} /> Refill
               </button>
               <button className="btn ghost" type="button" onClick={openAiQuestionHelper} disabled={busy}>

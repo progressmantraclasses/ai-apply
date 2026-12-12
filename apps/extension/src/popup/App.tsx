@@ -111,7 +111,11 @@ export function App() {
       }
       try {
         await loadWorkspace();
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/failed to fetch|networkerror|err_connection/i.test(msg)) {
+          setError('Cannot connect to ApplyPilot API (http://localhost:4000). Ensure the API server is running.');
+        }
         setScreen('LOGIN');
       }
     })();

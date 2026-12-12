@@ -398,7 +398,6 @@ async function processSingleQueueItem(
 
       if (schema?.hasCaptcha) {
         captchaHit = true;
-        break;
       }
 
       if (!schema || schema.fields.length === 0) {
@@ -475,6 +474,11 @@ async function processSingleQueueItem(
         }
       }
 
+      // Never advance or submit past a CAPTCHA; leave filled fields ready for user verification
+      if (captchaHit) {
+        break;
+      }
+
       const nextTrigger = await sendToTab<{ triggered: boolean; atFinalReview?: boolean }>(tab.id, {
         type: 'TRIGGER_NEXT_STEP',
         platform: inspectRes?.platform ?? platform,
@@ -537,7 +541,10 @@ async function processSingleQueueItem(
 
     if (captchaHit) {
       finalStatus = 'NEEDS_USER';
-      errorMsg = 'CAPTCHA detected — verify manually in the open tab.';
+      errorMsg =
+        filledCount > 0
+          ? `Filled ${filledCount}/${totalFields} fields & resume — solve CAPTCHA and click Submit manually in the open tab.`
+          : 'CAPTCHA detected — verify manually in the open tab.';
     } else if (filledCount > 0) {
       if (
         automationMode === 'RESTRICTED_AUTOMATION' &&

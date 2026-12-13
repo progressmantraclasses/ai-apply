@@ -376,7 +376,7 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     catchAll: ctx.catchAll,
     smtp: ctx.smtp,
   };
-  const reasons: string[] = [];
+  let reasons: string[] = [];
   let status: EmailVerifyStatus;
 
   if (ctx.mail && !ctx.mail.hasMail) {
@@ -406,10 +406,33 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     if (status !== 'invalid') status = 'risky';
     reasons.push('Disposable / temporary email domain.');
   }
-  if (roleBased) reasons.push('Role-based address (shared inbox such as info@ or support@).');
+  if (roleBased) {
+    if (status === 'unknown' && ctx.mail?.hasMail && !disposable && !freeProvider) {
+      status = 'risky';
+      reasons = [
+        'Role-based company address on a valid mail server (~95% real on company domains; direct probe was blocked or inconclusive).',
+        ...reasons.filter((r) => !/could not be confirmed/.test(r)),
+      ];
+    } else {
+      reasons.push('Role-based address (shared company inbox — ~95% likely real when valid).');
+    }
+  }
   if (suggestion) {
     if (status === 'valid' || status === 'unknown') status = 'risky';
     reasons.push(`Possible typo: did you mean ${suggestion}?`);
+  }
+
+  let confidence: number;
+  if (status === 'invalid') {
+    confidence = 0;
+  } else if (roleBased && ctx.mail?.hasMail && !disposable && !freeProvider) {
+    confidence = 0.95;
+  } else if (status === 'valid') {
+    confidence = 0.98;
+  } else if (status === 'risky') {
+    confidence = ctx.catchAll ? 0.6 : 0.5;
+  } else {
+    confidence = 0.4;
   }
 
   return {
@@ -418,6 +441,7 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     reasons,
     checks,
     provider: ctx.mail ? detectProvider(parsed.domain, ctx.mail.hosts) : null,
+    confidence,
     ...(suggestion ? { suggestion } : {}),
     verifiedBy: 'builtin',
   };
@@ -430,6 +454,7 @@ export function invalidSyntaxResult(raw: string): EmailVerifyResultDto {
     reasons: ['Not a valid email address format.'],
     checks: { syntax: false, mx: null, disposable: false, roleBased: false, freeProvider: false, catchAll: null, smtp: 'skipped' },
     provider: null,
+    confidence: 0,
     verifiedBy: 'builtin',
   };
 }

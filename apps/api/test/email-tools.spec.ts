@@ -98,9 +98,13 @@ describe('buildVerifyResult', () => {
     expect(buildVerifyResult({ parsed, mail: { hasMail: false, hosts: [] }, smtp: 'skipped', catchAll: null }).status).toBe('invalid'));
   it('unknown (never valid) when probe inconclusive', () =>
     expect(buildVerifyResult({ parsed, mail, smtp: 'unknown', catchAll: null }).status).toBe('unknown'));
-  it('flags role addresses and disposable domains', () => {
+  it('flags role addresses (95% likely real when valid/inconclusive MX) and disposable domains', () => {
     const role = buildVerifyResult({ parsed: parseEmail('info@acme.com')!, mail, smtp: 'accepted', catchAll: false });
     expect(role.checks.roleBased).toBe(true);
+    expect(role.confidence).toBe(0.95);
+    const roleInconclusive = buildVerifyResult({ parsed: parseEmail('contact@acme.com')!, mail, smtp: 'unknown', catchAll: null });
+    expect(roleInconclusive.status).toBe('risky');
+    expect(roleInconclusive.confidence).toBe(0.95);
     const disp = buildVerifyResult({ parsed: parseEmail('a@mailinator.com')!, mail, smtp: 'accepted', catchAll: false });
     expect(disp.status).toBe('risky');
   });
@@ -273,10 +277,16 @@ describe('EmailToolsService quota', () => {
     const realRes = await svc.verifyEmail('contact@codespirit.in');
     expect(realRes.status).toBe('valid');
 
-    // Global policy block on random too -> inconclusive (unknown), zero false positive
+    // Global policy block on random too -> inconclusive smtp for non-role (unknown), 95%-likely risky for role inbox
     mode = 'global_policy';
-    const globalRes = await svc.verifyEmail('contact@codespirit.in');
-    expect(globalRes.status).toBe('unknown');
+    const globalNonRole = await svc.verifyEmail('alice@codespirit.in');
+    expect(globalNonRole.status).toBe('unknown');
+    expect(globalNonRole.checks.smtp).toBe('unknown');
+
+    const globalRole = await svc.verifyEmail('contact@codespirit.in');
+    expect(globalRole.checks.smtp).toBe('unknown');
+    expect(globalRole.status).toBe('risky');
+    expect(globalRole.confidence).toBe(0.95);
 
     spy.mockRestore();
   });

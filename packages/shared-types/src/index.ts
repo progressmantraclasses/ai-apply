@@ -591,6 +591,7 @@ export interface EmailVerifyResultDto {
   checks: EmailVerifyChecks;
   provider: string | null;
   suggestion?: string;
+  confidence?: number;
   verifiedBy: 'builtin' | 'api';
 }
 

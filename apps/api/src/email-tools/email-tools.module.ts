@@ -69,7 +69,20 @@ const domainSchema = z.object({ domain: z.string().trim().min(3).max(300) });
 const PROBE_CHUNK = 8;
 const MAX_CANDIDATES = 24;
 const MAX_WEBSITE_EMAILS = 25;
-const COMMON_COMPANY_LOCALS = ['contact', 'hr', 'careers', 'jobs', 'hello', 'info', 'team', 'support'];
+const COMMON_COMPANY_LOCALS = [
+  'contact',
+  'hr',
+  'careers',
+  'jobs',
+  'talent',
+  'recruiting',
+  'recruitment',
+  'hello',
+  'info',
+  'team',
+  'support',
+  'founders',
+];
 const USER_AGENT = 'ApplyPilotBot/1.0 (+email lookup; respects robots.txt)';
 
 interface ProbeResult {
@@ -429,8 +442,8 @@ export class EmailToolsService {
         status,
         source: 'website',
         sourceUrl: site.emails.get(email),
-        confidence: status === 'valid' ? 0.98 : status === 'risky' ? 0.7 : 0.6,
-        ...(isRoleLocal(parsed.local) ? { name: 'Shared inbox' } : {}),
+        confidence: isRoleLocal(parsed.local) ? 0.95 : status === 'valid' ? 0.98 : status === 'risky' ? 0.7 : 0.6,
+        ...(isRoleLocal(parsed.local) ? { name: 'Role inbox (95% likely real)' } : {}),
       });
     }
     if (dropped) notes.push(`${dropped} address(es) listed on the website were rejected by the mail server and hidden.`);
@@ -447,10 +460,20 @@ export class EmailToolsService {
             email: roleEmail,
             status: 'valid',
             source: 'pattern',
-            confidence: 0.9,
-            name: 'Confirmed shared inbox',
+            confidence: 0.95,
+            name: 'Role inbox (95% likely real)',
           });
         }
+      }
+    } else if (probe.catchAll) {
+      for (const roleEmail of roleCandidates.slice(0, 6)) {
+        found.push({
+          email: roleEmail,
+          status: 'risky',
+          source: 'pattern',
+          confidence: 0.95,
+          name: 'Role inbox on catch-all domain (95% likely real)',
+        });
       }
     } else if (pattern && !probe.catchAll && candidates.length) {
       for (const c of candidates) {

@@ -70,6 +70,9 @@ function VerifyResult({ result }: { result: EmailVerifyResultDto }) {
         </div>
         <div className="flex items-center gap-2">
           {result.verifiedBy === 'api' && <Badge tone="blue">API verified</Badge>}
+          {typeof result.confidence === 'number' && result.confidence >= 0.5 && (
+            <Badge tone="blue">{Math.round(result.confidence * 100)}% likely real</Badge>
+          )}
           <Badge tone={STATUS_TONE[result.status]}>{STATUS_LABEL[result.status]}</Badge>
         </div>
       </div>

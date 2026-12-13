@@ -12,6 +12,7 @@ import { BillingModule } from './billing/billing.module';
 import { CacheModule, CacheService } from './common/cache.module';
 import { ClientSurfaceInterceptor } from './common/client-surface.interceptor';
 import { RedisThrottlerStorage } from './common/redis-throttler.storage';
+import { EmailToolsModule } from './email-tools/email-tools.module';
 import { HealthModule } from './health/health.module';
 import { JobSourcesModule } from './job-sources/job-sources.module';
 import { JobsModule } from './jobs/jobs.module';
@@ -60,6 +61,7 @@ import { UsersModule } from './users/users.module';
     RecruiterModule,
     OutreachModule,
     AutoApplyModule,
+    EmailToolsModule,
   ],
   providers: [
     {

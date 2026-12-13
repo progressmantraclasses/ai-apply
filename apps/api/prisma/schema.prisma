@@ -136,6 +136,7 @@ model User {
   gmailConnection     GmailConnection?
   outreachMessages    OutreachMessage[]
   autoApplyQueueItems AutoApplyQueueItem[]
+  emailLookups        EmailLookup[]
 
   @@index([createdAt(sort: Desc), id(sort: Desc)])
   @@index([role, createdAt(sort: Desc)])
@@ -777,4 +778,24 @@ model AutoApplyQueueItem {
   @@unique([userId, jobId])
   @@index([userId, status, position])
   @@map("auto_apply_queue_items")
+}
+
+enum EmailLookupKind {
+  VERIFY
+  DOMAIN
+}
+
+model EmailLookup {
+  id        String          @id @default(uuid()) @db.Uuid
+  userId    String          @map("user_id") @db.Uuid
+  kind      EmailLookupKind
+  query     String
+  units     Int             @default(1)
+  result    Json?           @db.JsonB
+  createdAt DateTime        @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("email_lookups")
 }

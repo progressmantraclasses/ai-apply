@@ -570,7 +570,50 @@ export interface TailorQuotaDto {
   upgradeRequired: boolean;
 }
 
-export type AutoApplyResumeMode = 'DEFAULT' | 'SELECTED' | 'TAILORED';
+export type EmailToolsQuotaDto = TailorQuotaDto;
+
+export type EmailVerifyStatus = 'valid' | 'invalid' | 'risky' | 'unknown';
+
+export interface EmailVerifyChecks {
+  syntax: boolean;
+  mx: boolean | null;
+  disposable: boolean;
+  roleBased: boolean;
+  freeProvider: boolean;
+  catchAll: boolean | null;
+  smtp: 'accepted' | 'rejected' | 'unknown' | 'skipped';
+}
+
+export interface EmailVerifyResultDto {
+  email: string;
+  status: EmailVerifyStatus;
+  reasons: string[];
+  checks: EmailVerifyChecks;
+  provider: string | null;
+  suggestion?: string;
+  verifiedBy: 'builtin' | 'api';
+}
+
+export interface EmailDomainFoundDto {
+  email: string;
+  status: EmailVerifyStatus;
+  source: 'website' | 'pattern';
+  confidence: number;
+  sourceUrl?: string;
+  name?: string;
+}
+
+export interface EmailDomainSearchResultDto {
+  domain: string;
+  organization?: string;
+  pattern?: string;
+  acceptAll: boolean;
+  pagesScanned: number;
+  emails: EmailDomainFoundDto[];
+  notes: string[];
+}
+
+export type AutoApplyResumeMode ='DEFAULT' | 'SELECTED' | 'TAILORED';
 
 export type AutoApplyQueueStatus =
   | 'QUEUED'

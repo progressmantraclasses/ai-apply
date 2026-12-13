@@ -520,3 +520,11 @@ export const FREE_DAILY_TAILOR_LIMIT = 5;
 export function hasUnlimitedTailorPlan(planCode?: string | null): boolean {
   return planCode === 'PRO' || planCode === 'MAX';
 }
+
+/** Email validator / domain finder: free users get this many units per UTC day (a domain search costs 3 units). */
+export const FREE_DAILY_EMAIL_CHECK_LIMIT = 10;
+export const EMAIL_DOMAIN_SEARCH_UNITS = 3;
+
+export function hasUnlimitedEmailToolsPlan(planCode?: string | null): boolean {
+  return planCode === 'PRO' || planCode === 'MAX';
+}

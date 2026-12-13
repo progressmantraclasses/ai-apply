@@ -84,6 +84,15 @@ function OutreachContent() {
   const [draftMeta, setDraftMeta] = useState<Draft | null>(null);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
+  // Prefill the recipient when arriving from the Email Validator & Finder (?to=name@company.com).
+  useEffect(() => {
+    const prefill = new URLSearchParams(window.location.search).get('to');
+    if (prefill && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(prefill) && prefill.length <= 254) {
+      setTo(prefill);
+      setChannel('EMAIL');
+    }
+  }, []);
+
   const gmail = useQuery({
     queryKey: ['gmail-status'],
     queryFn: () => apiFetch<GmailStatus>('/outreach/gmail/status'),

@@ -67,19 +67,10 @@
 .lp *::after {
   box-sizing: border-box;
 }
-.lp h1,
-.lp h2,
-.lp h3,
-.lp p,
-.lp ul,
-.lp ol,
-.lp dl,
-.lp dd,
-.lp figure {
+.lp :where(h1, h2, h3, p, ul, ol, dl, dd, figure) {
   margin: 0;
 }
-.lp ul,
-.lp ol {
+.lp :where(ul, ol) {
   padding: 0;
   list-style: none;
 }

@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Injectable, Module, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
@@ -22,6 +22,11 @@ import {
   NvidiaAIProvider,
   OpenAICompatibleProvider,
 } from './ai-provider';
+import { type CaptchaSolveInput, type CaptchaSolveResult, solveCaptchaWithGemini } from './captcha-solver';
+import { type AnswerContext, answerQuestion, classifyQuestion, isLongType } from './quality/answer-engine';
+import { findSimilar, normalizeQuestion } from './quality/answer-bank';
+import { buildFactBank } from './quality/fact-bank';
+import { mapFormFields } from './quality/form-fill';
 
 const profileUrls = (profile: CandidateProfileDto): string[] =>
   [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
@@ -175,27 +180,63 @@ export class AIService {
     });
   }
 
+  /** The profile a resume belongs to (or the user's default one), with experiences, projects, certifications... */
+  async getProfileForUser(userId: string, profileId?: string | null): Promise<CandidateProfileDto | null> {
+    try {
+      if (profileId) return (await this.profilesService.getById(userId, profileId)) as unknown as CandidateProfileDto;
+      const all = (await this.profilesService.list(userId)) as unknown as CandidateProfileDto[];
+      const first = all.find((p) => p.isDefault) ?? all[0];
+      return first ? ((await this.profilesService.getById(userId, first.id)) as unknown as CandidateProfileDto) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Everything the writing engines need for one user + profile (+ resume), built once per request. */
+  async loadWritingContext(
+    userId: string,
+    profileId: string,
+    opts: { resumeId?: string; job?: { title?: string; company?: string; description?: string } } = {},
+  ): Promise<AnswerContext & { resumeText: string | null }> {
+    const provider = await this.getProviderForUser(userId);
+    const profile = (await this.profilesService.getById(userId, profileId)) as unknown as CandidateProfileDto;
+    const resume = opts.resumeId
+      ? await this.prisma.resume.findFirst({ where: { id: opts.resumeId, userId }, select: { parsedText: true, parsedData: true } })
+      : await this.prisma.resume.findFirst({ where: { userId, isDefault: true }, select: { parsedText: true, parsedData: true } });
+    const bank = buildFactBank({
+      profile,
+      resumeData: (resume?.parsedData ?? null) as never,
+      resumeText: resume?.parsedText,
+    });
+    return { provider, profile, bank, job: opts.job, resumeText: resume?.parsedText ?? null };
+  }
+
+  private async similarApproved(userId: string, question: string, type: string, company?: string) {
+    const entries = await this.prisma.answerBankEntry.findMany({
+      where: { userId },
+      orderBy: { updatedAt: 'desc' },
+      take: 200,
+      select: { id: true, question: true, normalizedQuestion: true, questionType: true, answer: true, useCount: true },
+    });
+    return findSimilar(entries, question, type, { company });
+  }
+
   async generateAnswer(
     userId: string,
     input: {
       profileId: string;
       jobId?: string;
       question: string;
+      questionType?: string;
       jobDescription?: string;
       applicationId?: string;
+      options?: string[];
+      maxLength?: number;
     },
   ) {
-    const provider = await this.getProviderForUser(userId);
-    const profile = (await this.profilesService.getById(userId, input.profileId)) as unknown as CandidateProfileDto;
-    const defaultResume = await this.prisma.resume.findFirst({
-      where: { userId, isDefault: true },
-      select: { parsedText: true },
-    });
-
     let jobTitle: string | undefined;
     let companyName: string | undefined;
     let jobDescription = input.jobDescription;
-
     if (input.jobId) {
       const job = await this.prisma.job.findUnique({ where: { id: input.jobId } });
       if (job) {
@@ -204,14 +245,89 @@ export class AIService {
         jobDescription = job.description;
       }
     }
+    const ctx = await this.loadWritingContext(userId, input.profileId, {
+      job: { title: jobTitle, company: companyName, description: jobDescription },
+    });
+    const profile = ctx.profile;
+    const question = sanitizeUntrusted(input.question, 1500).text;
+    const q = { label: question, fieldType: input.questionType, options: input.options, maxLength: input.maxLength };
+    const kind = classifyQuestion(q);
 
-    const result = await provider.generateAnswer({
-      question: sanitizeUntrusted(input.question, 1500).text,
-      profile,
-      resumeText: defaultResume?.parsedText,
+    // Long-form questions: the v2 engine (type-aware, grounded, human). Reuse approved answers as a starting point.
+    if (isLongType(kind)) {
+      const similar = await this.similarApproved(userId, question, kind, companyName);
+      const recent = await this.prisma.answerBankEntry.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' }, take: 5, select: { answer: true } });
+      const res = await answerQuestion(q, {
+        ...ctx,
+        similarApproved: similar.map((e) => ({ question: e.question, answer: e.answer })),
+        recentAnswers: recent.map((r) => r.answer),
+        useJudge: process.env.AI_JUDGE_ANSWERS === '1',
+      });
+      const data = {
+        question: input.question,
+        suggestedAnswer: res.answer ? guardAiOutput(res.answer, { allowedUrls: profileUrls(profile), maxLen: 4000 }) || null : null,
+        confidence: res.confidence,
+        missingInformation: res.missingInformation,
+        groundedFacts: res.groundedFactIds,
+        requiresUserInput: res.requiresUserInput || !res.answer,
+        questionKind: kind,
+        source: res.source,
+        outline: res.outline,
+      };
+      await this.logGeneration({
+        userId,
+        applicationId: input.applicationId,
+        provider: ctx.provider.providerName,
+        model: ctx.provider.modelName,
+        taskType: 'GENERATE_ANSWER_V2',
+        inputMetadata: { profileId: input.profileId, jobId: input.jobId, question: input.question, kind, quality: res.quality ?? null },
+        output: data,
+      });
+      return { ...data, provider: ctx.provider.providerName, model: ctx.provider.modelName };
+    }
+
+    // Short / structured / identity questions: structured profile data first, then the original rule+LLM path
+    // with a profile that no longer carries salary, notice period or preferences it does not need.
+    const structured = await answerQuestion(q, ctx);
+    if (structured.answer) {
+      return {
+        question: input.question,
+        suggestedAnswer: structured.answer,
+        confidence: structured.confidence,
+        missingInformation: [],
+        groundedFacts: [],
+        requiresUserInput: false,
+        questionKind: kind,
+        source: structured.source,
+        provider: ctx.provider.providerName,
+        model: ctx.provider.modelName,
+      };
+    }
+    if (structured.requiresUserInput && kind !== 'identity') {
+      return {
+        question: input.question,
+        suggestedAnswer: null,
+        confidence: 'LOW' as const,
+        missingInformation: structured.missingInformation,
+        groundedFacts: [],
+        requiresUserInput: true,
+        questionKind: kind,
+        source: structured.source,
+        provider: ctx.provider.providerName,
+        model: ctx.provider.modelName,
+      };
+    }
+
+    const label = `${kind}`;
+    const needsComp = /salary|ctc|compensation|notice/i.test(question);
+    const slim = needsComp ? profile : ({ ...profile, expectedSalary: null, noticePeriod: null, preferences: null } as CandidateProfileDto);
+    const result = await ctx.provider.generateAnswer({
+      question,
+      profile: slim,
+      resumeText: ctx.resumeText,
       jobTitle: sanitizeUntrusted(jobTitle, 200).text || undefined,
       companyName: sanitizeUntrusted(companyName, 200).text || undefined,
-      jobDescription: wrapUntrusted('job_description', jobDescription, 8000) || undefined,
+      jobDescription: jobDescription ? sanitizeUntrusted(jobDescription, 1500).text : undefined,
     });
     result.data = {
       ...result.data,
@@ -226,13 +342,14 @@ export class AIService {
       provider: result.provider,
       model: result.model,
       taskType: 'GENERATE_ANSWER',
-      inputMetadata: { profileId: input.profileId, jobId: input.jobId, question: input.question },
+      inputMetadata: { profileId: input.profileId, jobId: input.jobId, question: input.question, kind: label },
       output: result.data,
       tokenUsage: result.tokenUsage,
     });
 
     return {
       ...result.data,
+      questionKind: kind,
       provider: result.provider,
       model: result.model,
     };
@@ -251,46 +368,78 @@ export class AIService {
       jobDescription?: string;
     },
   ) {
-    const provider = await this.getProviderForUser(userId);
-    const profile = (await this.profilesService.getById(userId, input.profileId)) as unknown as CandidateProfileDto;
-    const resume = input.resumeId
-      ? await this.prisma.resume.findFirst({ where: { id: input.resumeId, userId }, select: { parsedText: true } })
-      : await this.prisma.resume.findFirst({ where: { userId, isDefault: true }, select: { parsedText: true } });
-
-    const result = await provider.mapFullForm({
-      fields: cleanFormFields(input.fields),
-      profile,
-      resumeText: resume?.parsedText,
-      screenText: wrapUntrusted('page_text', input.screenText, 4500) || undefined,
-      jobTitle: sanitizeUntrusted(input.jobTitle, 200).text || undefined,
-      companyName: sanitizeUntrusted(input.companyName, 200).text || undefined,
-      jobDescription: wrapUntrusted('job_description', input.jobDescription, 8000) || undefined,
+    let jobTitle = sanitizeUntrusted(input.jobTitle, 200).text || undefined;
+    let companyName = sanitizeUntrusted(input.companyName, 200).text || undefined;
+    let jobDescription = input.jobDescription ? sanitizeUntrusted(input.jobDescription, 8000).text : undefined;
+    if (input.jobId) {
+      const job = await this.prisma.job.findUnique({ where: { id: input.jobId }, select: { title: true, companyName: true, description: true } });
+      if (job) {
+        jobTitle = job.title;
+        companyName = job.companyName;
+        jobDescription = job.description ?? jobDescription;
+      }
+    }
+    const ctx = await this.loadWritingContext(userId, input.profileId, {
+      resumeId: input.resumeId,
+      job: { title: jobTitle, company: companyName, description: jobDescription },
     });
-    result.data = {
-      ...result.data,
-      mappedValues: Object.fromEntries(
-        Object.entries(result.data.mappedValues ?? {}).map(([k, v]) => [
-          k,
-          typeof v === 'string' ? guardAiOutput(v, { allowedUrls: profileUrls(profile), maxLen: 3000 }) : v,
-        ]),
-      ) as Record<string, string>,
-    };
+    const profile = ctx.profile;
+    const fields = cleanFormFields(input.fields);
 
+    // v2: classify -> structured answers -> compact fact-based mapping -> long-form engine.
+    const v2 = await mapFormFields(fields, { ...ctx, screenText: input.screenText, useJudge: false });
+
+    // Anything v2 did not answer (identity/contact/dropdowns that need the original rules) goes to the original
+    // mapper, but with salary / notice / preferences removed unless a remaining field actually asks for them.
+    const remaining = fields.filter((f) => !(f.id in v2.mappedValues) && classifyQuestion({ label: f.label, fieldType: f.type, options: f.options }) !== 'file');
+    let legacy: { mappedValues: Record<string, string>; missingFields: string[] } = { mappedValues: {}, missingFields: [] };
+    let provider = ctx.provider.providerName;
+    let model = ctx.provider.modelName;
+    let tokenUsage: Record<string, unknown> | undefined;
+    if (remaining.length) {
+      const needsComp = remaining.some((f) => /salary|ctc|compensation|notice/i.test(f.label));
+      const slim = needsComp ? profile : ({ ...profile, expectedSalary: null, noticePeriod: null, preferences: null } as CandidateProfileDto);
+      const res = await ctx.provider.mapFullForm({
+        fields: remaining,
+        profile: slim,
+        resumeText: ctx.resumeText,
+        screenText: wrapUntrusted('page_text', input.screenText, 4500) || undefined,
+        jobTitle,
+        companyName,
+        jobDescription: jobDescription ? wrapUntrusted('job_description', jobDescription, 3000) : undefined,
+      });
+      legacy = { mappedValues: res.data.mappedValues ?? {}, missingFields: res.data.missingFields ?? [] };
+      provider = res.provider;
+      model = res.model;
+      tokenUsage = res.tokenUsage;
+    }
+
+    const safe = (v: unknown) => (typeof v === 'string' ? guardAiOutput(v, { allowedUrls: profileUrls(profile), maxLen: 3000 }) : v);
+    const merged: Record<string, string> = {};
+    for (const [k, v] of Object.entries(legacy.mappedValues)) {
+      // Never let the old mapper put a value that is not one of the field's options into a select/radio.
+      const f = fields.find((x) => x.id === k);
+      const ok = f?.options?.length ? f.options.find((o) => o === v) : v;
+      if (ok) merged[k] = safe(ok) as string;
+    }
+    for (const [k, v] of Object.entries(v2.mappedValues)) merged[k] = safe(v) as string;
+
+    const missing = [...new Set([...v2.missingFields, ...legacy.missingFields])].filter(
+      (label) => !fields.some((f) => f.label === label && f.id in merged),
+    );
+
+    const data = { mappedValues: merged, missingFields: missing, needsReview: v2.needsReview, fieldDetails: v2.details };
     await this.logGeneration({
       userId,
-      provider: result.provider,
-      model: result.model,
+      provider,
+      model,
       taskType: 'MAP_FULL_FORM',
-      inputMetadata: { profileId: input.profileId, fieldCount: input.fields.length },
-      output: result.data,
-      tokenUsage: result.tokenUsage,
+      inputMetadata: { profileId: input.profileId, fieldCount: input.fields.length, v2Answered: Object.keys(v2.mappedValues).length },
+      output: data,
+      tokenUsage,
     });
 
-    return {
-      ...result.data,
-      provider: result.provider,
-      model: result.model,
-    };
+    return { ...data, provider, model };
   }
 
   async selectOption(
@@ -324,6 +473,65 @@ export class AIService {
       provider: result.provider,
       model: result.model,
     };
+  }
+
+  async solveCaptcha(userId: string, input: CaptchaSolveInput): Promise<CaptchaSolveResult> {
+    const settings = await this.prisma.userSetting.findUnique({ where: { userId } });
+    const keys = extractDecryptedAiKeys(settings?.preferences);
+    const personalOnly = Boolean(keys.usePersonalKeysOnly);
+    const apiKey = keys.geminiApiKey || (personalOnly ? '' : process.env.GEMINI_API_KEY || '');
+    if (!apiKey) {
+      throw new BadRequestException('Add a Gemini API key in Settings to enable CAPTCHA auto-solve.');
+    }
+    const model = keys.geminiModel || process.env.GEMINI_MODEL || process.env.AI_MODEL || 'gemini-2.5-flash';
+    return solveCaptchaWithGemini(apiKey, model, input);
+  }
+
+  // ---- Answer Bank (approved answers the user can reuse) ------------------------------------------------------
+  listAnswerBank(userId: string) {
+    return this.prisma.answerBankEntry.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' }, take: 200 });
+  }
+
+  async saveToAnswerBank(
+    userId: string,
+    input: { question: string; answer: string; questionType?: string; companyName?: string; jobTitle?: string },
+  ) {
+    const question = sanitizeUntrusted(input.question, 1500).text;
+    const type = input.questionType || classifyQuestion({ label: question, fieldType: 'textarea' });
+    const normalizedQuestion = normalizeQuestion(question, input.companyName);
+    const existing = await this.prisma.answerBankEntry.findFirst({ where: { userId, normalizedQuestion, companyName: input.companyName ?? null } });
+    if (existing) {
+      return this.prisma.answerBankEntry.update({ where: { id: existing.id }, data: { answer: input.answer, questionType: type, jobTitle: input.jobTitle ?? existing.jobTitle } });
+    }
+    return this.prisma.answerBankEntry.create({
+      data: { userId, question, normalizedQuestion, questionType: type, answer: input.answer, companyName: input.companyName ?? null, jobTitle: input.jobTitle ?? null },
+    });
+  }
+
+  async deleteFromAnswerBank(userId: string, id: string) {
+    await this.prisma.answerBankEntry.deleteMany({ where: { id, userId } });
+    return { ok: true };
+  }
+
+  /** Records accept / edit / reject so quality can be measured on real usage. */
+  async recordFeedback(
+    userId: string,
+    input: { kind: string; action: 'accepted' | 'edited' | 'rejected'; refId?: string; original?: string; final?: string },
+  ) {
+    let editRatio: number | null = null;
+    if (input.original != null && input.final != null) {
+      const a = input.original;
+      const b = input.final;
+      const max = Math.max(a.length, b.length) || 1;
+      // Cheap proxy for edit distance: share of characters outside the common prefix and suffix.
+      let p = 0;
+      while (p < a.length && p < b.length && a[p] === b[p]) p++;
+      let sfx = 0;
+      while (sfx < a.length - p && sfx < b.length - p && a[a.length - 1 - sfx] === b[b.length - 1 - sfx]) sfx++;
+      editRatio = Math.min(1, (Math.max(a.length, b.length) - p - sfx) / max);
+    }
+    await this.prisma.aiFeedback.create({ data: { userId, kind: input.kind, action: input.action, refId: input.refId ?? null, editRatio } });
+    return { ok: true, editRatio };
   }
 
   async analyzeJob(userId: string, description: string) {
@@ -385,6 +593,33 @@ const selectOptionSchema = z.object({
   desiredValue: z.string().max(400).default(''),
   options: z.array(z.string().max(300)).max(300),
 });
+// ~1MB of base64 is plenty for a captcha crop; anything bigger is not a captcha.
+export const solveCaptchaSchema = z.object({
+  imageBase64: z
+    .string()
+    .max(1_400_000)
+    .regex(/^[A-Za-z0-9+/=]+$/, 'imageBase64 must be raw base64 without a data: prefix'),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']).default('image/png'),
+  kind: z.enum(['text', 'image-select']).default('text'),
+  prompt: z.string().max(300).optional(),
+  grid: z
+    .object({ cols: z.number().int().min(1).max(6), rows: z.number().int().min(1).max(6) })
+    .optional(),
+});
+const answerBankSchema = z.object({
+  question: z.string().min(2).max(2000),
+  answer: z.string().min(1).max(6000),
+  questionType: z.string().max(40).optional(),
+  companyName: z.string().max(200).optional(),
+  jobTitle: z.string().max(200).optional(),
+});
+const feedbackSchema = z.object({
+  kind: z.enum(['answer', 'email', 'cover_letter', 'resume', 'form_fill']),
+  action: z.enum(['accepted', 'edited', 'rejected']),
+  refId: z.string().max(80).optional(),
+  original: z.string().max(12000).optional(),
+  final: z.string().max(12000).optional(),
+});
 const textSchema = (key: string, max: number) => z.object({ [key]: z.string().max(max).default('') });
 const matchJobSchema = z.object({
   jobTitle: z.string().max(300),
@@ -417,8 +652,11 @@ export class AIController {
       profileId: string;
       jobId?: string;
       question: string;
+      questionType?: string;
       jobDescription?: string;
       applicationId?: string;
+      options?: string[];
+      maxLength?: number;
     },
   ) {
     return this.aiService.generateAnswer(user.userId, body);
@@ -454,6 +692,44 @@ export class AIController {
     },
   ) {
     return this.aiService.selectOption(user.userId, body);
+  }
+
+  @Post('solve-captcha')
+  // Vision calls are costly and a captcha needs few attempts per application: keep this tighter than the class default.
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  solveCaptcha(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(solveCaptchaSchema)) body: CaptchaSolveInput,
+  ) {
+    return this.aiService.solveCaptcha(user.userId, body);
+  }
+
+  @Get('answer-bank')
+  listAnswerBank(@CurrentUser() user: AuthenticatedUser) {
+    return this.aiService.listAnswerBank(user.userId);
+  }
+
+  @Post('answer-bank')
+  saveAnswerBank(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(answerBankSchema))
+    body: { question: string; answer: string; questionType?: string; companyName?: string; jobTitle?: string },
+  ) {
+    return this.aiService.saveToAnswerBank(user.userId, body);
+  }
+
+  @Delete('answer-bank/:id')
+  deleteAnswerBank(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.aiService.deleteFromAnswerBank(user.userId, id);
+  }
+
+  @Post('feedback')
+  feedback(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(feedbackSchema))
+    body: { kind: string; action: 'accepted' | 'edited' | 'rejected'; refId?: string; original?: string; final?: string },
+  ) {
+    return this.aiService.recordFeedback(user.userId, body);
   }
 
   @Post('analyze-job')

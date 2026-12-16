@@ -40,7 +40,8 @@ import { LocalStorageService } from '../storage/storage.module';
 import { AIModule, AIService } from '../ai/ai.module';
 import { ResumeParserService, mergeAiResume } from './resume-parser.service';
 import { buildResumeChecklist, generateSuggestions } from './resume-advisor';
-import { renderResumePdf, resumeToText } from './resume-render';
+import { RESUME_TEMPLATES, type ResumeTemplate, renderResumeDocx, renderResumePdf, resumeToText } from './resume-render';
+import { scoreAts } from './ats-score';
 import { tailorResume } from './resume-tailor';
 import type { ParsedResumeData, PlanCode, TailorQuotaDto } from '@applypilot/shared-types';
 
@@ -142,9 +143,9 @@ export class ResumesService {
     userId: string,
     parent: { id: string; profileId: string | null },
     data: ParsedResumeData,
-    meta: { kind: 'TAILORED' | 'GENERATED'; fileName: string; jobId?: string },
+    meta: { kind: 'TAILORED' | 'GENERATED'; fileName: string; jobId?: string; template?: ResumeTemplate; maxPages?: number },
   ) {
-    const pdf = renderResumePdf(data);
+    const pdf = renderResumePdf(data, { template: meta.template, maxPages: meta.maxPages });
     const stored = await this.storage.save(pdf, meta.fileName, `resumes/${userId}`);
     const version =
       (await this.prisma.resume.count({ where: { userId, parentResumeId: parent.id, jobId: meta.jobId ?? null, kind: meta.kind } })) + 1;
@@ -199,7 +200,7 @@ export class ResumesService {
   }
 
   /** Rewrite this resume for one job (facts stay fixed), render it to PDF and save it as a new resume version. */
-  async tailor(userId: string, id: string, jobId: string) {
+  async tailor(userId: string, id: string, jobId: string, opts: { template?: ResumeTemplate } = {}) {
     const quota = await this.getTailorQuota(userId);
     if (quota.upgradeRequired) {
       throw new ForbiddenException({
@@ -215,13 +216,15 @@ export class ResumesService {
     const job = await this.prisma.job.findUnique({ where: { id: jobId }, select: { title: true, companyName: true, description: true } });
     if (!job) throw new NotFoundException('Job not found');
     const provider = await this.ai.getProviderForUser(userId);
+    const profile = await this.ai.getProfileForUser(userId, resume.profileId);
     let result;
     try {
-      result = await tailorResume(provider, { ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] }, {
-        title: job.title,
-        company: job.companyName,
-        description: job.description,
-      });
+      result = await tailorResume(
+        provider,
+        { ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] },
+        { title: job.title, company: job.companyName, description: job.description },
+        { profile },
+      );
     } catch (err) {
       this.logger.warn(`tailor failed: ${err instanceof Error ? err.message : String(err)}`);
       throw new ServiceUnavailableException('AI is unavailable right now. Add or check an API key in Settings and try again.');
@@ -230,9 +233,42 @@ export class ResumesService {
       kind: 'TAILORED',
       fileName: this.safeName(data.fullName, job.companyName, job.title),
       jobId,
+      template: opts.template,
+      maxPages: (result.data.experiences?.length ?? 0) > 3 ? 2 : 1,
     });
     const updatedQuota = await this.getTailorQuota(userId);
-    return { resume: saved, changes: result.changes, rejected: result.rejected, provider: result.provider, model: result.model, quota: updatedQuota };
+    return {
+      resume: saved,
+      changes: result.changes,
+      rejected: result.rejected,
+      provider: result.provider,
+      model: result.model,
+      ats: result.ats ? { before: result.ats.before.score, after: result.ats.after.score, report: result.ats.after } : undefined,
+      quota: updatedQuota,
+    };
+  }
+
+  /** ATS-style estimate for a resume, optionally against one job. No AI call: deterministic and explained. */
+  async atsScore(userId: string, id: string, jobId?: string) {
+    const resume = await this.getById(userId, id);
+    const data = resume.parsedData as unknown as ParsedResumeData | null;
+    if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
+    const job = jobId ? await this.prisma.job.findUnique({ where: { id: jobId }, select: { title: true, description: true } }) : null;
+    if (jobId && !job) throw new NotFoundException('Job not found');
+    return scoreAts({ ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] }, job?.description, job?.title);
+  }
+
+  /** Re-render a resume's structured data as PDF or DOCX in one of the templates (no AI involved). */
+  async exportResume(userId: string, id: string, opts: { format: 'pdf' | 'docx'; template?: ResumeTemplate; maxPages?: number }) {
+    const resume = await this.getById(userId, id);
+    const data = resume.parsedData as unknown as ParsedResumeData | null;
+    if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
+    const full = { ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] };
+    const base = this.safeName(data.fullName, 'resume').replace(/\.pdf$/, '');
+    if (opts.format === 'docx') {
+      return { buffer: await renderResumeDocx(full, { template: opts.template }), fileName: `${base}.docx`, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+    }
+    return { buffer: renderResumePdf(full, { template: opts.template, maxPages: opts.maxPages }), fileName: `${base}.pdf`, mime: 'application/pdf' };
   }
 
   /** Render a clean, ATS-friendly PDF from this resume's parsed data (no AI involved). */
@@ -382,6 +418,34 @@ export class ResumesController {
     return this.resumesService.getTailorQuota(user.userId);
   }
 
+  @Get(':id/ats')
+  ats(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Query('jobId') jobId?: string) {
+    const safe = jobId && /^[0-9a-f-]{36}$/i.test(jobId) ? jobId : undefined;
+    return this.resumesService.atsScore(user.userId, id, safe);
+  }
+
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Get(':id/export')
+  async exportFile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+    @Query('format') format?: string,
+    @Query('template') template?: string,
+    @Query('maxPages') maxPages?: string,
+  ) {
+    const tpl = RESUME_TEMPLATES.includes(template as ResumeTemplate) ? (template as ResumeTemplate) : undefined;
+    const pages = Number(maxPages);
+    const out = await this.resumesService.exportResume(user.userId, id, {
+      format: format === 'docx' ? 'docx' : 'pdf',
+      template: tpl,
+      maxPages: pages === 1 || pages === 2 ? pages : undefined,
+    });
+    res.setHeader('Content-Type', out.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${out.fileName.replace(/[\r\n"]/g, '')}"`);
+    res.send(out.buffer);
+  }
+
   @Get(':id')
   getOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
     return this.resumesService.getById(user.userId, id);
@@ -431,9 +495,10 @@ export class ResumesController {
 
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post(':id/tailor')
-  tailor(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: { jobId?: string }) {
+  tailor(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: { jobId?: string; template?: string }) {
     if (!body?.jobId || !/^[0-9a-f-]{36}$/i.test(body.jobId)) throw new BadRequestException('jobId is required');
-    return this.resumesService.tailor(user.userId, id, body.jobId);
+    const template = RESUME_TEMPLATES.includes(body.template as ResumeTemplate) ? (body.template as ResumeTemplate) : undefined;
+    return this.resumesService.tailor(user.userId, id, body.jobId, { template });
   }
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })

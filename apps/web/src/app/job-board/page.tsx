@@ -23,6 +23,8 @@ import { CustomQuestionFormRenderer } from '@/components/recruiter-form-builder'
 import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
 import { ApplyResumePicker } from '@/components/resume-assistant';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
+import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
+import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
 import { apiFetch } from '@/lib/api';
 
 interface BoardJobItem extends JobDto {
@@ -90,6 +92,7 @@ function JobBoardContent() {
   const [closingWindow, setClosingWindow] = useState<'ALL' | '3D' | '7D'>('ALL');
   const [sort, setSort] = useState<'newest' | 'popular' | 'closing_soon'>('newest');
   const [page, setPage] = useState(1);
+  const { filter: jobFilter } = useJobFilter();
 
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
   const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
@@ -104,7 +107,7 @@ function JobBoardContent() {
 
   useEffect(() => {
     setPage(1);
-  }, [feed, q, atsPlatform, location, workMode, employmentType, closingWindow, sort]);
+  }, [feed, q, atsPlatform, location, workMode, employmentType, closingWindow, sort, jobFilter]);
 
   const { data, isLoading } = useQuery({
     queryKey: [
@@ -117,6 +120,7 @@ function JobBoardContent() {
       employmentType,
       closingWindow,
       sort,
+      jobFilter,
       page,
     ],
     queryFn: () => {
@@ -131,6 +135,7 @@ function JobBoardContent() {
       if (workMode) params.set('workMode', workMode);
       if (employmentType) params.set('employmentType', employmentType);
       if (closingWindow !== 'ALL') params.set('closingWindow', closingWindow);
+      appendJobFilter(params, jobFilter);
       return apiFetch<JobBoardResponse>(`/jobs/board?${params.toString()}`);
     },
   });
@@ -423,18 +428,9 @@ function JobBoardContent() {
             <option value="On-site">On-site</option>
           </select>
 
-          <select
-            value={employmentType}
-            onChange={(e) => setEmploymentType(e.target.value)}
-            className="h-10 rounded-lg border border-border bg-background px-3 text-sm"
-          >
-            <option value="">Job Type: All</option>
-            <option value="Internship">Internship</option>
-            <option value="Full-time">Full-time</option>
-            <option value="Part-time">Part-time</option>
-            <option value="Contract">Contract</option>
-          </select>
         </div>
+
+        <JobFilterBar profileYears={profiles.find((p) => p.isDefault)?.experienceYears ?? profiles[0]?.experienceYears ?? null} />
 
         {/* Quick Filter Chips */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
@@ -593,6 +589,7 @@ function JobBoardContent() {
                     {job.employmentType && (
                       <span className="rounded-md bg-muted px-2 py-1">{job.employmentType}</span>
                     )}
+                    <JobLevelLabel job={job} />
                     {job.salaryMin || job.salaryMax ? (
                       <span className="rounded-md bg-emerald-500/10 px-2 py-1 font-medium text-emerald-600 dark:text-emerald-400">
                         {job.currency || 'INR'} {job.salaryMin ? job.salaryMin.toLocaleString('en-IN') : ''}

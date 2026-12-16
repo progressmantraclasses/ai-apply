@@ -2,10 +2,12 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
   Compass,
+  Rocket,
+  PenLine,
   Flame,
   Building2,
   Sparkles,
@@ -29,15 +31,17 @@ import { useAuth, useTheme } from './providers';
 import { Button, cn } from './ui';
 
 const CANDIDATE_NAV_ITEMS = [
-  { href: '/', label: 'Overview', icon: LayoutDashboard },
+  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/job-board', label: 'Job Board', icon: Flame },
   { href: '/discover', label: 'Discover Jobs', icon: Compass },
+  { href: '/startup-boards', label: 'Startup & VC Boards', icon: Rocket },
   { href: '/recommended', label: 'Recommended Jobs', icon: Sparkles },
   { href: '/auto-apply', label: 'Auto-Apply Queue', icon: Zap },
   { href: '/applications', label: 'Applications', icon: Briefcase },
   { href: '/outreach', label: 'Recruiter Outreach', icon: Send },
   { href: '/email-finder', label: 'Email Validator & Finder', icon: MailCheck },
   { href: '/resumes', label: 'Resumes', icon: FileText },
+  { href: '/cover-letters', label: 'Cover Letters', icon: PenLine },
   { href: '/profile', label: 'Candidate Profile', icon: UserCircle },
   { href: '/automation', label: 'Automation Settings', icon: ShieldCheck },
   { href: '/integrations', label: 'Integrations', icon: Plug },
@@ -52,6 +56,7 @@ const RECRUITER_NAV_ITEMS = [
 
 export function SidebarShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -65,7 +70,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
         )}
       >
         <div className="flex h-16 items-center justify-between border-b border-border px-5">
-          <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
+          <Link href={user?.role === 'RECRUITER' ? '/recruiter' : '/dashboard'} className="flex items-center gap-2 font-semibold tracking-tight">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
               AP
             </span>
@@ -110,7 +115,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
               {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
             </button>
           </div>
-          <Button variant="outline" size="sm" className="w-full justify-start" onClick={() => void logout()}>
+          <Button variant="outline" size="sm" className="w-full justify-start" onClick={() => void logout().then(() => router.push('/'))}>
             <LogOut className="h-4 w-4" />
             Sign out
           </Button>

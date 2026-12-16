@@ -19,7 +19,7 @@ import {
   smtpProbe,
   suggestEmailFix,
 } from '../src/email-tools/email-verify';
-import { extractEmails, extractPeople, inferPattern, localFor, robotsAllows } from '../src/email-tools/email-scrape';
+import { extractEmails, extractPeople, inferPattern, localFor, matchSiteEvidence, robotsAllows } from '../src/email-tools/email-scrape';
 import { EmailToolsService } from '../src/email-tools/email-tools.module';
 
 const mx = dns.resolveMx as jest.Mock;
@@ -289,5 +289,42 @@ describe('EmailToolsService quota', () => {
     expect(globalRole.confidence).toBe(0.95);
 
     spy.mockRestore();
+  });
+});
+
+describe('deliverable verdict', () => {
+  const mail = { hasMail: true, hosts: ['mx.acme.com'] };
+  const parsed = parseEmail('jane@acme.com')!;
+  it('maps statuses to a simple yes / no / unsure answer', () => {
+    expect(buildVerifyResult({ parsed, mail, smtp: 'accepted', catchAll: false }).deliverable).toBe('yes');
+    expect(buildVerifyResult({ parsed, mail, smtp: 'rejected', catchAll: false }).deliverable).toBe('no');
+    expect(buildVerifyResult({ parsed, mail: { hasMail: false, hosts: [] }, smtp: 'skipped', catchAll: null }).deliverable).toBe('no');
+    expect(buildVerifyResult({ parsed, mail, smtp: 'accepted', catchAll: true }).deliverable).toBe('unsure');
+    expect(buildVerifyResult({ parsed, mail, smtp: 'unknown', catchAll: null }).deliverable).toBe('unsure');
+  });
+});
+
+describe('catch-all site evidence', () => {
+  const site = {
+    emails: ['ask@acme.com', 'hello@acme.com'],
+    people: [{ first: 'Aseem', last: 'Gupta' }, { first: 'Jo', last: 'Li' }],
+  };
+  it('upgrades when the exact address is published', () => {
+    expect(matchSiteEvidence('ask@acme.com', site)?.kind).toBe('listed');
+  });
+  it('matches a listed team member by name pattern', () => {
+    expect(matchSiteEvidence('aseem@acme.com', site)?.kind).toBe('person');
+    expect(matchSiteEvidence('aseem.gupta@acme.com', site)?.kind).toBe('person');
+    expect(matchSiteEvidence('agupta@acme.com', site)?.kind).toBe('person');
+  });
+  it('gives no evidence for strangers, role inboxes or too-generic names', () => {
+    expect(matchSiteEvidence('random@acme.com', site)).toBeNull();
+    expect(matchSiteEvidence('support@acme.com', site)).toBeNull();
+    expect(matchSiteEvidence('jo@acme.com', site)).toBeNull();
+  });
+  it('explains catch-all in the verdict (will not bounce, mailbox unconfirmed)', () => {
+    const r = buildVerifyResult({ parsed: parseEmail('x@acme.com')!, mail: { hasMail: true, hosts: ['mx.acme.com'] }, smtp: 'accepted', catchAll: true });
+    expect(r.deliverable).toBe('unsure');
+    expect(r.verdict).toMatch(/will not bounce/);
   });
 });

@@ -7,7 +7,9 @@ import type { CandidateProfileDto, GeneratedAnswerResult, JobDto, JobMatchDto } 
 import { AppGate } from '@/components/app-gate';
 import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
+import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { apiFetch } from '@/lib/api';
+import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
 
 export default function RecommendedJobsPage() {
   return (
@@ -24,11 +26,12 @@ function RecommendedContent() {
   const [queueModalJobs, setQueueModalJobs] = useState<QueueTargetJob[]>([]);
   const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
+  const { filter: jobFilter, active: filterActive } = useJobFilter();
 
   const { data: recommendations = [], isLoading } = useQuery({
-    queryKey: ['recommendations'],
+    queryKey: ['recommendations', jobFilter],
     queryFn: () =>
-      apiFetch<Array<{ job: JobDto; match: JobMatchDto }>>('/matching/recommendations'),
+      apiFetch<Array<{ job: JobDto; match: JobMatchDto }>>(`/matching/recommendations?${appendJobFilter(new URLSearchParams(), jobFilter).toString()}`),
   });
 
   const { data: profiles = [] } = useQuery({
@@ -61,6 +64,8 @@ function RecommendedContent() {
         </p>
       </div>
 
+      <JobFilterBar profileYears={profiles.find((p) => p.isDefault)?.experienceYears ?? profiles[0]?.experienceYears ?? null} />
+
       {feedback && (
         <div className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm">{feedback}</div>
       )}
@@ -69,7 +74,9 @@ function RecommendedContent() {
         <Skeleton className="h-64 w-full" />
       ) : recommendations.length === 0 ? (
         <Card className="p-8 text-center text-sm text-muted-foreground">
-          No recommendations available yet. Ensure you have a Candidate Profile and discovered jobs.
+          {filterActive
+            ? 'No recommendations match this job type / experience filter. Try fewer filters.'
+            : 'No recommendations available yet. Ensure you have a Candidate Profile and discovered jobs.'}
         </Card>
       ) : (
         <div className="grid gap-4">
@@ -81,6 +88,9 @@ function RecommendedContent() {
                   <p className="text-sm text-muted-foreground">
                     {job.companyName} {job.location ? `• ${job.location}` : ''}
                   </p>
+                  <div className="mt-1 text-xs">
+                    <JobLevelLabel job={job} />
+                  </div>
                 </div>
                 <Badge tone={match.matchScore >= 75 ? 'green' : match.matchScore >= 50 ? 'amber' : 'red'}>
                   Job Match: {match.matchScore}%

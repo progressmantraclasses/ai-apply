@@ -65,11 +65,11 @@ interface CandidateOtpRequestResponse {
   devOtp?: string;
 }
 
-export function AuthScreen() {
+export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 'register' } = {}) {
   const router = useRouter();
   const { setSession } = useAuth();
   const [accountType, setAccountType] = useState<'candidate' | 'recruiter'>('candidate');
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
 
   // Shared / Candidate fields
   const [email, setEmail] = useState('');

@@ -29,6 +29,7 @@ import { RecruiterGuard } from '../auth/recruiter.guard';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JobsModule, parseDeadlineDate } from '../jobs/jobs.module';
+import { jobLevelData } from '../jobs/job-filter';
 import { PrismaService } from '../prisma/prisma.module';
 
 const COMMON_SKILL_KEYWORDS = [
@@ -299,6 +300,7 @@ export class RecruiterService {
         description: dto.description.trim(),
         location: dto.location?.trim() || null,
         employmentType: dto.employmentType?.trim() || 'Internship',
+        ...jobLevelData({ title: dto.title, description: dto.description, employmentType: dto.employmentType?.trim() || 'Internship' }),
         workMode: dto.workMode?.trim() || 'Hybrid',
         salaryMin: dto.salaryMin,
         salaryMax: dto.salaryMax ?? null,

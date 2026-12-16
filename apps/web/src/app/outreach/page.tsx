@@ -35,7 +35,26 @@ interface Draft {
   model: string;
   usedTemplate?: boolean;
   resume: { id: string; fileName: string } | null;
+  mode?: 'generated' | 'template-filled' | 'template-improved';
+  subjectOptions?: string[];
+  changes?: Array<{ type: 'added' | 'removed'; text: string }>;
+  userClaimWarnings?: string[];
+  quality?: { attempts: number; score?: number; issues: string[] };
 }
+interface EmailTemplate {
+  id: string;
+  name: string;
+  intent: string;
+  subject: string;
+  body: string;
+}
+const INTENTS = [
+  { value: 'COLD', label: 'First message' },
+  { value: 'REFERRAL', label: 'Ask for a referral' },
+  { value: 'FOLLOW_UP', label: 'Follow up (no reply yet)' },
+  { value: 'THANK_YOU', label: 'Thank you after interview' },
+  { value: 'REPLY', label: 'Reply to their message' },
+] as const;
 interface HistoryItem {
   id: string;
   channel: Channel;
@@ -78,6 +97,10 @@ function OutreachContent() {
   const [linkedinUrl, setLinkedinUrl] = useState('');
   const [tone, setTone] = useState<Tone>('professional');
   const [senderNote, setSenderNote] = useState('');
+  const [intent, setIntent] = useState<(typeof INTENTS)[number]['value']>('COLD');
+  const [templateId, setTemplateId] = useState('');
+  const [templateMode, setTemplateMode] = useState<'improve' | 'asis'>('improve');
+  const [tplName, setTplName] = useState('');
   const [attachResume, setAttachResume] = useState(true);
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -135,6 +158,24 @@ function OutreachContent() {
     onError: fail,
   });
 
+  const { data: templates = [], refetch: refetchTemplates } = useQuery({
+    queryKey: ['outreach-templates'],
+    queryFn: () => apiFetch<EmailTemplate[]>('/outreach/templates'),
+  });
+  const saveTemplate = useMutation({
+    mutationFn: () =>
+      apiFetch<EmailTemplate>('/outreach/templates', {
+        method: 'POST',
+        body: JSON.stringify({ name: tplName.trim(), intent, subject, body }),
+      }),
+    onSuccess: (t) => {
+      setTplName('');
+      setTemplateId(t.id);
+      setNotice({ tone: 'ok', text: `Saved template "${t.name}". Use {{recruiter_first_name}}, {{company}}, {{role}}, {{my_name}} to personalise it.` });
+      void refetchTemplates();
+    },
+    onError: fail,
+  });
   const generate = useMutation({
     mutationFn: () =>
       apiFetch<Draft>('/outreach/generate', {
@@ -148,6 +189,9 @@ function OutreachContent() {
           company: company.trim() || undefined,
           roleTitle: roleTitle.trim() || undefined,
           senderNote: senderNote.trim() || undefined,
+          intent,
+          templateId: templateId || undefined,
+          templateMode,
         }),
       }),
     onSuccess: (d) => {
@@ -406,6 +450,40 @@ function OutreachContent() {
             </label>
           </div>
 
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-xs font-medium">
+              What is this message for?
+              <select value={intent} onChange={(e) => setIntent(e.target.value as typeof intent)} className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm">
+                {INTENTS.map((i) => (
+                  <option key={i.value} value={i.value}>
+                    {i.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-xs font-medium">
+              My own template (optional)
+              <select value={templateId} onChange={(e) => setTemplateId(e.target.value)} className="h-10 w-full rounded-lg border border-border bg-background px-3 text-sm">
+                <option value="">Write it for me</option>
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {templateId && (
+            <div className="rounded-lg bg-muted/40 p-3 text-xs">
+              <label className="mr-4 inline-flex items-center gap-1.5">
+                <input type="radio" checked={templateMode === 'improve'} onChange={() => setTemplateMode('improve')} /> Improve my template (keeps my wording and structure)
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <input type="radio" checked={templateMode === 'asis'} onChange={() => setTemplateMode('asis')} /> Use as-is (only fill names)
+              </label>
+            </div>
+          )}
+
           <Button className="w-full" onClick={() => generate.mutate()} disabled={generate.isPending}>
             {generate.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             {draftMeta ? 'Regenerate draft' : 'Generate draft from my profile'}
@@ -435,7 +513,43 @@ function OutreachContent() {
                 <label className="space-y-1 text-xs font-medium">
                   Subject
                   <Input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} />
+                  {(draftMeta?.subjectOptions?.length ?? 0) > 1 && (
+                    <span className="mt-1 flex flex-wrap gap-1.5">
+                      {draftMeta!.subjectOptions!.map((o) => (
+                        <button key={o} type="button" onClick={() => setSubject(o)} className={`rounded-full border px-2.5 py-0.5 text-[11px] ${o === subject ? 'border-primary bg-primary/10' : 'border-border hover:bg-muted'}`}>
+                          {o}
+                        </button>
+                      ))}
+                    </span>
+                  )}
                 </label>
+              )}
+              {draftMeta?.mode === 'template-improved' && draftMeta.changes && (
+                <details className="rounded-lg border border-border p-3 text-xs" open>
+                  <summary className="cursor-pointer font-medium">What changed in your template ({draftMeta.changes.length})</summary>
+                  <ul className="mt-2 space-y-1">
+                    {draftMeta.changes.map((c, i) => (
+                      <li key={i} className={c.type === 'added' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 line-through'}>
+                        {c.type === 'added' ? '+ ' : '- '}
+                        {c.text}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {draftMeta?.userClaimWarnings && draftMeta.userClaimWarnings.length > 0 && (
+                <p className="rounded-lg border border-amber-500/40 p-2 text-xs text-amber-700 dark:text-amber-400">
+                  Your template says things that are not in your profile or resume: {draftMeta.userClaimWarnings.join('; ')}. Kept as you wrote it. Check they are true.
+                </p>
+              )}
+              {channel === 'EMAIL' && body.trim().length >= 10 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <Input className="h-8 max-w-[220px]" placeholder="Save this as my template: name" value={tplName} onChange={(e) => setTplName(e.target.value)} />
+                  <Button size="sm" variant="outline" type="button" disabled={!tplName.trim() || saveTemplate.isPending} onClick={() => saveTemplate.mutate()}>
+                    Save template
+                  </Button>
+                  <span className="text-muted-foreground">Tip: replace names with {'{{recruiter_first_name}}'}, {'{{company}}'}, {'{{role}}'}.</span>
+                </div>
               )}
               <div className="space-y-1">
                 <Textarea rows={channel === 'EMAIL' ? 13 : 7} value={body} onChange={(e) => setBody(e.target.value)} />

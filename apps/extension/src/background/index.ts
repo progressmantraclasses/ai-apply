@@ -11,6 +11,14 @@ import type {
   UserSummary,
 } from '@applypilot/shared-types';
 import { extensionApi, getTokens, saveTokens } from '../lib/api';
+import {
+  DISCOVERY_PLATFORMS,
+  type DiscoveryRequest,
+  clearDiscovery,
+  getDiscoveryState,
+  runDiscovery,
+  stopDiscovery,
+} from './discovery';
 
 const API_BASE = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
 
@@ -134,6 +142,47 @@ async function injectContentScript(tabId: number): Promise<void> {
     target: { tabId, frameIds: [0] },
     files: [scriptFile],
   });
+}
+
+const CAPTCHA_MIN_CONFIDENCE = 0.6;
+const CAPTCHA_MAX_ATTEMPTS = 2;
+
+/**
+ * Tries to solve a simple text-image CAPTCHA: screenshot of the image -> Gemini (via our API) -> type the answer.
+ * 'none'   = no simple image captcha on the page (nothing to do)
+ * 'solved' = answer typed into the captcha input
+ * 'failed' = captcha present but we could not read/solve it (caller must fall back to the user)
+ * We cannot verify the answer server-side from here; the page's own validation / the user's final review does that.
+ */
+async function trySolveTextCaptcha(tabId: number): Promise<'none' | 'solved' | 'failed'> {
+  for (let attempt = 1; attempt <= CAPTCHA_MAX_ATTEMPTS; attempt++) {
+    const cap = await sendToTab<{
+      captcha?: { found: boolean; imageBase64?: string; mimeType?: string; hint?: string };
+    }>(tabId, { type: 'CAPTCHA_CAPTURE' }).catch(() => null);
+    if (!cap?.captcha?.found) return 'none';
+    if (!cap.captcha.imageBase64) return 'failed';
+
+    try {
+      const solved = await extensionApi<{ answer: string; confidence: number }>('/ai/solve-captcha', {
+        method: 'POST',
+        body: JSON.stringify({
+          imageBase64: cap.captcha.imageBase64,
+          mimeType: cap.captcha.mimeType || 'image/png',
+          kind: 'text',
+          prompt: cap.captcha.hint || undefined,
+        }),
+      });
+      if (!solved.answer || solved.confidence < CAPTCHA_MIN_CONFIDENCE) continue;
+      const fill = await sendToTab<{ filled?: boolean }>(tabId, { type: 'CAPTCHA_FILL', text: solved.answer }).catch(
+        () => null,
+      );
+      if (fill?.filled) return 'solved';
+    } catch {
+      // No Gemini key / quota / network: stop retrying and let the user finish it manually.
+      return 'failed';
+    }
+  }
+  return 'failed';
 }
 
 async function sendToTab<T>(tabId: number, payload: unknown, timeoutMs = 45000): Promise<T> {
@@ -474,7 +523,17 @@ async function processSingleQueueItem(
         }
       }
 
-      // Never advance or submit past a CAPTCHA; leave filled fields ready for user verification
+      // Simple image captchas: screenshot -> Gemini -> type answer. reCAPTCHA/hCaptcha/Turnstile stay manual.
+      batchState.currentStep = `Step ${step}: checking for CAPTCHA…`;
+      await persistAndBroadcastBatch();
+      const captchaOutcome = await trySolveTextCaptcha(tab.id);
+      if (captchaOutcome === 'failed') {
+        captchaHit = true;
+      } else if (captchaOutcome === 'solved') {
+        combinedFill?.warnings.push('CAPTCHA was auto-solved by AI — double-check it before final submit.');
+      }
+
+      // Never advance or submit past a CAPTCHA we could not handle; leave filled fields ready for user verification
       if (captchaHit) {
         break;
       }
@@ -684,6 +743,16 @@ chrome.runtime.onInstalled.addListener(() => {
   console.log('ApplyPilot Extension installed');
 });
 
+/** The web app is trusted but its input is still validated: only known job types and a sane experience number. */
+function sanitizeJobFilter(raw: unknown): DiscoveryRequest['jobFilter'] {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as { types?: unknown; experience?: unknown };
+  const allowed = ['INTERNSHIP', 'FRESHER', 'FULL_TIME'] as const;
+  const types = Array.isArray(r.types) ? allowed.filter((t) => (r.types as unknown[]).includes(t)) : [];
+  const exp = typeof r.experience === 'number' && Number.isFinite(r.experience) && r.experience >= 0 && r.experience <= 40 ? r.experience : null;
+  return { types: [...types], experience: exp };
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'PING' || message?.type === 'BRIDGE_PING') {
     sendResponse({ ok: true, version: chrome.runtime.getManifest().version });
@@ -708,6 +777,46 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === 'BRIDGE_GET_BATCH_STATUS') {
     sendResponse(batchState);
     return false;
+  }
+
+  if (message?.type === 'BRIDGE_GET_DISCOVERY_PLATFORMS') {
+    sendResponse({
+      platforms: DISCOVERY_PLATFORMS.map(({ id, name, category }) => ({ id, name, category })),
+    });
+    return false;
+  }
+
+  if (message?.type === 'BRIDGE_START_DISCOVERY') {
+    const p = (message.payload ?? {}) as Partial<DiscoveryRequest>;
+    const request: DiscoveryRequest = {
+      query: String(p.query ?? ''),
+      location: p.location ? String(p.location) : undefined,
+      platformIds: Array.isArray(p.platformIds) ? p.platformIds.map(String).slice(0, 30) : [],
+      customUrls: Array.isArray(p.customUrls) ? p.customUrls.map(String).slice(0, 10) : [],
+      jobFilter: sanitizeJobFilter(p.jobFilter),
+    };
+    // Runs in the background; the web app polls BRIDGE_GET_DISCOVERY for progress.
+    runDiscovery(request, (tabId) => waitForTabComplete(tabId, 20000)).catch(() => undefined);
+    // Respond once the run has registered so the first poll already sees "running".
+    setTimeout(() => {
+      getDiscoveryState().then((s) => sendResponse(s.status), () => sendResponse({ error: 'Could not start discovery' }));
+    }, 150);
+    return true;
+  }
+
+  if (message?.type === 'BRIDGE_GET_DISCOVERY') {
+    getDiscoveryState().then(sendResponse, () => sendResponse({ error: 'Could not read discovery data' }));
+    return true;
+  }
+
+  if (message?.type === 'BRIDGE_STOP_DISCOVERY') {
+    stopDiscovery().then(sendResponse, () => sendResponse({ error: 'Could not stop discovery' }));
+    return true;
+  }
+
+  if (message?.type === 'BRIDGE_CLEAR_DISCOVERY') {
+    clearDiscovery().then(() => sendResponse({ ok: true }), () => sendResponse({ error: 'Could not clear discovery data' }));
+    return true;
   }
 
   if (message?.type === 'BRIDGE_STOP_BATCH_APPLY') {

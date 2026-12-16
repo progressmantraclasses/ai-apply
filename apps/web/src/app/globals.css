@@ -3,27 +3,27 @@
 @tailwind utilities;
 
 :root {
-  --background: 210 20% 98%;
-  --foreground: 222 47% 11%;
+  --background: 0 0% 98%;
+  --foreground: 0 0% 4%;
   --card: 0 0% 100%;
-  --card-foreground: 222 47% 11%;
-  --primary: 221 83% 53%;
-  --primary-foreground: 210 40% 98%;
-  --muted: 210 40% 96%;
-  --muted-foreground: 215 16% 47%;
-  --border: 214 32% 91%;
+  --card-foreground: 0 0% 4%;
+  --primary: 0 0% 5%;
+  --primary-foreground: 0 0% 100%;
+  --muted: 0 0% 94%;
+  --muted-foreground: 0 0% 34%;
+  --border: 0 0% 85%;
 }
 
 .dark {
-  --background: 222 47% 7%;
-  --foreground: 210 40% 98%;
-  --card: 222 47% 10%;
-  --card-foreground: 210 40% 98%;
-  --primary: 217 91% 60%;
-  --primary-foreground: 222 47% 11%;
-  --muted: 217 33% 17%;
-  --muted-foreground: 215 20% 65%;
-  --border: 217 33% 19%;
+  --background: 0 0% 0%;
+  --foreground: 0 0% 99%;
+  --card: 0 0% 6%;
+  --card-foreground: 0 0% 99%;
+  --primary: 0 0% 98%;
+  --primary-foreground: 0 0% 4%;
+  --muted: 0 0% 13%;
+  --muted-foreground: 0 0% 78%;
+  --border: 0 0% 22%;
 }
 
 body {

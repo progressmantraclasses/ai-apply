@@ -6,7 +6,7 @@ import type { ResumeDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Skeleton } from '@/components/ui';
 import { apiFetch, getStoredTokens } from '@/lib/api';
-import { downloadResumeFile, ResumeSuggestionsPanel } from '@/components/resume-assistant';
+import { downloadResumeFile, ResumeExportButtons, ResumeSuggestionsPanel } from '@/components/resume-assistant';
 
 export default function ResumesPage() {
   return (
@@ -235,6 +235,7 @@ function ResumesManager() {
                     <Badge tone="blue">{preview.parseStatus}</Badge>
                   </div>
                 </div>
+                {preview.parsedData && <ResumeExportButtons key={`export-${preview.id}`} resumeId={preview.id} />}
                 {preview.parsedData && <ResumeSuggestionsPanel key={preview.id} resumeId={preview.id} />}
                 {preview.parsedData && (
                   <div className="space-y-2">

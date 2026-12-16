@@ -176,6 +176,40 @@ export interface CandidatePreferences {
   preferredWorkModes?: string[];
   targetRoles?: string[];
   workAuthorization?: string;
+  /** Structured screening answers (yes/no style questions must never be free text). */
+  screening?: ScreeningAnswers;
+  /** How the candidate likes to sound in generated writing. */
+  writing?: WritingProfile;
+}
+
+export type WritingVoice = 'professional' | 'friendly' | 'direct' | 'warm-concise';
+
+export interface WritingProfile {
+  voice?: WritingVoice;
+  headline?: string;
+  /** 2-3 sentences in the candidate's own words. */
+  aboutMe?: string;
+  /** Why the candidate is looking / what they want next. */
+  careerGoal?: string;
+  industriesOfInterest?: string[];
+  /** Appended to emails and letters, e.g. "Arjun Rao | +91... | linkedin.com/in/..." */
+  signature?: string;
+  /** Up to 3 short past messages or answers the candidate is proud of; used as a style reference. */
+  sampleWriting?: string[];
+  bannedPhrases?: string[];
+}
+
+export interface ScreeningAnswers {
+  requiresSponsorship?: 'yes' | 'no';
+  authorizedToWork?: 'yes' | 'no';
+  willingToRelocate?: 'yes' | 'no';
+  remotePreference?: 'remote' | 'hybrid' | 'onsite' | 'flexible';
+  earliestStartDate?: string;
+  salaryCurrency?: string;
+  salaryMin?: number;
+  salaryMax?: number;
+  /** EEO style questions: default is to decline. */
+  eeoDefault?: 'decline' | 'answer';
 }
 
 export interface EducationDto {
@@ -270,6 +304,8 @@ export interface ParsedResumeData {
   educations: EducationDto[];
   experiences: ExperienceDto[];
   projects?: ProjectDto[];
+  certifications?: string[];
+  achievements?: string[];
   /** "ai" when an LLM read the resume (and the result was checked against the text), "rules" for the offline parser. */
   parsedBy?: 'ai' | 'rules';
 }
@@ -332,6 +368,13 @@ export interface JobDetails {
   description: string;
   location?: string;
   employmentType?: string;
+  /** Derived from the posting: INTERNSHIP, FULL_TIME, PART_TIME, CONTRACT or UNKNOWN. */
+  jobType?: string | null;
+  /** INTERN, FRESHER, JUNIOR, MID, SENIOR or UNKNOWN. */
+  careerLevel?: string | null;
+  minExperience?: number | null;
+  maxExperience?: number | null;
+  fresherFriendly?: boolean;
   workMode?: string;
   salaryMin?: number;
   salaryMax?: number;
@@ -509,6 +552,10 @@ export interface GeneratedAnswerResult {
   missingInformation: string[];
   groundedFacts: string[];
   requiresUserInput: boolean;
+  /** v2 engine metadata (all optional so older clients keep working). */
+  questionKind?: string;
+  source?: 'structured' | 'llm' | 'fallback' | 'skipped' | 'bank';
+  outline?: string[];
 }
 
 export interface ApplicationAnswerDto {
@@ -592,6 +639,11 @@ export interface EmailVerifyResultDto {
   provider: string | null;
   suggestion?: string;
   confidence?: number;
+  /** The one-line answer for end users: will an email sent to this address arrive? */
+  deliverable: 'yes' | 'likely' | 'no' | 'unsure';
+  verdict: string;
+  /** Public-web evidence used when the mail server alone could not confirm the mailbox (catch-all domains). */
+  evidence?: string[];
   verifiedBy: 'builtin' | 'api';
 }
 

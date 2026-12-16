@@ -69,7 +69,7 @@ flowchart LR
 | `@applypilot/shared-types` | Canonical enums (`UserRole`, `JobApplicationMode`, `AutomationMode`, `PlanCode`, `BillingCycle`, etc.) and TypeScript response contracts. |
 | `@applypilot/validation` | Shared Zod schemas (`auth`, `recruiterOtp*`, `recruiterPostJobSchema`, `adminBulkSyncAtsSchema`, `profiles`, `applications`, `billing`). |
 | `@applypilot/ats-adapters` | Modular ATS detection and metadata extraction adapters. |
-| `@applypilot/config` | Subscription pricing (`STARTER ₹49`, `PRO ₹1,999`, `MAX ₹2,999` + `3_MONTH_PASS` & `YEARLY`), free/personal domain blocklist (`FREE_PERSONAL_EMAIL_DOMAINS`, `isCompanyWorkEmail`), `MIN_RECRUITER_STIPEND_INR = 20000`, `ADMIN_SYNC_ATS_PLATFORMS`, and `CURATED_ATS_BOARD_TOKENS`. |
+| `@applypilot/config` | Subscription pricing (`STARTER ₹49`, `PRO ₹199`, `MAX ₹299` + `3_MONTH_PASS` & `YEARLY`), free/personal domain blocklist (`FREE_PERSONAL_EMAIL_DOMAINS`, `isCompanyWorkEmail`), `MIN_RECRUITER_STIPEND_INR = 20000`, `ADMIN_SYNC_ATS_PLATFORMS`, and `CURATED_ATS_BOARD_TOKENS`. |
 
 ---
 

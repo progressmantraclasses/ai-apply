@@ -61,8 +61,23 @@ const yn = (v: boolean | null, yes = 'Yes', no = 'No') => (v === null ? '—' : 
 
 function VerifyResult({ result }: { result: EmailVerifyResultDto }) {
   const c = result.checks;
+  const banner = {
+    yes: { cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300', title: 'Email will be delivered' },
+    likely: { cls: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300', title: 'Likely delivered' },
+    no: { cls: 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300', title: 'Email will NOT be delivered' },
+    unsure: { cls: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300', title: 'Cannot be sure' },
+  }[result.deliverable];
   return (
     <Card className="space-y-4 p-4">
+      <div role="status" className={cn('rounded-xl border px-4 py-3', banner.cls)}>
+        <p className="text-base font-semibold">{banner.title}</p>
+        <p className="text-sm">{result.verdict}</p>
+        {result.evidence?.map((e) => (
+          <p key={e} className="mt-1 text-xs opacity-90">
+            Evidence: {e}
+          </p>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="break-all text-sm font-semibold">{result.email}</span>

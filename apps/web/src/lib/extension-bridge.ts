@@ -1,3 +1,4 @@
+import type { JobFilter } from '@applypilot/config';
 import { getStoredTokens } from './api';
 
 export interface ExtensionBatchItemProgress {
@@ -111,6 +112,72 @@ export async function getExtensionBatchStatus(): Promise<ExtensionBatchStatus | 
   } catch {
     return null;
   }
+}
+
+export interface DiscoveryPlatformInfo {
+  id: string;
+  name: string;
+  category: 'startup' | 'vc-board' | 'remote' | 'custom';
+}
+
+export interface DiscoveredJobDto {
+  id: string;
+  title: string;
+  company: string;
+  location: string;
+  url: string;
+  platformId: string;
+  platformName: string;
+  query: string;
+  foundAt: string;
+  jobType?: string;
+  careerLevel?: string;
+  minExperience?: number | null;
+  maxExperience?: number | null;
+  fresherFriendly?: boolean;
+}
+
+export interface DiscoveryStatusDto {
+  running: boolean;
+  stopRequested: boolean;
+  query: string;
+  location: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  platforms: Array<{
+    id: string;
+    name: string;
+    state: 'PENDING' | 'RUNNING' | 'DONE' | 'EMPTY' | 'NEEDS_LOGIN' | 'FAILED';
+    found: number;
+    message?: string;
+  }>;
+}
+
+export async function getDiscoveryPlatforms(): Promise<DiscoveryPlatformInfo[]> {
+  const res = await sendToExtension<{ platforms: DiscoveryPlatformInfo[] }>('GET_DISCOVERY_PLATFORMS', undefined, 1500);
+  return res.platforms;
+}
+
+export function startDiscovery(input: {
+  query: string;
+  location?: string;
+  platformIds: string[];
+  customUrls?: string[];
+  jobFilter?: JobFilter;
+}): Promise<DiscoveryStatusDto> {
+  return sendToExtension<DiscoveryStatusDto>('START_DISCOVERY', input, 3000);
+}
+
+export function getDiscovery(): Promise<{ status: DiscoveryStatusDto; jobs: DiscoveredJobDto[] }> {
+  return sendToExtension('GET_DISCOVERY', undefined, 3000);
+}
+
+export function stopDiscovery(): Promise<DiscoveryStatusDto> {
+  return sendToExtension<DiscoveryStatusDto>('STOP_DISCOVERY', undefined, 2000);
+}
+
+export function clearDiscovery(): Promise<{ ok: boolean }> {
+  return sendToExtension<{ ok: boolean }>('CLEAR_DISCOVERY', undefined, 2000);
 }
 
 export function subscribeExtensionBatchProgress(

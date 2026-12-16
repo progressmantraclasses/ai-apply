@@ -40,6 +40,7 @@ import {
   extractPeople,
   inferPattern,
   localFor,
+  matchSiteEvidence,
   MAX_PAGES,
   MAX_PAGE_BYTES,
   type PatternId,
@@ -48,6 +49,7 @@ import {
   SCAN_PATHS,
 } from './email-scrape';
 import {
+  applyVerdict,
   buildVerifyResult,
   CONSUMER_PROVIDER_DOMAINS,
   emailApiConfigured,
@@ -198,15 +200,10 @@ export class EmailToolsService {
     }
     if (!chosenHost) return result;
 
-    const smtpUser = (process.env.SMTP_USER || '').trim();
-    const smtpUserDomain = smtpUser.includes('@') ? smtpUser.split('@')[1] : '';
-    const helo =
-      process.env.EMAIL_PROBE_HELO_HOST ||
-      smtpUserDomain ||
-      (hostname().includes('.') ? hostname() : 'gmail.com');
-    const from =
-      process.env.EMAIL_PROBE_FROM ||
-      (smtpUser.includes('@') ? smtpUser : `verify@${helo}`);
+    // Never put a user's/operator's personal address (e.g. SMTP_USER) in the envelope of probes sent to third-party
+    // mail servers. Set EMAIL_PROBE_HELO_HOST / EMAIL_PROBE_FROM to a domain you control for best acceptance.
+    const helo = process.env.EMAIL_PROBE_HELO_HOST || (hostname().includes('.') ? hostname() : 'localhost.localdomain');
+    const from = process.env.EMAIL_PROBE_FROM || `verify@${helo}`;
     const random = `zz${randomBytes(6).toString('hex')}@${domain}`;
 
     for (let i = 0; i < emails.length; i += PROBE_CHUNK) {
@@ -267,6 +264,25 @@ export class EmailToolsService {
       ];
     }
 
+    // Catch-all domain: the server says yes to everything, so look for public evidence that this mailbox is real.
+    if (result.status === 'risky' && result.checks.catchAll && result.checks.smtp === 'accepted' && !result.checks.disposable && !result.suggestion) {
+      try {
+        const site = await this.siteSnapshot(parsed.domain);
+        const ev = matchSiteEvidence(parsed.email, { emails: site.emails.map(([e]) => e), people: site.people });
+        if (ev) {
+          result.deliverable = 'likely';
+          result.verdict =
+            ev.kind === 'listed'
+              ? 'Very likely delivered: this exact address is published by the company, and its mail server accepts it.'
+              : "Likely delivered: the mail server accepts it and the address matches a team member listed on the company's website. The domain accepts every address (catch-all), so the mailbox itself cannot be confirmed directly.";
+          result.evidence = [ev.detail];
+          result.confidence = ev.kind === 'listed' ? 0.92 : 0.8;
+        }
+      } catch (err) {
+        this.logger.warn(`Site evidence lookup failed for ${parsed.domain}: ${(err as Error).message}`);
+      }
+    }
+
     if (result.status === 'unknown' && mail.hasMail && emailApiConfigured()) {
       const api = await verifyWithApi(parsed.email);
       if (api && api.status !== 'unknown') {
@@ -274,6 +290,7 @@ export class EmailToolsService {
         result.verifiedBy = 'api';
         if (api.catchAll !== null) result.checks.catchAll = api.catchAll;
         result.reasons = [api.detail, ...result.reasons.filter((r) => !/could not be confirmed|cannot be confirmed/.test(r))];
+        applyVerdict(result);
       }
     }
     return result;
@@ -302,6 +319,14 @@ export class EmailToolsService {
     }
     await reader.cancel().catch(() => undefined);
     return Buffer.concat(chunks).toString('utf8');
+  }
+
+  /** Cached, JSON-safe snapshot of a company's public pages (emails + people), shared by verify and domain search. */
+  private siteSnapshot(domain: string): Promise<{ emails: Array<[string, string]>; people: PersonName[]; pages: number }> {
+    return this.cache.getOrSet(`emailtools:site:${domain}`, 3600, async () => {
+      const s = await this.scrapeSite(domain);
+      return { emails: [...s.emails.entries()], people: s.people, pages: s.pages };
+    });
   }
 
   private async fetchHtml(url: string): Promise<{ html: string; url: string } | null> {

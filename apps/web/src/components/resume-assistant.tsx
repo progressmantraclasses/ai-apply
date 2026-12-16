@@ -25,10 +25,18 @@ export interface SuggestionsResponse {
   } | null;
   aiUsed: boolean;
 }
+export interface AtsReport {
+  score: number;
+  hasJd: boolean;
+  breakdown: Array<{ key: string; label: string; score: number; max: number; notes: string[] }>;
+  keywords: { mustHaveMatched: string[]; mustHaveMissing: string[]; niceMatched: string[]; niceMissing: string[]; coveragePct: number };
+  tips: string[];
+}
 interface TailorResponse {
   resume: ResumeDto;
-  changes: Array<{ section: string; label: string; before: string; after: string }>;
+  changes: Array<{ section: string; label: string; before: string; after: string; reason?: string }>;
   rejected: string[];
+  ats?: { before: number; after: number; report: AtsReport };
 }
 
 export async function downloadResumeFile(id: string, fileName: string): Promise<void> {
@@ -50,6 +58,120 @@ export async function downloadResumeFile(id: string, fileName: string): Promise<
 
 const scoreTone = (n: number): 'green' | 'amber' | 'red' => (n >= 75 ? 'green' : n >= 50 ? 'amber' : 'red');
 
+/** Transparent ATS-style estimate: every point is explained, with the keyword gaps and next steps. */
+export function AtsScorePanel({ resumeId, jobId }: { resumeId: string; jobId?: string }) {
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['ats', resumeId, jobId ?? null],
+    queryFn: () => apiFetch<AtsReport>(`/resumes/${resumeId}/ats${jobId ? `?jobId=${jobId}` : ''}`),
+  });
+  if (isLoading) return <p className="text-xs text-muted-foreground">Scoring...</p>;
+  if (isError || !data) return <p className="text-xs text-red-600">{error instanceof Error ? error.message : 'Could not score this resume'}</p>;
+  const rows = data.breakdown.filter((b) => b.max > 0);
+  return (
+    <div className="space-y-2 rounded-lg border border-border p-3 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={scoreTone(data.score)}>ATS estimate {data.score}/100</Badge>
+        {data.hasJd && <span className="text-muted-foreground">{data.keywords.coveragePct}% of this job&apos;s keywords found</span>}
+        {!data.hasJd && <span className="text-muted-foreground">General score. Open it from a job to check keyword match.</span>}
+      </div>
+      <div className="space-y-1">
+        {rows.map((b) => (
+          <div key={b.key}>
+            <div className="flex justify-between">
+              <span>{b.label}</span>
+              <span className="text-muted-foreground">
+                {Math.round(b.score)}/{b.max}
+              </span>
+            </div>
+            <div className="h-1.5 overflow-hidden rounded bg-muted">
+              <div className="h-full bg-primary" style={{ width: `${Math.round((b.score / b.max) * 100)}%` }} />
+            </div>
+            {b.notes.length > 0 && <p className="mt-0.5 text-muted-foreground">{b.notes.join(' · ')}</p>}
+          </div>
+        ))}
+      </div>
+      {data.keywords.mustHaveMissing.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted-foreground">Must-have keywords not found:</span>
+          {data.keywords.mustHaveMissing.map((k) => (
+            <Badge key={k} tone="red">
+              {k}
+            </Badge>
+          ))}
+        </div>
+      )}
+      {data.tips.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-4">
+          {data.tips.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+      )}
+      <p className="text-[11px] text-muted-foreground">An estimate, not a promise: no ATS publishes its exact formula.</p>
+    </div>
+  );
+}
+
+const TEMPLATE_OPTIONS = [
+  { value: 'classic', label: 'Classic' },
+  { value: 'compact', label: 'Compact' },
+  { value: 'modern', label: 'Modern' },
+];
+
+/** Re-export a resume as PDF or DOCX in one of three ATS-safe templates, optionally fitted to one page. */
+export function ResumeExportButtons({ resumeId }: { resumeId: string }) {
+  const [template, setTemplate] = useState('classic');
+  const [fit, setFit] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const run = async (format: 'pdf' | 'docx') => {
+    setBusy(format);
+    setErr(null);
+    try {
+      const { accessToken } = getStoredTokens();
+      const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+      const q = new URLSearchParams({ format, template, ...(fit ? { maxPages: fit } : {}) });
+      const res = await fetch(`${apiBase}/resumes/${resumeId}/export?${q}`, { headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {} });
+      if (!res.ok) throw new Error('Export failed');
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `resume.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Export failed');
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <select className="h-8 rounded-lg border border-border bg-background px-2" value={template} onChange={(e) => setTemplate(e.target.value)}>
+        {TEMPLATE_OPTIONS.map((t) => (
+          <option key={t.value} value={t.value}>
+            {t.label}
+          </option>
+        ))}
+      </select>
+      <select className="h-8 rounded-lg border border-border bg-background px-2" value={fit} onChange={(e) => setFit(e.target.value)}>
+        <option value="">Any length</option>
+        <option value="1">Fit to 1 page</option>
+        <option value="2">Fit to 2 pages</option>
+      </select>
+      <Button size="sm" variant="outline" type="button" disabled={busy !== null} onClick={() => void run('pdf')}>
+        {busy === 'pdf' ? 'Preparing...' : 'Download PDF'}
+      </Button>
+      <Button size="sm" variant="outline" type="button" disabled={busy !== null} onClick={() => void run('docx')}>
+        {busy === 'docx' ? 'Preparing...' : 'Download DOCX'}
+      </Button>
+      {err && <span className="text-red-600">{err}</span>}
+    </div>
+  );
+}
+
 /** Resume audit + AI suggestions for one resume, optionally compared against one job's JD. */
 export function ResumeSuggestionsPanel({ resumeId, jobId }: { resumeId: string; jobId?: string }) {
   const m = useMutation({
@@ -62,6 +184,7 @@ export function ResumeSuggestionsPanel({ resumeId, jobId }: { resumeId: string; 
   const data = m.data;
   return (
     <div className="space-y-3">
+      <AtsScorePanel resumeId={resumeId} jobId={jobId} />
       <Button size="sm" variant="outline" type="button" disabled={m.isPending} onClick={() => m.mutate()}>
         {m.isPending ? 'Analyzing...' : jobId ? 'Check resume vs this job' : 'Check resume & get suggestions'}
       </Button>
@@ -212,6 +335,11 @@ export function ApplyResumePicker({
           <p className="font-medium text-green-700 dark:text-green-400">
             Saved &ldquo;{last.resume.fileName}&rdquo; and selected it for this application.
           </p>
+          {last.ats && (
+            <p>
+              ATS estimate for this job: <span className="font-semibold">{last.ats.before}</span> → <span className="font-semibold text-green-700 dark:text-green-400">{last.ats.after}</span>
+            </p>
+          )}
           {last.changes.length === 0 ? (
             <p className="text-muted-foreground">No safe improvements found; your original wording was kept.</p>
           ) : (
@@ -220,8 +348,9 @@ export function ApplyResumePicker({
                 <summary className="cursor-pointer">
                   {c.section}: {c.label}
                 </summary>
+                {c.reason && <p className="mt-1 text-muted-foreground">Why: {c.reason}</p>}
                 <p className="mt-1 text-muted-foreground">Before: {c.before || '(empty)'}</p>
-                <p className="mt-1">After: {c.after}</p>
+                <p className="mt-1 whitespace-pre-line">After: {c.after}</p>
               </details>
             ))
           )}

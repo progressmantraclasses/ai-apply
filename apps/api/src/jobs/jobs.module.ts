@@ -34,6 +34,8 @@ import {
   normalizeCompanyTitleKey,
 } from '../job-sources/job-sources.module';
 import { CacheService } from '../common/cache.module';
+import { buildJobFilterWhere, jobLevelData } from './job-filter';
+import { parseJobFilterTypes } from '@applypilot/config';
 import { PrismaService } from '../prisma/prisma.module';
 
 const DEFAULT_EXTENSION_BOARD_TTL_DAYS = 21;
@@ -329,6 +331,11 @@ export class JobsService {
             : {}),
           ...(details.location ? { location: details.location } : {}),
           ...(details.employmentType ? { employmentType: details.employmentType } : {}),
+          ...jobLevelData({
+            title: details.title && details.title !== 'Application Form' ? details.title : existing.title,
+            description: details.description || existing.description,
+            employmentType: details.employmentType || existing.employmentType,
+          }),
           ...(details.workMode ? { workMode: details.workMode } : {}),
           ...(details.salaryMin !== undefined ? { salaryMin: details.salaryMin } : {}),
           ...(details.salaryMax !== undefined ? { salaryMax: details.salaryMax } : {}),
@@ -358,6 +365,7 @@ export class JobsService {
         description: details.description,
         location: details.location ?? null,
         employmentType: details.employmentType ?? null,
+        ...jobLevelData({ title: details.title, description: details.description, employmentType: details.employmentType }),
         workMode: details.workMode ?? null,
         salaryMin: details.salaryMin ?? null,
         salaryMax: details.salaryMax ?? null,
@@ -460,6 +468,10 @@ export class JobsService {
     atsPlatform?: string;
     workMode?: string;
     employmentType?: string;
+    /** Comma list of INTERNSHIP, FRESHER, FULL_TIME. Empty means every type. */
+    jobTypes?: string;
+    /** The candidate's years of experience; jobs asking for more are hidden. */
+    experience?: number;
     closingWindow?: string;
     feed?: string;
   }): Prisma.JobWhereInput {
@@ -491,6 +503,12 @@ export class JobsService {
         employmentType: { contains: params.employmentType.trim(), mode: 'insensitive' },
       });
     }
+    conditions.push(
+      ...buildJobFilterWhere({
+        types: parseJobFilterTypes(params.jobTypes),
+        experience: params.experience != null && Number.isFinite(Number(params.experience)) ? Number(params.experience) : null,
+      }),
+    );
     if (params.sourceType?.trim()) {
       conditions.push({ source: { sourceType: params.sourceType.trim() as JobSourceType } });
     }
@@ -518,6 +536,10 @@ export class JobsService {
     atsPlatform?: string;
     workMode?: string;
     employmentType?: string;
+    /** Comma list of INTERNSHIP, FRESHER, FULL_TIME. Empty means every type. */
+    jobTypes?: string;
+    /** The candidate's years of experience; jobs asking for more are hidden. */
+    experience?: number;
     closingWindow?: string;
     feed?: string;
     sort?: string;
@@ -557,6 +579,10 @@ export class JobsService {
     atsPlatform?: string;
     workMode?: string;
     employmentType?: string;
+    /** Comma list of INTERNSHIP, FRESHER, FULL_TIME. Empty means every type. */
+    jobTypes?: string;
+    /** The candidate's years of experience; jobs asking for more are hidden. */
+    experience?: number;
     closingWindow?: string;
     feed?: string;
     sort?: string;
@@ -998,6 +1024,8 @@ export class JobsController {
     @Query('atsPlatform') atsPlatform?: string,
     @Query('workMode') workMode?: string,
     @Query('employmentType') employmentType?: string,
+    @Query('jobTypes') jobTypes?: string,
+    @Query('experience') experience?: string,
     @Query('closingWindow') closingWindow?: string,
     @Query('feed') feed?: string,
     @Query('sort') sort?: string,
@@ -1011,6 +1039,8 @@ export class JobsController {
       atsPlatform,
       workMode,
       employmentType,
+      jobTypes,
+      experience: experience !== undefined && experience !== '' && Number.isFinite(Number(experience)) ? Number(experience) : undefined,
       closingWindow,
       feed,
       sort,
@@ -1027,6 +1057,8 @@ export class JobsController {
     @Query('atsPlatform') atsPlatform?: string,
     @Query('workMode') workMode?: string,
     @Query('employmentType') employmentType?: string,
+    @Query('jobTypes') jobTypes?: string,
+    @Query('experience') experience?: string,
     @Query('closingWindow') closingWindow?: string,
     @Query('feed') feed?: string,
     @Query('sort') sort?: string,
@@ -1040,6 +1072,8 @@ export class JobsController {
       atsPlatform,
       workMode,
       employmentType,
+      jobTypes,
+      experience: experience !== undefined && experience !== '' && Number.isFinite(Number(experience)) ? Number(experience) : undefined,
       closingWindow,
       feed,
       sort,
@@ -1094,6 +1128,8 @@ export class JobsController {
       atsPlatform?: string;
       workMode?: string;
       employmentType?: string;
+      jobTypes?: string;
+      experience?: number;
       closingWindow?: string;
       feed?: string;
       sort?: string;

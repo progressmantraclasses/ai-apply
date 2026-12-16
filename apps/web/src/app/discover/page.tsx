@@ -8,7 +8,9 @@ import type { CandidateProfileDto, JobDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
+import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { apiFetch } from '@/lib/api';
+import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
 
 export default function DiscoverJobsPage() {
   return (
@@ -27,15 +29,17 @@ function DiscoverJobsContent() {
   const [boardToken, setBoardToken] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [selectedJobs, setSelectedJobs] = useState<string[]>([]);
+  const { filter: jobFilter } = useJobFilter();
   const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
   const [queueModalJobs, setQueueModalJobs] = useState<QueueTargetJob[]>([]);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['jobs', search, sourceFilter],
+    queryKey: ['jobs', search, sourceFilter, jobFilter],
     queryFn: () => {
       const params = new URLSearchParams();
       if (search) params.set('q', search);
       if (sourceFilter) params.set('sourceType', sourceFilter);
+      appendJobFilter(params, jobFilter);
       return apiFetch<{ items: Array<JobDto & { source?: { sourceType: string } }>; total: number }>(
         `/jobs?${params.toString()}`,
       );
@@ -179,6 +183,9 @@ function DiscoverJobsContent() {
         <span className="text-xs text-muted-foreground ml-auto">
           {data?.total ?? 0} jobs indexed
         </span>
+        <div className="w-full border-t border-border pt-3">
+          <JobFilterBar profileYears={profiles.find((p) => p.isDefault)?.experienceYears ?? profiles[0]?.experienceYears ?? null} />
+        </div>
       </Card>
 
       {selectedJobs.length > 0 && (
@@ -235,6 +242,7 @@ function DiscoverJobsContent() {
                   <h3 className="font-semibold text-base">{job.title}</h3>
                   <Badge tone="blue">{job.source?.sourceType ?? job.sourcePlatform}</Badge>
                   {job.workMode && <Badge>{job.workMode}</Badge>}
+                  <JobLevelLabel job={job} className="text-xs" />
                 </div>
                 <p className="text-sm text-muted-foreground">
                   {job.companyName} {job.location ? `• ${job.location}` : ''}

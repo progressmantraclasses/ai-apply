@@ -3,6 +3,7 @@ import './linkedin-inject';
 import { readOpenChat } from './linkedin-chat';
 import { composeLinkedInMessage, sendLinkedInMessage } from './linkedin-compose';
 import { extractOutreachContext } from './outreach-extract';
+import { captureTextCaptcha, fillTextCaptcha } from './captcha';
 import type {
   ATSPlatform,
   AutomationMode,
@@ -20,6 +21,8 @@ export type ContentRequest =
   | { type: 'GET_SELECTION' }
   | { type: 'LINKEDIN_COMPOSE'; text: string }
   | { type: 'LINKEDIN_SEND' }
+  | { type: 'CAPTCHA_CAPTURE' }
+  | { type: 'CAPTCHA_FILL'; text: string }
   | {
       type: 'AUTOFILL_PAGE';
       profile: CandidateProfileDto;
@@ -105,6 +108,14 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
     }
     if (message.type === 'LINKEDIN_SEND') {
       safeRespond({ result: await sendLinkedInMessage(document) });
+      return;
+    }
+    if (message.type === 'CAPTCHA_CAPTURE') {
+      safeRespond({ captcha: await captureTextCaptcha(document) });
+      return;
+    }
+    if (message.type === 'CAPTCHA_FILL') {
+      safeRespond(fillTextCaptcha(document, message.text));
       return;
     }
 

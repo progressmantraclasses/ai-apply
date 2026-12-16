@@ -13,6 +13,7 @@ import type {
 } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Input, Skeleton, Textarea } from '@/components/ui';
+import { WritingProfileEditor, type WritingPrefs } from '@/components/writing-profile-editor';
 import { apiFetch } from '@/lib/api';
 
 const MONTHS = [
@@ -132,6 +133,7 @@ function ProfileEditor() {
   const [projects, setProjects] = useState<ProjectDto[]>([]);
   const [certifications, setCertifications] = useState<CertificationDto[]>([]);
   const [achievements, setAchievements] = useState<AchievementDto[]>([]);
+  const [writingPrefs, setWritingPrefs] = useState<WritingPrefs>({});
   const [message, setMessage] = useState<string | null>(null);
 
   const activeProfile = profiles.find((p) => p.id === selectedId) ?? profiles[0] ?? null;
@@ -169,6 +171,7 @@ function ProfileEditor() {
       setProjects(activeProfile.projects ?? []);
       setCertifications(activeProfile.certifications ?? []);
       setAchievements(activeProfile.achievements ?? []);
+      setWritingPrefs({ screening: activeProfile.preferences?.screening, writing: activeProfile.preferences?.writing });
     }
   }, [activeProfile?.id]);
 
@@ -252,6 +255,10 @@ function ProfileEditor() {
         isDefault: setDefault ?? (isNew ? profiles.length === 0 : activeProfile?.isDefault),
         skills,
         preferences: {
+          // Keep fields this form does not edit (e.g. workAuthorization) instead of dropping them on save.
+          ...(activeProfile?.preferences ?? {}),
+          screening: writingPrefs.screening ?? undefined,
+          writing: writingPrefs.writing ?? undefined,
           targetRoles: form.targetRoles
             .split(',')
             .map((v) => v.trim())
@@ -894,6 +901,8 @@ function ProfileEditor() {
             ))}
           </div>
         </div>
+
+        <WritingProfileEditor value={writingPrefs} onChange={setWritingPrefs} />
 
         <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
           <Button

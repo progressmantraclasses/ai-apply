@@ -84,7 +84,8 @@ describe('resume PDF renderer', () => {
     };
     const s = renderResumePdf(long).toString('latin1');
     expect(s.match(/\/Type \/Page /g)!.length).toBeGreaterThan(1);
-    expect(s).toContain('Zo? \\(Test\\) \\\\ ?n?');
+    // Latin-1 accents are kept as WinAnsi octal escapes (ë = \353, Ü = \334, ï = \357), not degraded to "?".
+    expect(s).toContain('Zo\\353 \\(Test\\) \\\\ \\334n\\357');
     expect(toLatin('a–b “q”')).toBe('a-b "q"');
   });
 

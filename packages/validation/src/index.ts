@@ -52,7 +52,32 @@ export const candidatePreferencesSchema = z.object({
   preferredEmploymentTypes: z.array(z.string()).optional(),
   preferredWorkModes: z.array(z.string()).optional(),
   targetRoles: z.array(z.string()).optional(),
-  workAuthorization: z.string().optional(),
+  workAuthorization: z.string().max(200).optional(),
+  screening: z
+    .object({
+      requiresSponsorship: z.enum(['yes', 'no']).optional(),
+      authorizedToWork: z.enum(['yes', 'no']).optional(),
+      willingToRelocate: z.enum(['yes', 'no']).optional(),
+      remotePreference: z.enum(['remote', 'hybrid', 'onsite', 'flexible']).optional(),
+      earliestStartDate: z.string().max(60).optional(),
+      salaryCurrency: z.string().max(8).optional(),
+      salaryMin: z.number().nonnegative().optional(),
+      salaryMax: z.number().nonnegative().optional(),
+      eeoDefault: z.enum(['decline', 'answer']).optional(),
+    })
+    .optional(),
+  writing: z
+    .object({
+      voice: z.enum(['professional', 'friendly', 'direct', 'warm-concise']).optional(),
+      headline: z.string().max(160).optional(),
+      aboutMe: z.string().max(700).optional(),
+      careerGoal: z.string().max(500).optional(),
+      industriesOfInterest: z.array(z.string().max(60)).max(10).optional(),
+      signature: z.string().max(400).optional(),
+      sampleWriting: z.array(z.string().max(1500)).max(3).optional(),
+      bannedPhrases: z.array(z.string().max(60)).max(30).optional(),
+    })
+    .optional(),
 });
 
 export const educationInputSchema = z.object({
@@ -233,6 +258,9 @@ export const generateAnswerSchema = z.object({
   questionType: z.string().optional(),
   jobDescription: z.string().optional(),
   applicationId: z.string().uuid().optional(),
+  /** Select/radio options and a site length limit let the engine answer in the right shape. */
+  options: z.array(z.string().max(300)).max(100).optional(),
+  maxLength: z.number().int().positive().max(10000).optional(),
 });
 
 export const googleAuthSchema = z.object({

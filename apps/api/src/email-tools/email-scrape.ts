@@ -55,6 +55,9 @@ const NAME_STOP = new Set([
   'all', 'follow', 'find', 'out', 'what', 'we', 'do', 'how', 'it', 'works', 'case', 'studies', 'success', 'stories',
   'chief', 'officer', 'head', 'senior', 'staff', 'engineer', 'engineering', 'design', 'designer', 'manager', 'director',
   'founder', 'co', 'ceo', 'cto', 'coo', 'cfo', 'vp', 'lead', 'advisor', 'investor', 'board', 'leadership', 'values',
+  'app', 'download', 'mobile', 'android', 'ios', 'polity', 'indian', 'objectives', 'resolution', 'targets', 'working',
+  'professionals', 'college', 'students', 'your', 'our', 'online', 'courses', 'course', 'classes', 'batch', 'subscribe',
+  'newsletter', 'testimonials', 'reviews', 'faq', 'faqs', 'partners', 'partner', 'programs', 'program', 'plans', 'plan',
 ]);
 
 const NAME_RE = /^[A-Z][a-z]{1,20}(?:[-'][A-Z][a-z]{1,15})?\s+[A-Z][a-z]{1,25}(?:[-'][A-Z][a-z]{1,15})?$/;
@@ -135,6 +138,40 @@ export function inferPattern(foundLocals: string[], people: PersonName[]): Patte
   const tally = new Map<PatternId, number>();
   shapes.forEach((s) => tally.set(s, (tally.get(s) ?? 0) + 1));
   return [...tally.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+export interface SiteEvidence {
+  kind: 'listed' | 'person';
+  detail: string;
+}
+
+/**
+ * Public-web evidence that a mailbox is real, used when the mail server cannot tell (catch-all domains):
+ * the exact address is published on the company site, or its local part matches a person listed on the site.
+ */
+export function matchSiteEvidence(
+  email: string,
+  site: { emails: string[]; people: PersonName[]; origin?: string | null },
+): SiteEvidence | null {
+  const lower = email.toLowerCase();
+  const domain = lower.split('@')[1] ?? '';
+  if (site.emails.map((e) => e.toLowerCase()).includes(lower)) {
+    return { kind: 'listed', detail: `${email} is published on the public company website.` };
+  }
+  const local = lower.split('@')[0];
+  if (isRoleLocal(local)) return null;
+  for (const person of site.people) {
+    for (const pid of Object.keys(PATTERNS) as PatternId[]) {
+      const candidate = localFor(pid, person);
+      if (candidate !== local) continue;
+      if ((pid === 'first' || pid === 'firstl') && candidate.length < 4) continue; // too generic to mean anything
+      return {
+        kind: 'person',
+        detail: `"${person.first} ${person.last}" is listed on ${domain}, and ${local}@ matches their name (${pid} format).`,
+      };
+    }
+  }
+  return null;
 }
 
 /** Very small robots.txt reader: is `path` allowed for generic crawlers? */

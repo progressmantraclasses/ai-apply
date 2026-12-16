@@ -7,6 +7,11 @@ const ALLOWED_ACTIONS = new Set([
   'START_BATCH_APPLY',
   'STOP_BATCH_APPLY',
   'GET_BATCH_STATUS',
+  'GET_DISCOVERY_PLATFORMS',
+  'START_DISCOVERY',
+  'GET_DISCOVERY',
+  'STOP_DISCOVERY',
+  'CLEAR_DISCOVERY',
 ]);
 
 window.addEventListener('message', (event: MessageEvent) => {

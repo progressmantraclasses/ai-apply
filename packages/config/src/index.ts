@@ -213,9 +213,9 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     name: 'Pro',
     tagline: 'Multi-step ATS power & unlimited AI customization',
     popular: true,
-    monthlyInr: 1999,
-    yearlyInr: 19990,
-    threeMonthPassInr: 4999,
+    monthlyInr: 199,
+    yearlyInr: 1990,
+    threeMonthPassInr: 499,
     features: [
       'Everything in Starter + Unlimited Profiles & Resume Versions',
       'Multi-step LinkedIn Easy Apply & Workday Save & Continue engine',
@@ -227,9 +227,9 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     planCode: 'MAX',
     name: 'Max',
     tagline: 'Power-user placement suite with priority AI & custom feeds',
-    monthlyInr: 2999,
-    yearlyInr: 29990,
-    threeMonthPassInr: 7499,
+    monthlyInr: 299,
+    yearlyInr: 2990,
+    threeMonthPassInr: 749,
     features: [
       'Everything in Pro + Unlimited AI Job Tailoring & Q&A',
       'Auto-sync Greenhouse, Lever & Ashby job boards',
@@ -528,3 +528,5 @@ export const EMAIL_DOMAIN_SEARCH_UNITS = 3;
 export function hasUnlimitedEmailToolsPlan(planCode?: string | null): boolean {
   return planCode === 'PRO' || planCode === 'MAX';
 }
+
+export * from './job-level';

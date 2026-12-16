@@ -361,6 +361,24 @@ export interface VerifyContext {
   catchAll: boolean | null;
 }
 
+/** Maps the detailed status to the simple end-user answer. Only a mail-server confirmation counts as "yes". */
+export function applyVerdict<T extends Pick<EmailVerifyResultDto, 'status' | 'checks'>>(
+  result: T,
+): T & Pick<EmailVerifyResultDto, 'deliverable' | 'verdict'> {
+  const map = {
+    valid: { deliverable: 'yes', verdict: 'Yes, an email sent to this address will be delivered.' },
+    invalid: { deliverable: 'no', verdict: 'No, an email sent to this address will bounce.' },
+    risky: { deliverable: 'unsure', verdict: 'Not sure: the server accepts mail, but this exact mailbox cannot be confirmed.' },
+    unknown: { deliverable: 'unsure', verdict: 'Not sure: the mail server would not confirm whether this mailbox exists.' },
+  } as const;
+  const picked: { deliverable: EmailVerifyResultDto['deliverable']; verdict: string } = { ...map[result.status] };
+  if (result.status === 'risky' && result.checks.catchAll && result.checks.smtp === 'accepted' && !result.checks.disposable) {
+    picked.verdict =
+      "The mail server will accept this email, so it will not bounce. But this domain accepts every address (catch-all), so we cannot confirm this person's own mailbox exists. It may land in a shared catch-all inbox.";
+  }
+  return Object.assign(result, picked);
+}
+
 export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
   const { parsed } = ctx;
   const freeProvider = CONSUMER_PROVIDER_DOMAINS.has(parsed.domain);
@@ -435,7 +453,7 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     confidence = 0.4;
   }
 
-  return {
+  return applyVerdict({
     email: parsed.email,
     status,
     reasons,
@@ -443,20 +461,20 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     provider: ctx.mail ? detectProvider(parsed.domain, ctx.mail.hosts) : null,
     confidence,
     ...(suggestion ? { suggestion } : {}),
-    verifiedBy: 'builtin',
-  };
+    verifiedBy: 'builtin' as const,
+  });
 }
 
 export function invalidSyntaxResult(raw: string): EmailVerifyResultDto {
-  return {
+  return applyVerdict({
     email: String(raw ?? '').trim(),
-    status: 'invalid',
+    status: 'invalid' as const,
     reasons: ['Not a valid email address format.'],
-    checks: { syntax: false, mx: null, disposable: false, roleBased: false, freeProvider: false, catchAll: null, smtp: 'skipped' },
+    checks: { syntax: false, mx: null, disposable: false, roleBased: false, freeProvider: false, catchAll: null, smtp: 'skipped' as const },
     provider: null,
     confidence: 0,
-    verifiedBy: 'builtin',
-  };
+    verifiedBy: 'builtin' as const,
+  });
 }
 
 /* ------------------------------------------------- optional third-party API */

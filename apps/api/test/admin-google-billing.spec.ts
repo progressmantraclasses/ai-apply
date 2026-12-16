@@ -198,25 +198,25 @@ describe('Admin God View, Google Auth & Billing INR Flows', () => {
     );
   });
 
-  it('resolvePlanPricing matches ₹49, ₹1999, ₹2999 monthly, yearly, and 3-month pass tiers', () => {
+  it('resolvePlanPricing matches ₹49, ₹199, ₹299 monthly, yearly, and 3-month pass tiers', () => {
     expect(resolvePlanPricing('STARTER', 'MONTHLY')).toMatchObject({ amountInr: 49, durationDays: 30 });
-    expect(resolvePlanPricing('PRO', 'MONTHLY')).toMatchObject({ amountInr: 1999, durationDays: 30 });
-    expect(resolvePlanPricing('MAX', 'MONTHLY')).toMatchObject({ amountInr: 2999, durationDays: 30 });
+    expect(resolvePlanPricing('PRO', 'MONTHLY')).toMatchObject({ amountInr: 199, durationDays: 30 });
+    expect(resolvePlanPricing('MAX', 'MONTHLY')).toMatchObject({ amountInr: 299, durationDays: 30 });
 
     expect(resolvePlanPricing('STARTER', 'YEARLY')).toMatchObject({ amountInr: 490, durationDays: 365 });
-    expect(resolvePlanPricing('PRO', 'YEARLY')).toMatchObject({ amountInr: 19990, durationDays: 365 });
-    expect(resolvePlanPricing('MAX', 'YEARLY')).toMatchObject({ amountInr: 29990, durationDays: 365 });
+    expect(resolvePlanPricing('PRO', 'YEARLY')).toMatchObject({ amountInr: 1990, durationDays: 365 });
+    expect(resolvePlanPricing('MAX', 'YEARLY')).toMatchObject({ amountInr: 2990, durationDays: 365 });
 
     expect(resolvePlanPricing('STARTER', 'THREE_MONTH_PASS')).toMatchObject({
       amountInr: 129,
       durationDays: 90,
     });
     expect(resolvePlanPricing('PRO', 'THREE_MONTH_PASS')).toMatchObject({
-      amountInr: 4999,
+      amountInr: 499,
       durationDays: 90,
     });
     expect(resolvePlanPricing('MAX', 'THREE_MONTH_PASS')).toMatchObject({
-      amountInr: 7499,
+      amountInr: 749,
       durationDays: 90,
     });
   });
@@ -273,7 +273,7 @@ describe('Admin God View, Google Auth & Billing INR Flows', () => {
       planCode: 'PRO',
       billingCycle: 'THREE_MONTH_PASS',
     });
-    expect(order.amountInr).toBe(4999);
+    expect(order.amountInr).toBe(499);
     expect(order.durationDays).toBe(90);
     expect(order.gateway).toBe('SANDBOX');
 

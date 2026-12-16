@@ -20,6 +20,8 @@ import { AIModule, AIService } from '../ai/ai.module';
 import { extractMinimumExperienceYears, extractSkillsFromText } from '../ai/ai-provider';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
+import { type JobFilter, parseJobFilterTypes } from '@applypilot/config';
+import { buildJobFilterWhere } from '../jobs/job-filter';
 import { PrismaService } from '../prisma/prisma.module';
 import { ProfilesModule, ProfilesService } from '../profiles/profiles.module';
 
@@ -201,7 +203,7 @@ export class MatchingService {
     };
   }
 
-  async recommendations(userId: string, profileId?: string) {
+  async recommendations(userId: string, profileId?: string, filter: JobFilter = { types: [] }) {
     const profiles = await this.profilesService.list(userId);
     const targetProfile = profileId
       ? profiles.find((p) => p.id === profileId)
@@ -210,6 +212,8 @@ export class MatchingService {
     if (!targetProfile) return [];
 
     const jobs = await this.prisma.job.findMany({
+      // Same job-type / experience filter as the job board, applied before the 30-job cap.
+      where: { AND: [{ isBoardActive: true, approvalStatus: 'APPROVED' }, ...buildJobFilterWhere(filter)] },
       include: { source: true },
       orderBy: { createdAt: 'desc' },
       take: 30,
@@ -250,8 +254,14 @@ export class MatchingController {
   }
 
   @Get('recommendations')
-  recommendations(@CurrentUser() user: AuthenticatedUser, @Query('profileId') profileId?: string) {
-    return this.matchingService.recommendations(user.userId, profileId);
+  recommendations(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('profileId') profileId?: string,
+    @Query('jobTypes') jobTypes?: string,
+    @Query('experience') experience?: string,
+  ) {
+    const exp = experience !== undefined && experience !== '' && Number.isFinite(Number(experience)) ? Number(experience) : null;
+    return this.matchingService.recommendations(user.userId, profileId, { types: parseJobFilterTypes(jobTypes), experience: exp });
   }
 }
 

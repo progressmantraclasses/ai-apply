@@ -30,6 +30,8 @@ import { decryptSecret, encryptSecret } from '../common/ai-keys.util';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { guardAiOutput, looksLikePromptLeak, sanitizeUntrusted, wrapUntrusted } from '../common/ai-guard';
 import { MockAIProvider } from '../ai/ai-provider';
+import { buildFactBank } from '../ai/quality/fact-bank';
+import { type EmailIntent, TEMPLATE_VARIABLES, writeOutreach } from '../ai/quality/email-engine';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { jwtAccessSecret } from '../common/security';
 import { PrismaService } from '../prisma/prisma.module';
@@ -119,10 +121,24 @@ const generateSchema = z.object({
   sourceUrl: z.string().max(1000).optional(),
   variant: z.enum(['dm', 'note']).optional(),
   maxChars: z.number().int().min(50).max(900).optional(),
+  /** What the message is for. Each intent has its own structure and length. */
+  intent: z.enum(['COLD', 'REFERRAL', 'FOLLOW_UP', 'THANK_YOU', 'REPLY']).default('COLD'),
+  /** Use the resume tailored for this job (if one exists) as the source of facts. */
+  jobId: z.string().uuid().optional(),
+  /** The user's own template. `asis` only fills {{variables}}; `improve` keeps their wording and sharpens it. */
+  templateId: z.string().uuid().optional(),
+  template: z.object({ subject: z.string().max(200).optional(), body: z.string().min(10).max(4000) }).optional(),
+  templateMode: z.enum(['asis', 'improve']).default('improve'),
   conversation: z
     .array(z.object({ from: z.enum(['me', 'them']), text: z.string().trim().min(1).max(1200) }))
     .max(5)
     .optional(),
+});
+const templateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  intent: z.enum(['COLD', 'REFERRAL', 'FOLLOW_UP', 'THANK_YOU', 'REPLY']).default('COLD'),
+  subject: z.string().max(200).default(''),
+  body: z.string().trim().min(10).max(4000),
 });
 const sendSchema = z.object({
   to: z.string().trim().max(254),
@@ -378,10 +394,20 @@ export class OutreachService {
 
   async generate(userId: string, input: GenerateInput) {
     const profile = await this.resolveProfile(userId, input.profileId);
-    const resume = await this.prisma.resume.findFirst({
-      where: { userId, isDefault: true },
-      select: { id: true, fileName: true, parsedText: true, parsedData: true },
-    });
+    // Prefer the resume tailored for this job; otherwise the default one.
+    const tailored = input.jobId
+      ? await this.prisma.resume.findFirst({
+          where: { userId, kind: 'TAILORED', jobId: input.jobId },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, fileName: true, parsedText: true, parsedData: true },
+        })
+      : null;
+    const resume =
+      tailored ??
+      (await this.prisma.resume.findFirst({
+        where: { userId, isDefault: true },
+        select: { id: true, fileName: true, parsedText: true, parsedData: true },
+      }));
     const provider = await this.ai.getProviderForUser(userId);
     // Everything the user pasted or read off a page is untrusted: strip instruction-like text and fence it as data.
     const oneLine = (v?: string) => sanitizeUntrusted(v, 120).text.replace(/\s+/g, ' ') || undefined;
@@ -401,11 +427,74 @@ export class OutreachService {
       contextKind: input.contextKind,
       senderNote: input.senderNote ? sanitizeUntrusted(input.senderNote, 400).text : undefined,
     };
+    const allowedUrls = [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
+    const grounding = {
+      profileId: profile.id,
+      hasResumeText: Boolean(resume?.parsedText),
+      hasResumeData: Boolean(resume?.parsedData),
+      usedConversation: Boolean(input.conversation?.length),
+      usedTailoredResume: Boolean(tailored),
+    };
+
+    // ---- v2 engine: intent-aware, grounded, human; also handles the user's own template ----------------------------
+    let template = input.template ? { subject: input.template.subject, body: input.template.body, mode: input.templateMode } : undefined;
+    if (!template && input.templateId) {
+      const saved = await this.prisma.emailTemplate.findFirst({ where: { id: input.templateId, userId } });
+      if (saved) template = { subject: saved.subject, body: saved.body, mode: input.templateMode };
+    }
+    const recent = await this.prisma.outreachMessage.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 6, select: { body: true } });
+    const bank = buildFactBank({ profile, resumeData: (resume?.parsedData ?? null) as never, resumeText: resume?.parsedText });
+    let v2 = null as Awaited<ReturnType<typeof writeOutreach>>;
+    try {
+      v2 = await writeOutreach(
+        {
+          channel: input.channel,
+          intent: input.intent as EmailIntent,
+          recruiterName: params.recruiterName,
+          company: params.company,
+          roleTitle: params.roleTitle,
+          context: input.context ? sanitizeUntrusted(input.context, 6000).text : undefined,
+          contextKind: input.contextKind,
+          senderNote: params.senderNote,
+          conversation: params.conversation,
+          variant: input.variant,
+          maxChars: input.maxChars,
+          template,
+          recentMessages: recent.map((r) => r.body),
+        },
+        { provider, bank, profile, useJudge: process.env.AI_JUDGE_EMAIL !== '0' },
+      );
+    } catch {
+      v2 = null; // provider failure: fall back to the original generator below
+    }
+    if (v2) {
+      const body = guardAiOutput(v2.body, { allowedUrls, maxLen: 4000 });
+      if (body && !looksLikePromptLeak(v2.body) && !looksLikePromptLeak(v2.subject || '')) {
+        return {
+          channel: input.channel,
+          intent: input.intent,
+          subject: guardAiOutput(v2.subject || '', { maxLen: 200 }).replace(/\s+/g, ' '),
+          subjectOptions: v2.subjectOptions,
+          body,
+          charCount: body.length,
+          provider: provider.providerName,
+          model: provider.modelName,
+          usedTemplate: false,
+          mode: v2.mode,
+          changes: v2.changes,
+          userClaimWarnings: v2.userClaimWarnings,
+          quality: v2.quality,
+          resume: resume ? { id: resume.id, fileName: resume.fileName } : null,
+          grounding,
+        };
+      }
+    }
+
+    // ---- fallback: the original generator, then the deterministic template ---------------------------------------
     let result = await provider.generateOutreach(params);
     let usedTemplate = result.provider === 'mock';
     // Output guard: no secrets / HTML / foreign links, and never a leaked system prompt. A bad draft is replaced
     // with the deterministic template, which only contains the candidate's own facts.
-    const allowedUrls = [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
     const cleanBody = guardAiOutput(result.data.body, { allowedUrls, maxLen: 4000 });
     if (!cleanBody || looksLikePromptLeak(result.data.body) || looksLikePromptLeak(result.data.subject || '')) {
       result = await new MockAIProvider().generateOutreach(params);
@@ -418,20 +507,40 @@ export class OutreachService {
     }
     return {
       channel: input.channel,
+      intent: input.intent,
       subject: result.data.subject,
+      subjectOptions: result.data.subject ? [result.data.subject] : [],
       body: result.data.body,
       charCount: result.data.body.length,
       provider: result.provider,
       model: result.model,
       usedTemplate,
+      mode: 'generated' as const,
       resume: resume ? { id: resume.id, fileName: resume.fileName } : null,
-      grounding: {
-        profileId: profile.id,
-        hasResumeText: Boolean(resume?.parsedText),
-        hasResumeData: Boolean(resume?.parsedData),
-        usedConversation: Boolean(input.conversation?.length),
-      },
+      grounding,
     };
+  }
+
+  // ---- user email templates ---------------------------------------------------------------------------------------
+  listTemplates(userId: string) {
+    return this.prisma.emailTemplate.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' }, take: 50 });
+  }
+
+  async saveTemplate(userId: string, input: z.infer<typeof templateSchema>) {
+    // Reject variables we cannot fill so a template never reaches a recruiter with a raw {{placeholder}} in it.
+    const used = [...`${input.subject}\n${input.body}`.matchAll(/\{\{\s*([a-z_]+)\s*\}\}/gi)].map((m) => m[1].toLowerCase());
+    const unknown = used.filter((v) => !(TEMPLATE_VARIABLES as readonly string[]).includes(v));
+    if (unknown.length) {
+      throw new BadRequestException(`Unknown template variable(s): ${[...new Set(unknown)].join(', ')}. Allowed: ${TEMPLATE_VARIABLES.join(', ')}`);
+    }
+    const count = await this.prisma.emailTemplate.count({ where: { userId } });
+    if (count >= 30) throw new BadRequestException('You can keep up to 30 templates. Delete one first.');
+    return this.prisma.emailTemplate.create({ data: { userId, name: input.name, intent: input.intent, subject: input.subject, body: input.body } });
+  }
+
+  async deleteTemplate(userId: string, id: string) {
+    await this.prisma.emailTemplate.deleteMany({ where: { id, userId } });
+    return { ok: true };
   }
 
   private async loadAttachment(userId: string, attach: boolean, resumeId?: string) {
@@ -661,6 +770,27 @@ export class OutreachController {
   @Delete('gmail')
   gmailDisconnect(@CurrentUser() user: AuthenticatedUser) {
     return this.gmail.disconnect(user.userId);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Get('templates')
+  templates(@CurrentUser() user: AuthenticatedUser) {
+    return this.outreach.listTemplates(user.userId);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Post('templates')
+  saveTemplate(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(templateSchema)) body: z.infer<typeof templateSchema>) {
+    return this.outreach.saveTemplate(user.userId, body);
+  }
+
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard)
+  @Delete('templates/:id')
+  deleteTemplate(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.outreach.deleteTemplate(user.userId, id);
   }
 
   @ApiBearerAuth()

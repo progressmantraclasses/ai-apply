@@ -4,8 +4,14 @@ import { Providers } from '@/components/providers';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ApplyPilot — AI Job Discovery & Application Assistant',
-  description: 'AI-powered universal job discovery, matching, ATS autofill, and application tracker.',
+  title: 'ApplyPilot: tailored resumes, autofilled applications, one job search',
+  description:
+    'ApplyPilot finds jobs, tailors your resume to each one, and fills application forms in your own Chrome. It writes only what is true about you, and you press submit.',
+  openGraph: {
+    title: 'ApplyPilot: stop retyping yourself into every application',
+    description: 'Find jobs, tailor your resume, fill applications and write recruiter messages from your real experience.',
+    type: 'website',
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

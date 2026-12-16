@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { AI_SECURITY_RULES } from '../common/ai-guard';
+import { extractTechSkills } from './quality/skills';
 import { countInternships, formatDateParts, isInternshipCountQuestion, parseFlexibleDate } from '@applypilot/ats-adapters';
 import type {
   CandidateProfileDto,
@@ -480,50 +481,9 @@ export function normalizeOutreachDraft(raw: unknown, params: OutreachDraftParams
   return { subject, body };
 }
 
-const TECH_VOCABULARY = [
-  'TypeScript',
-  'JavaScript',
-  'Python',
-  'Java',
-  'Go',
-  'Rust',
-  'C++',
-  'React',
-  'Next.js',
-  'Vue',
-  'Angular',
-  'Node.js',
-  'NestJS',
-  'Express',
-  'FastAPI',
-  'Django',
-  'PostgreSQL',
-  'MySQL',
-  'MongoDB',
-  'Redis',
-  'GraphQL',
-  'Docker',
-  'Kubernetes',
-  'Terraform',
-  'AWS',
-  'GCP',
-  'Azure',
-  'Prisma',
-  'Tailwind CSS',
-  'Playwright',
-  'Jest',
-  'BullMQ',
-  'Kafka',
-  'PyTorch',
-  'TensorFlow',
-];
-
+/** Technical skills mentioned in `text`, canonical names. Backed by the alias-aware taxonomy in ./quality/skills. */
 export function extractSkillsFromText(text: string): string[] {
-  const lower = (text || '').toLowerCase();
-  return TECH_VOCABULARY.filter((skill) => {
-    const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').toLowerCase();
-    return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(lower);
-  });
+  return extractTechSkills(text);
 }
 
 export function extractMinimumExperienceYears(text: string): number | null {
@@ -1267,7 +1227,7 @@ export class GeminiAIProvider extends MockAIProvider {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 1200 },
         }),
         signal: AbortSignal.timeout(15000),
       },
@@ -1426,7 +1386,7 @@ export class GeminiAIProvider extends MockAIProvider {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 3000 },
         }),
         signal: AbortSignal.timeout(20000),
       },
@@ -1501,7 +1461,7 @@ export class GeminiAIProvider extends MockAIProvider {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json' },
+          generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 200 },
         }),
         signal: AbortSignal.timeout(12000),
       },

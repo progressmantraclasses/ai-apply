@@ -1261,8 +1261,8 @@ function AdminWorkspace({
                   className="h-9 w-full rounded-md border border-zinc-700 bg-zinc-950 px-3 text-zinc-100"
                 >
                   <option value="STARTER">Starter (₹49/mo)</option>
-                  <option value="PRO">Pro (₹1,999/mo)</option>
-                  <option value="MAX">Max (₹2,999/mo)</option>
+                  <option value="PRO">Pro (₹199/mo)</option>
+                  <option value="MAX">Max (₹299/mo)</option>
                   <option value="FREE">Free (Revoke Paid)</option>
                 </select>
               </div>

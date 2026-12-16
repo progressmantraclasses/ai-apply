@@ -1,16 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import {
-  CheckCircle2,
-  CreditCard,
-  Crown,
-  IndianRupee,
-  ShieldCheck,
-  Sparkles,
-  Timer,
-  Zap,
-} from 'lucide-react';
+import { Bricolage_Grotesque, IBM_Plex_Sans } from 'next/font/google';
+import { Crown, ShieldCheck } from 'lucide-react';
+import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT, PRICING_CATALOG } from '@applypilot/config';
 import type {
   BillingCycle,
   PaymentTransactionDto,
@@ -19,9 +12,14 @@ import type {
   SubscriptionDto,
 } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
+import { FREE_FEATURES } from '@/components/landing/landing-data';
+import '@/components/landing/landing.css';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, Card } from '@/components/ui';
 import { ApiError, apiFetch } from '@/lib/api';
+
+const display = Bricolage_Grotesque({ subsets: ['latin'], variable: '--lp-display', display: 'swap' });
+const body = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--lp-body', display: 'swap' });
 
 interface PlansResponse {
   currency: 'INR';
@@ -59,6 +57,14 @@ declare global {
   }
 }
 
+type Cycle = 'MONTHLY' | 'THREE_MONTH' | 'YEARLY';
+
+const CYCLES: Array<{ id: Cycle; label: string; apiCycle: BillingCycle; unit: string }> = [
+  { id: 'MONTHLY', label: 'Monthly', apiCycle: 'MONTHLY', unit: 'a month' },
+  { id: 'THREE_MONTH', label: '3-month pass', apiCycle: 'THREE_MONTH_PASS', unit: 'for 3 months' },
+  { id: 'YEARLY', label: 'Yearly', apiCycle: 'YEARLY', unit: 'a year' },
+];
+
 export default function PricingPage() {
   return (
     <AppGate>
@@ -67,15 +73,13 @@ export default function PricingPage() {
   );
 }
 
-function formatInr(amount: number) {
-  return new Intl.NumberFormat('en-IN').format(amount);
-}
+const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
 
 function PricingContent() {
   const { user, refreshUser } = useAuth();
   const [plansData, setPlansData] = useState<PlansResponse | null>(null);
   const [statusData, setStatusData] = useState<BillingStatusResponse | null>(null);
-  const [cycle, setCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [cycle, setCycle] = useState<Cycle>('MONTHLY');
   const [loading, setLoading] = useState(true);
   const [processingKey, setProcessingKey] = useState<string | null>(null);
   const [sandboxOrder, setSandboxOrder] = useState<OrderCreatedResponse | null>(null);
@@ -148,7 +152,7 @@ function PricingContent() {
             email: user?.email ?? '',
             name: user?.displayName ?? '',
           },
-          theme: { color: '#4f46e5' },
+          theme: { color: '#0a0a0a' },
           handler: async (response: {
             razorpay_payment_id: string;
             razorpay_order_id: string;
@@ -213,19 +217,33 @@ function PricingContent() {
     }
   }
 
-  const activeSub = statusData?.activeSubscription;
-  const plans = plansData?.plans ?? [];
+  const activeSub = statusData?.activeSubscription ?? null;
+  const plans = plansData?.plans?.length ? plansData.plans : PRICING_CATALOG;
+  const currentCycleMeta = CYCLES.find((c) => c.id === cycle) ?? CYCLES[0];
+
+  const priceOf = (t: PricingTierDto) =>
+    cycle === 'MONTHLY'
+      ? t.monthlyInr
+      : cycle === 'THREE_MONTH'
+        ? t.threeMonthPassInr
+        : t.yearlyInr;
+
+  const savingOf = (t: PricingTierDto) => {
+    if (cycle === 'THREE_MONTH') return Math.max(0, t.monthlyInr * 3 - t.threeMonthPassInr);
+    if (cycle === 'YEARLY') return Math.max(0, t.monthlyInr * 12 - t.yearlyInr);
+    return 0;
+  };
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <Crown className="h-6 w-6 text-primary" />
-            <h1 className="text-2xl font-bold tracking-tight">Pricing, Yearly Plans & 3-Month Pass</h1>
+            <Crown className="h-5 w-5 text-primary" />
+            <h1 className="text-2xl font-bold tracking-tight">Pricing &amp; Plans</h1>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            Simple INR plans for every stage of your job hunt. Choose monthly, save with annual, or grab a one-time 3-month pass.
+            Start free. Upgrade when you apply at volume. Prices are in Indian rupees.
           </p>
         </div>
 
@@ -252,7 +270,7 @@ function PricingContent() {
       )}
 
       {activeSub && (
-        <Card className="p-5 bg-gradient-to-r from-primary/5 via-background to-background border-primary/20">
+        <Card className="p-5 border-emerald-500/30 bg-emerald-500/5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
@@ -263,7 +281,10 @@ function PricingContent() {
               <p className="text-sm text-muted-foreground">
                 Billing cycle: <span className="font-medium text-foreground">{activeSub.billingCycle.replace(/_/g, ' ')}</span>
                 {' · '}
-                Valid until <span className="font-medium text-foreground">{new Date(activeSub.endsAt).toLocaleDateString('en-IN', { dateStyle: 'medium' })}</span>
+                Valid until{' '}
+                <span className="font-medium text-foreground">
+                  {new Date(activeSub.endsAt).toLocaleDateString('en-IN', { dateStyle: 'medium' })}
+                </span>
               </p>
             </div>
             <div className="text-sm font-medium text-muted-foreground">
@@ -273,180 +294,132 @@ function PricingContent() {
         </Card>
       )}
 
-      {/* Monthly vs Yearly Toggle */}
-      <div className="flex flex-col items-center gap-3">
-        <div className="inline-flex rounded-xl border border-border bg-muted p-1">
-          <button
-            type="button"
-            onClick={() => setCycle('MONTHLY')}
-            className={
-              cycle === 'MONTHLY'
-                ? 'rounded-lg bg-card px-5 py-2 text-sm font-semibold text-foreground shadow-sm'
-                : 'rounded-lg px-5 py-2 text-sm font-medium text-muted-foreground hover:text-foreground'
-            }
-          >
-            Monthly Billing
-          </button>
-          <button
-            type="button"
-            onClick={() => setCycle('YEARLY')}
-            className={
-              cycle === 'YEARLY'
-                ? 'flex items-center gap-2 rounded-lg bg-card px-5 py-2 text-sm font-semibold text-foreground shadow-sm'
-                : 'flex items-center gap-2 rounded-lg px-5 py-2 text-sm font-medium text-muted-foreground hover:text-foreground'
-            }
-          >
-            Yearly Billing
-            <Badge tone="green">2 Months Free</Badge>
-          </button>
-        </div>
-      </div>
+      {/* Landing-Page Pricing Grid */}
+      <div
+        className={`lp ${display.variable} ${body.variable}`}
+        style={{ minHeight: 'auto', background: 'transparent' }}
+      >
+        <div>
+          <h2 className="lp-h2 lp-display" style={{ fontSize: 'clamp(26px, 3vw, 38px)' }}>
+            Start free. Upgrade when you apply at volume.
+          </h2>
+          <p className="lp-sub" style={{ marginTop: 10 }}>
+            Prices are in Indian rupees. Pick the billing that suits you.
+          </p>
 
-      {/* Main Monthly / Yearly Tier Grid */}
-      {loading ? (
-        <div className="grid gap-6 lg:grid-cols-3">
-          {[1, 2, 3].map((i) => (
-            <Card key={i} className="h-80 animate-pulse p-6 bg-muted/30" />
-          ))}
-        </div>
-      ) : (
-        <div className="grid gap-6 lg:grid-cols-3">
-          {plans.map((tier) => {
-            const price = cycle === 'MONTHLY' ? tier.monthlyInr : tier.yearlyInr;
-            const isCurrent =
-              activeSub?.planCode === tier.planCode && activeSub?.billingCycle === cycle;
-            const buttonKey = `${tier.planCode}_${cycle}`;
-            const isPro = tier.planCode === 'PRO';
-
-            return (
-              <Card
-                key={tier.planCode}
-                className={
-                  isPro
-                    ? 'relative flex flex-col justify-between border-2 border-primary p-6 shadow-md'
-                    : 'flex flex-col justify-between p-6'
-                }
+          <div className="lp-cycle" role="group" aria-label="Billing period">
+            {CYCLES.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                aria-pressed={cycle === c.id}
+                onClick={() => setCycle(c.id)}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-lg font-bold">{tier.name}</h2>
-                    {tier.popular ? (
-                      <Badge tone="blue">Most Popular</Badge>
-                    ) : tier.planCode === 'MAX' ? (
-                      <Badge tone="amber">Max Power</Badge>
-                    ) : null}
-                  </div>
-                  <p className="mt-1.5 text-sm text-muted-foreground">{tier.tagline}</p>
-
-                  <div className="mt-5 flex items-baseline gap-1">
-                    <IndianRupee className="h-5 w-5 self-center text-muted-foreground" />
-                    <span className="text-4xl font-extrabold tracking-tight">{formatInr(price)}</span>
-                    <span className="text-sm text-muted-foreground">
-                      / {cycle === 'MONTHLY' ? 'month' : 'year'}
-                    </span>
-                  </div>
-                  {cycle === 'YEARLY' && (
-                    <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                      Effective ₹{formatInr(Math.round(tier.yearlyInr / 12))}/mo — Save ₹
-                      {formatInr(tier.monthlyInr * 12 - tier.yearlyInr)}/yr
-                    </p>
-                  )}
-
-                  <ul className="mt-6 space-y-2.5 text-sm">
-                    {tier.features.map((feat) => (
-                      <li key={feat} className="flex items-start gap-2">
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-                        <span>{feat}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <Button
-                  variant={isPro ? 'primary' : 'outline'}
-                  className="mt-7 w-full"
-                  disabled={Boolean(processingKey) || isCurrent}
-                  onClick={() => void startCheckout(tier.planCode, cycle)}
-                >
-                  <Zap className="h-4 w-4" />
-                  {processingKey === buttonKey
-                    ? 'Starting Checkout...'
-                    : isCurrent
-                      ? 'Current Active Plan'
-                      : `Choose ${tier.name} (${cycle === 'MONTHLY' ? '₹' + formatInr(price) + '/mo' : '₹' + formatInr(price) + '/yr'})`}
-                </Button>
-              </Card>
-            );
-          })}
-        </div>
-      )}
-
-      {/* 3-Month Career Pass Section directly below */}
-      <div className="space-y-4 pt-2">
-        <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <Timer className="h-5 w-5 text-amber-500" />
-              <h2 className="text-xl font-bold tracking-tight">3-Month Career Pass (One-Time, 90 Days)</h2>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Need an intense 90-day placement or internship sprint without recurring monthly billing? Pick a 3-Month Pass below.
-            </p>
+                {c.label}
+              </button>
+            ))}
           </div>
-          <Badge tone="amber">No Auto-Renew · Instant 90-Day Unlock</Badge>
-        </div>
 
-        <div className="grid gap-5 md:grid-cols-3">
-          {plans.map((tier) => {
-            const key = `${tier.planCode}_THREE_MONTH_PASS`;
-            const monthly3x = tier.monthlyInr * 3;
-            const savings = monthly3x - tier.threeMonthPassInr;
-            const isCurrentPass =
-              activeSub?.planCode === tier.planCode &&
-              activeSub?.billingCycle === 'THREE_MONTH_PASS';
-
-            return (
-              <Card key={key} className="flex flex-col justify-between p-5 border-amber-500/20">
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold flex items-center gap-1.5">
-                      <Sparkles className="h-4 w-4 text-amber-500" />
-                      {tier.name} 3-Month Pass
-                    </span>
-                    <Badge tone="neutral">90 Days</Badge>
-                  </div>
-
-                  <div className="mt-4 flex items-baseline gap-1.5">
-                    <span className="text-3xl font-extrabold">₹{formatInr(tier.threeMonthPassInr)}</span>
-                    <span className="text-xs line-through text-muted-foreground">
-                      ₹{formatInr(monthly3x)}
-                    </span>
-                    {savings > 0 && (
-                      <Badge tone="green">Save ₹{formatInr(savings)}</Badge>
-                    )}
-                  </div>
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    Includes every {tier.name} benefit for 90 days cleanly as a single payment.
-                  </p>
-                </div>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="mt-5 w-full"
-                  disabled={Boolean(processingKey) || isCurrentPass}
-                  onClick={() => void startCheckout(tier.planCode, 'THREE_MONTH_PASS')}
+          {loading ? (
+            <div className="lp-plans">
+              {[1, 2, 3, 4].map((i) => (
+                <div
+                  key={i}
+                  className="lp-plan animate-pulse"
+                  style={{ minHeight: 420, opacity: 0.6 }}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="lp-plans">
+              {/* Free Card */}
+              <div className={`lp-plan${!activeSub ? ' is-pop' : ''}`}>
+                <h3 className="lp-display">
+                  Free
+                  {!activeSub && <span className="lp-pop-badge">Current plan</span>}
+                </h3>
+                <div className="lp-plan-price">{inr(0)}</div>
+                <div className="lp-plan-save" aria-hidden />
+                <p className="lp-plan-tag">Every feature, with two daily limits.</p>
+                <button
+                  type="button"
+                  disabled
+                  className="lp-btn lp-btn-ghost lp-btn-block"
+                  style={{ opacity: !activeSub ? 0.85 : 0.55, cursor: 'default' }}
                 >
-                  <CreditCard className="h-4 w-4" />
-                  {processingKey === key
-                    ? 'Preparing Pass...'
-                    : isCurrentPass
-                      ? 'Active 3-Month Pass'
-                      : `Get 3-Month Pass · ₹${formatInr(tier.threeMonthPassInr)}`}
-                </Button>
-              </Card>
-            );
-          })}
+                  {!activeSub ? 'Active free plan' : 'Included baseline'}
+                </button>
+                <hr />
+                <ul>
+                  {FREE_FEATURES.map((f) => (
+                    <li key={f.text}>{f.text}</li>
+                  ))}
+                  <li className="is-limit">{FREE_DAILY_TAILOR_LIMIT} tailored resumes a day</li>
+                  <li className="is-limit">{FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day</li>
+                </ul>
+              </div>
+
+              {/* Starter / Pro / Max Cards */}
+              {plans.map((p) => {
+                const price = priceOf(p);
+                const save = savingOf(p);
+                const isCurrent =
+                  activeSub?.planCode === p.planCode &&
+                  activeSub?.billingCycle === currentCycleMeta.apiCycle;
+                const buttonKey = `${p.planCode}_${currentCycleMeta.apiCycle}`;
+                const isHighlighted = Boolean(p.popular || isCurrent);
+
+                return (
+                  <div
+                    className={`lp-plan${isHighlighted ? ' is-pop' : ''}`}
+                    key={p.planCode}
+                  >
+                    <h3 className="lp-display">
+                      {p.name}
+                      {isCurrent ? (
+                        <span className="lp-pop-badge">Active</span>
+                      ) : p.popular ? (
+                        <span className="lp-pop-badge">Most chosen</span>
+                      ) : null}
+                    </h3>
+                    <div className="lp-plan-price">
+                      {inr(price)}
+                      <small>{currentCycleMeta.unit}</small>
+                    </div>
+                    <div className="lp-plan-save">{save > 0 ? `You save ${inr(save)}` : ''}</div>
+                    <p className="lp-plan-tag">{p.tagline}</p>
+                    <button
+                      type="button"
+                      disabled={Boolean(processingKey) || isCurrent}
+                      onClick={() => void startCheckout(p.planCode, currentCycleMeta.apiCycle)}
+                      className={`lp-btn lp-btn-block ${p.popular || isCurrent ? 'lp-btn-primary' : 'lp-btn-ghost'}`}
+                      style={
+                        isCurrent || processingKey
+                          ? { opacity: 0.7, cursor: isCurrent ? 'default' : 'wait' }
+                          : undefined
+                      }
+                    >
+                      {processingKey === buttonKey
+                        ? 'Starting checkout…'
+                        : isCurrent
+                          ? 'Current active plan'
+                          : `Choose ${p.name}`}
+                    </button>
+                    <hr />
+                    <ul>
+                      {p.features.map((f) => (
+                        <li key={f}>{f}</li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <p className="lp-price-note">
+            Pro and Max remove the daily limits on tailored resumes ({FREE_DAILY_TAILOR_LIMIT}/day) and email checks ({FREE_DAILY_EMAIL_CHECK_LIMIT}/day). Choose 3-month pass for a one-time 90-day sprint without recurring billing.
+          </p>
         </div>
       </div>
 
@@ -476,7 +449,7 @@ function PricingContent() {
               </div>
               <div className="flex justify-between border-t border-border pt-2 mt-2">
                 <span className="font-medium">Total Payable</span>
-                <span className="text-base font-bold">₹{formatInr(sandboxOrder.amountInr)} INR</span>
+                <span className="text-base font-bold">{inr(sandboxOrder.amountInr)} INR</span>
               </div>
             </div>
             <div className="flex gap-3">
@@ -493,7 +466,7 @@ function PricingContent() {
                 onClick={() => void confirmSandboxPayment()}
                 disabled={Boolean(processingKey)}
               >
-                {processingKey ? 'Verifying...' : `Pay ₹${formatInr(sandboxOrder.amountInr)} (Test)`}
+                {processingKey ? 'Verifying...' : `Pay ${inr(sandboxOrder.amountInr)} (Test)`}
               </Button>
             </div>
           </Card>
@@ -503,7 +476,7 @@ function PricingContent() {
       {/* Payment Ledger */}
       <Card className="p-6 space-y-4">
         <div>
-          <h2 className="font-semibold">Recent Payments & Invoices</h2>
+          <h2 className="font-semibold">Recent Payments &amp; Invoices</h2>
           <p className="text-xs text-muted-foreground">
             Every subscription order, Razorpay receipt, 3-month pass, and admin grant appears here.
           </p>
@@ -534,7 +507,7 @@ function PricingContent() {
                     <td className="py-2.5 pr-4 font-medium">{tx.planCode}</td>
                     <td className="py-2.5 pr-4 text-xs">{tx.billingCycle.replace(/_/g, ' ')}</td>
                     <td className="py-2.5 pr-4 text-xs">{tx.gateway}</td>
-                    <td className="py-2.5 pr-4 font-semibold">₹{formatInr(tx.amountInr)}</td>
+                    <td className="py-2.5 pr-4 font-semibold">{inr(tx.amountInr)}</td>
                     <td className="py-2.5 pr-4">
                       <Badge
                         tone={

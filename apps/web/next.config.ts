@@ -33,7 +33,7 @@ const securityHeaders = [
   { key: 'Strict-Transport-Security', value: 'max-age=15552000; includeSubDomains' },
   {
     key: 'Content-Security-Policy',
-    value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'",
+    value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://formspree.io",
   },
   {
     key: 'Content-Security-Policy-Report-Only',
@@ -43,7 +43,7 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
       "img-src 'self' data: https:",
       "font-src 'self' data: https://fonts.gstatic.com",
-      "connect-src 'self' " + apiOrigin + " https://accounts.google.com https://api.razorpay.com",
+      "connect-src 'self' " + apiOrigin + " https://accounts.google.com https://api.razorpay.com https://formspree.io",
       "frame-src https://accounts.google.com https://api.razorpay.com",
     ].join('; '),
   },
@@ -52,6 +52,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_GOOGLE_CLIENT_ID: rootEnvValue('NEXT_PUBLIC_GOOGLE_CLIENT_ID') || rootEnvValue('GOOGLE_CLIENT_ID'),
+    NEXT_PUBLIC_WEB_URL: rootEnvValue('NEXT_PUBLIC_WEB_URL') || 'http://localhost:3000',
   },
   output: 'standalone',
   transpilePackages: [

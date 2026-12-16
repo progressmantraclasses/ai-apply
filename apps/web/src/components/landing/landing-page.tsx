@@ -409,7 +409,8 @@ function Footer() {
               {n.label}
             </a>
           ))}
-          <Link href="/login?from=landing">Sign in</Link>
+          <Link href="/login?from=landing">Early access</Link>
+          <a href="/llms.txt">AI guide</a>
         </nav>
       </div>
     </footer>

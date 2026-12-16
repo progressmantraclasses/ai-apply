@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   FREE_DAILY_EMAIL_CHECK_LIMIT,
   FREE_DAILY_TAILOR_LIMIT,
   PRICING_CATALOG,
 } from '@applypilot/config';
-import { apiFetch } from '@/lib/api';
+
+const FORMSPREE_ENDPOINT = 'https://formspree.io/f/maejbjqa';
 
 export type WaitlistPlanOption = 'FREE_DAILY' | 'STARTER_49' | 'PRO_199' | 'MAX_299';
 export type WaitlistWillingnessOption =
@@ -16,15 +17,11 @@ export type WaitlistWillingnessOption =
   | 'PRO_199_MONTH'
   | 'MAX_299_MONTH';
 
-interface WaitlistResponse {
-  joined: boolean;
-  totalCount: number;
+interface SubmittedState {
+  email: string;
+  preferredPlan: string;
+  willingnessToPay: string;
   message: string;
-  entry: {
-    email: string;
-    preferredPlan: string;
-    willingnessToPay: string;
-  };
 }
 
 interface WaitlistCardProps {
@@ -38,6 +35,14 @@ const PLAN_LABELS: Record<WaitlistPlanOption, string> = {
   STARTER_49: 'Student / Starter (₹49/mo or ₹129 for 3 months — cheapest tier)',
   PRO_199: 'Pro (₹199/mo or ₹499 for 3 months — unlimited AI & queue)',
   MAX_299: 'Max (₹299/mo or ₹749 for 3 months — priority worker & auto-sync)',
+};
+
+const WILLINGNESS_LABELS: Record<WaitlistWillingnessOption, string> = {
+  FREE_DAILY_ONLY: `Free daily only (₹0 — ${FREE_DAILY_TAILOR_LIMIT} tailored resumes + ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks/day is enough)`,
+  STUDENT_49_MONTH: 'Happy to pay ₹49/mo (cheapest student plan)',
+  STUDENT_129_3M: 'Prefer ₹129 one-time for 3 months (placement season pass)',
+  PRO_199_MONTH: 'Happy to pay ₹199/mo for Pro (unlimited AI & multi-step ATS)',
+  MAX_299_MONTH: 'Happy to pay ₹299/mo for Max (priority queue & board sync)',
 };
 
 function mapInitialPlan(raw?: string | null): WaitlistPlanOption {
@@ -70,40 +75,50 @@ export function WaitlistPricingAndForm({
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [joinedResult, setJoinedResult] = useState<WaitlistResponse | null>(null);
-  const [waitlistCount, setWaitlistCount] = useState<number | null>(null);
+  const [joinedResult, setJoinedResult] = useState<SubmittedState | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    apiFetch<{ count: number }>('/waitlist/stats', { skipAuth: true })
-      .then((res) => {
-        if (alive && typeof res?.count === 'number') setWaitlistCount(res.count);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  async function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
+
     try {
-      const res = await apiFetch<WaitlistResponse>('/waitlist', {
+      const response = await fetch(FORMSPREE_ENDPOINT, {
         method: 'POST',
-        skipAuth: true,
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
         body: JSON.stringify({
           email: email.trim(),
           name: name.trim() || undefined,
-          roleStatus,
-          preferredPlan,
-          willingnessToPay,
+          role_status: roleStatus,
+          preferred_plan: PLAN_LABELS[preferredPlan],
+          willingness_to_pay: WILLINGNESS_LABELS[willingnessToPay],
           source,
+          _subject: `ApplyPilot Early Access Waitlist (${preferredPlan})`,
         }),
       });
-      setJoinedResult(res);
-      setWaitlistCount(res.totalCount);
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        errors?: Array<{ message?: string }>;
+      };
+
+      if (!response.ok || payload.ok === false) {
+        const msg =
+          payload.errors?.map((item) => item.message).filter(Boolean).join(', ') ||
+          'Unable to submit right now. Please try again.';
+        throw new Error(msg);
+      }
+
+      setJoinedResult({
+        email: email.trim(),
+        preferredPlan: PLAN_LABELS[preferredPlan],
+        willingnessToPay: WILLINGNESS_LABELS[willingnessToPay],
+        message:
+          "You're on the Early Access waitlist! ApplyPilot is going live in a few days — we'll email you early access first.",
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save your waitlist entry.');
     } finally {
@@ -116,10 +131,10 @@ export function WaitlistPricingAndForm({
       {!compactHeader && (
         <>
           <span className="lp-pill">
-            <i aria-hidden /> Launching in a few days · Student-first pricing
+            <i aria-hidden /> Launching in a few days · Early Access &amp; Student Pricing
           </span>
           <h2 className="lp-h2 lp-display" style={{ marginTop: 18 }}>
-            Going live in a few days. Join the waitlist.
+            Going live in a few days. Join the Early Access waitlist.
           </h2>
           <p className="lp-sub">
             Pick your plan preference below — whether you only want our Free daily limits or the ₹49/mo student pack. Your answer helps us keep student pricing affordable at launch.
@@ -155,23 +170,17 @@ export function WaitlistPricingAndForm({
               <b>₹{tier.monthlyInr}/mo</b>
             </div>
           ))}
-
-          {waitlistCount !== null && waitlistCount > 0 && (
-            <p style={{ fontSize: 13.5, color: 'var(--lp-muted)', marginTop: 4 }}>
-              {waitlistCount.toLocaleString('en-IN')} {waitlistCount === 1 ? 'person' : 'people'} already on the waitlist.
-            </p>
-          )}
         </div>
 
-        {/* Right: Simple Join the Waitlist + Willingness Form */}
+        {/* Right: Simple Join the Waitlist Formspree Form */}
         <div className="lp-waitlist-card">
           {joinedResult ? (
             <div style={{ display: 'grid', gap: 14 }}>
               <span className="lp-src is-go" style={{ justifySelf: 'start', fontSize: 13, padding: '4px 12px' }}>
-                Waitlist confirmed
+                Early Access confirmed
               </span>
               <h3 className="lp-display" style={{ fontSize: 24, fontWeight: 700 }}>
-                You&apos;re on the list!
+                You&apos;re on the waitlist!
               </h3>
               <p style={{ color: 'var(--lp-muted)', fontSize: 15 }}>
                 {joinedResult.message}
@@ -189,15 +198,15 @@ export function WaitlistPricingAndForm({
               >
                 <div>
                   <span style={{ color: 'var(--lp-faint)' }}>Email: </span>
-                  <strong>{joinedResult.entry.email}</strong>
+                  <strong>{joinedResult.email}</strong>
                 </div>
                 <div>
                   <span style={{ color: 'var(--lp-faint)' }}>Selected tier: </span>
-                  <strong>{joinedResult.entry.preferredPlan.replace(/_/g, ' ')}</strong>
+                  <strong>{joinedResult.preferredPlan}</strong>
                 </div>
                 <div>
                   <span style={{ color: 'var(--lp-faint)' }}>Willingness saved: </span>
-                  <strong>{joinedResult.entry.willingnessToPay.replace(/_/g, ' ')}</strong>
+                  <strong>{joinedResult.willingnessToPay}</strong>
                 </div>
               </div>
               <button
@@ -206,17 +215,25 @@ export function WaitlistPricingAndForm({
                 style={{ justifySelf: 'start' }}
                 onClick={() => setJoinedResult(null)}
               >
-                Update email or preference
+                Submit another response
               </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="lp-form-grid">
+            <form
+              action={FORMSPREE_ENDPOINT}
+              method="POST"
+              onSubmit={handleSubmit}
+              className="lp-form-grid"
+            >
+              <input type="hidden" name="source" value={source} />
+              <input type="hidden" name="_subject" value={`ApplyPilot Early Access Waitlist (${preferredPlan})`} />
+
               <div>
                 <h3 className="lp-display" style={{ fontSize: 22, fontWeight: 700 }}>
-                  Join the Waitlist
+                  Join Early Access Waitlist
                 </h3>
                 <p style={{ fontSize: 14, color: 'var(--lp-muted)', marginTop: 4 }}>
-                  Currently we&apos;re going live in a few days — reserve your early-access spot in 10 seconds.
+                  Currently we&apos;re going live in a few days — reserve your early-access invite in 10 seconds.
                 </p>
               </div>
 
@@ -227,6 +244,7 @@ export function WaitlistPricingAndForm({
                   </label>
                   <input
                     id={`wl-email-${source}`}
+                    name="email"
                     type="email"
                     required
                     value={email}
@@ -241,6 +259,7 @@ export function WaitlistPricingAndForm({
                   </label>
                   <select
                     id={`wl-role-${source}`}
+                    name="role_status"
                     value={roleStatus}
                     onChange={(e) => setRoleStatus(e.target.value as typeof roleStatus)}
                     className="lp-select"
@@ -259,11 +278,9 @@ export function WaitlistPricingAndForm({
                 </label>
                 <select
                   id={`wl-plan-${source}`}
+                  name="preferred_plan"
                   value={preferredPlan}
-                  onChange={(e) => {
-                    const next = e.target.value as WaitlistPlanOption;
-                    setPreferredPlan(next);
-                  }}
+                  onChange={(e) => setPreferredPlan(e.target.value as WaitlistPlanOption)}
                   className="lp-select"
                 >
                   <option value="FREE_DAILY">{PLAN_LABELS.FREE_DAILY}</option>
@@ -279,25 +296,16 @@ export function WaitlistPricingAndForm({
                 </label>
                 <select
                   id={`wl-pay-${source}`}
+                  name="willingness_to_pay"
                   value={willingnessToPay}
                   onChange={(e) => setWillingnessToPay(e.target.value as WaitlistWillingnessOption)}
                   className="lp-select"
                 >
-                  <option value="FREE_DAILY_ONLY">
-                    Free daily only (₹0 — 5 tailored resumes + 10 email checks/day is enough)
-                  </option>
-                  <option value="STUDENT_49_MONTH">
-                    Happy to pay ₹49/mo (cheapest student plan)
-                  </option>
-                  <option value="STUDENT_129_3M">
-                    Prefer ₹129 one-time for 3 months (placement season pass)
-                  </option>
-                  <option value="PRO_199_MONTH">
-                    Happy to pay ₹199/mo for Pro (unlimited AI &amp; multi-step ATS)
-                  </option>
-                  <option value="MAX_299_MONTH">
-                    Happy to pay ₹299/mo for Max (priority queue &amp; board sync)
-                  </option>
+                  <option value="FREE_DAILY_ONLY">{WILLINGNESS_LABELS.FREE_DAILY_ONLY}</option>
+                  <option value="STUDENT_49_MONTH">{WILLINGNESS_LABELS.STUDENT_49_MONTH}</option>
+                  <option value="STUDENT_129_3M">{WILLINGNESS_LABELS.STUDENT_129_3M}</option>
+                  <option value="PRO_199_MONTH">{WILLINGNESS_LABELS.PRO_199_MONTH}</option>
+                  <option value="MAX_299_MONTH">{WILLINGNESS_LABELS.MAX_299_MONTH}</option>
                 </select>
               </div>
 
@@ -307,6 +315,7 @@ export function WaitlistPricingAndForm({
                 </label>
                 <input
                   id={`wl-name-${source}`}
+                  name="name"
                   type="text"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -324,7 +333,7 @@ export function WaitlistPricingAndForm({
                 disabled={submitting}
                 className="lp-btn lp-btn-primary lp-btn-block"
               >
-                {submitting ? 'Joining waitlist…' : 'Join the Waitlist'}
+                {submitting ? 'Submitting…' : 'Join the Waitlist'}
               </button>
             </form>
           )}

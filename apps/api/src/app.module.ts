@@ -28,7 +28,6 @@ import { RecruiterModule } from './recruiter/recruiter.module';
 import { ResumesModule } from './resumes/resumes.module';
 import { StorageModule } from './storage/storage.module';
 import { UsersModule } from './users/users.module';
-import { WaitlistModule } from './waitlist/waitlist.module';
 
 @Module({
   imports: [
@@ -65,7 +64,6 @@ import { WaitlistModule } from './waitlist/waitlist.module';
     CoverLettersModule,
     AutoApplyModule,
     EmailToolsModule,
-    WaitlistModule,
   ],
   providers: [
     {

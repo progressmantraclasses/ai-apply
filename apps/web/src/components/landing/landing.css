@@ -242,9 +242,9 @@
   border-color: var(--lp-faint);
 }
 .lp-btn-lg {
-  height: 54px;
-  padding: 0 32px;
-  font-size: 16px;
+  height: 48px;
+  padding: 0 26px;
+  font-size: 15px;
 }
 .lp-btn-sm {
   height: 38px;
@@ -258,7 +258,7 @@
 /* ---------- hero ---------- */
 .lp-hero {
   position: relative;
-  padding: 48px 0 56px;
+  padding: 24px 0 36px;
   isolation: isolate;
 }
 .lp-hero::before {
@@ -309,27 +309,28 @@
   background: var(--lp-go);
 }
 .lp-h1 {
-  margin-top: 22px;
-  font-size: clamp(36px, 9vw, 60px);
-  line-height: 1.03;
+  margin-top: 14px;
+  font-size: clamp(32px, 4.3vw, 50px);
+  line-height: 1.05;
   font-weight: 700;
-  max-width: 17ch;
+  max-width: 18ch;
 }
 .lp-lead {
-  margin-top: 32px;
-  max-width: 54ch;
-  font-size: clamp(17px, 2.2vw, 20px);
+  margin-top: 16px;
+  max-width: 52ch;
+  font-size: clamp(15.5px, 1.4vw, 18px);
+  line-height: 1.55;
   color: var(--lp-muted);
 }
 .lp-cta-row {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 32px;
+  margin-top: 20px;
 }
 .lp-fine {
-  margin-top: 18px;
-  font-size: 14px;
+  margin-top: 12px;
+  font-size: 13.5px;
   color: var(--lp-faint);
   max-width: 52ch;
 }
@@ -338,7 +339,7 @@
 .lp-demo {
   background: var(--lp-surface);
   border: 1px solid var(--lp-line-strong);
-  border-radius: 20px;
+  border-radius: 18px;
   overflow: hidden;
   box-shadow: var(--lp-shadow), var(--lp-hi);
 }
@@ -346,10 +347,10 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 16px;
+  padding: 9px 14px;
   border-bottom: 1px solid var(--lp-line);
   background: var(--lp-raised);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--lp-muted);
 }
 .lp-dots {
@@ -377,8 +378,8 @@
 .lp-demo-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  column-gap: 20px;
-  padding: 4px 20px 0;
+  column-gap: 18px;
+  padding: 2px 18px 0;
 }
 .lp-demo-title,
 .lp-demo-sub,
@@ -386,27 +387,27 @@
   grid-column: 1 / -1;
 }
 .lp-demo-title {
-  padding: 14px 0 0;
-  font-size: 18px;
+  padding: 10px 0 0;
+  font-size: 16.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
 }
 .lp-demo-sub {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--lp-faint);
-  padding-bottom: 8px;
+  padding-bottom: 6px;
 }
 .lp-field {
   display: grid;
   align-content: start;
-  gap: 3px;
-  padding: 9px 0;
+  gap: 2px;
+  padding: 7px 0;
   border-top: 1px solid var(--lp-line);
-  min-height: 56px;
+  min-height: 46px;
 }
 .lp-field-label {
   font-family: var(--lp-mono), ui-monospace, monospace;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--lp-faint);
 }
 .lp-field-row {
@@ -417,9 +418,9 @@
   gap: 4px 10px;
 }
 .lp-field-value {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 500;
-  min-height: 24px;
+  min-height: 20px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -428,8 +429,8 @@
 }
 .lp-field-value.is-long {
   font-weight: 400;
-  font-size: 13.5px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.42;
   color: var(--lp-muted);
 }
 .lp-caret {
@@ -472,10 +473,10 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
-  padding: 12px 20px;
+  padding: 10px 18px;
   border-top: 1px solid var(--lp-line);
   background: var(--lp-raised);
-  font-size: 14px;
+  font-size: 13px;
 }
 .lp-progress {
   flex: 1;
@@ -510,8 +511,8 @@
   display: none;
 }
 .lp-caption {
-  margin-top: 12px;
-  font-size: 13px;
+  margin-top: 8px;
+  font-size: 12.5px;
   color: var(--lp-faint);
 }
 
@@ -1116,18 +1117,18 @@
 .lp-hero-pillars {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 22px;
+  gap: 7px;
+  margin-top: 16px;
 }
 .lp-hero-pillars span {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 12px;
+  gap: 6px;
+  padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid var(--lp-line-strong);
   background: var(--lp-surface);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--lp-ink);
 }
@@ -1509,11 +1510,12 @@
 }
 @media (min-width: 1040px) {
   .lp-hero {
-    padding: 56px 0 64px;
+    padding: 28px 0 40px;
   }
   .lp-hero-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
-    gap: 64px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 520px);
+    gap: 48px;
+    align-items: center;
   }
   .lp-group {
     grid-template-columns: 280px minmax(0, 1fr);

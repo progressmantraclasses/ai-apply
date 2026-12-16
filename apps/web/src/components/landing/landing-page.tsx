@@ -7,7 +7,9 @@ import { Menu, Moon, Sun, X } from 'lucide-react';
 import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
 import { useTheme } from '@/components/providers';
 import { HeroDemo } from './hero-demo';
+import { InteractiveFeaturesCard } from './interactive-features-card';
 import { PricingShowcase } from './pricing-section';
+import { WaitlistPricingAndForm } from './waitlist-card';
 import {
   FACTS,
   FAQ,
@@ -27,9 +29,10 @@ const mono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variabl
 const TOTAL_FEATURES = FEATURE_GROUPS.reduce((n, g) => n + g.items.length, 0);
 
 const NAV = [
-  { href: '#features', label: 'Features' },
+  { href: '#main-features', label: 'Features' },
   { href: '#how', label: 'How it works' },
   { href: '#pricing', label: 'Pricing' },
+  { href: '#waitlist', label: 'Waitlist' },
   { href: '#faq', label: 'FAQ' },
 ];
 
@@ -54,10 +57,10 @@ function Header() {
           <button type="button" className="lp-icon-btn" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
+          <Link href="/login?from=landing" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
             Sign in
           </Link>
-          <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-sm">
+          <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-sm">
             Start free
           </Link>
           <button type="button" className="lp-icon-btn lp-menu-btn" aria-expanded={open} aria-controls="lp-mobile-menu" aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen((o) => !o)}>
@@ -73,7 +76,7 @@ function Header() {
                 {n.label}
               </a>
             ))}
-            <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-block">
+            <Link href="/login?from=landing" className="lp-btn lp-btn-ghost lp-btn-block">
               Sign in
             </Link>
           </nav>
@@ -89,14 +92,20 @@ function Hero() {
       <div className="lp-wrap lp-hero-grid">
         <div>
           <span className="lp-pill">
-            <i aria-hidden /> Free to start. Works in your own Chrome.
+            <i aria-hidden /> Free to start. Works in your own Chrome · Going live in a few days.
           </span>
           <h1 className="lp-h1 lp-display">Stop retyping yourself into every application.</h1>
           <p className="lp-lead">
             ApplyPilot finds roles, tailors your resume to each one, and fills the application form for you. It writes only what is true about you, and you press submit.
           </p>
+          <div className="lp-hero-pillars" aria-label="Main features">
+            <span>Autofill 55+ career sites</span>
+            <span>AI tailored resumes + ATS score</span>
+            <span>Cover letters &amp; email checker</span>
+            <span>Discover &amp; startup VC boards</span>
+          </div>
           <div className="lp-cta-row">
-            <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
+            <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
               Start free
             </Link>
             <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
@@ -343,6 +352,16 @@ function Pricing() {
   );
 }
 
+function WaitlistSection() {
+  return (
+    <section className="lp-section" id="waitlist">
+      <div className="lp-wrap">
+        <WaitlistPricingAndForm source="landing" />
+      </div>
+    </section>
+  );
+}
+
 function Faq() {
   return (
     <section className="lp-section" id="faq">
@@ -367,10 +386,10 @@ function Final() {
       <div className="lp-wrap">
         <h2 className="lp-display">Send the applications. Skip the retyping.</h2>
         <div className="lp-cta-row">
-          <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
+          <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
             Start free
           </Link>
-          <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-lg">
+          <Link href="/login?from=landing" className="lp-btn lp-btn-ghost lp-btn-lg">
             Sign in
           </Link>
         </div>
@@ -390,7 +409,7 @@ function Footer() {
               {n.label}
             </a>
           ))}
-          <Link href="/login">Sign in</Link>
+          <Link href="/login?from=landing">Sign in</Link>
         </nav>
       </div>
     </footer>
@@ -403,6 +422,7 @@ export function LandingPage() {
       <Header />
       <main>
         <Hero />
+        <InteractiveFeaturesCard />
         <Facts />
         <Sites />
         <Compare />
@@ -411,6 +431,7 @@ export function LandingPage() {
         <HowItWorks />
         <Principles />
         <Pricing />
+        <WaitlistSection />
         <Faq />
         <Final />
       </main>

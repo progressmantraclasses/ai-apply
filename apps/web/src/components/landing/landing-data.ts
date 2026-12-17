@@ -94,7 +94,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     items: [
       {
         title: 'Autofill in Chrome',
-        body: 'The extension fills application forms on 55+ career and job sites, including multi-step forms and resume upload, using the profile and resume you chose.',
+        body: 'The extension fills application forms on 1,000+ company career pages and job portals, including multi-step forms and resume upload, using the profile and resume you chose.',
         where: 'Chrome extension',
       },
       {
@@ -231,7 +231,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Which sites does the autofill work on?',
-    a: 'More than 55 career and job sites, including Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, LinkedIn, Wellfound, Naukri and Internshala. On a site that is not on the list, it still tries and tells you which fields it could not fill.',
+    a: 'Over 1,000 company career pages and job portals across Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, LinkedIn, Wellfound, Naukri and Internshala. On a site that is not on the list, it still tries and tells you which fields it could not fill.',
   },
   {
     q: 'What happens when a site shows a CAPTCHA?',
@@ -257,10 +257,10 @@ export const FAQ: Array<{ q: string; a: string }> = [
 
 /** Facts that are true of the product today (counts come from the product's own lists). */
 export const FACTS: Array<{ value: string; label: string }> = [
-  { value: '55+', label: 'career and job sites the extension can fill' },
-  { value: '12', label: 'startup and VC job boards you can search' },
-  { value: '5', label: 'kinds of recruiter message: first, referral, follow-up, thank-you, reply' },
-  { value: '3', label: 'ATS-safe resume templates, in PDF and DOCX' },
+  { value: '1000+', label: 'company career pages & job portals the extension can fill' },
+  { value: '12+', label: 'startup and VC job boards you can search in Chrome' },
+  { value: '100+', label: 'application fields, dropdowns & screening rules mapped' },
+  { value: '100+', label: 'ATS keyword checks, bullet ideas & tailored outputs supported' },
 ];
 
 /**

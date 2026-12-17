@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     template: '%s | ApplyJobs',
   },
   description:
-    'ApplyJobs lets you free apply jobs & run free auto apply in your own Chrome: discovers roles and startup boards, tailors your resume truthfully with ATS scores, fills 55+ career sites, writes cover letters, and checks recruiter emails. Free daily tier + ₹49/mo student plan.',
+    'ApplyJobs lets you free apply jobs & run free auto apply in your own Chrome: discovers roles and 12+ startup boards, tailors your resume truthfully with ATS scores, fills 1000+ company career sites, writes cover letters, and checks recruiter emails. Free daily tier + ₹49/mo student plan.',
   applicationName: 'ApplyJobs',
   keywords: SEO_KEYWORDS,
   authors: [{ name: 'ApplyJobs', url: siteUrl }],
@@ -50,7 +50,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: 'ApplyJobs — Free Auto Apply & Free Apply Jobs in Chrome',
     description:
-      'Find jobs, tailor your resume honestly, run free auto apply across 55+ ATS & Indian job portals in Chrome, and write grounded recruiter outreach.',
+      'Find jobs, tailor your resume honestly, run free auto apply across 1000+ company career pages & Indian job portals in Chrome, and write grounded recruiter outreach.',
     url: siteUrl,
     siteName: 'ApplyJobs',
     type: 'website',

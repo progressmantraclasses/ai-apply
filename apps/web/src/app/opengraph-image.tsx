@@ -47,7 +47,7 @@ export default function OpenGraphImage() {
             Free auto apply &amp; tailored resumes in your own Chrome.
           </div>
           <div style={{ fontSize: 25, color: '#d4d4d8', lineHeight: 1.4 }}>
-            Free apply jobs daily across 55+ career sites (Greenhouse, Workday, LinkedIn, Naukri, Internshala) with truthful ATS resumes.
+            Free apply jobs daily across 1000+ company career sites (Greenhouse, Workday, LinkedIn, Naukri, Internshala) with truthful ATS resumes.
           </div>
         </div>
 
@@ -59,7 +59,7 @@ export default function OpenGraphImage() {
             Student Plan INR 49/mo
           </span>
           <span style={{ border: '1px solid #3f3f46', borderRadius: 999, padding: '8px 18px' }}>
-            55+ ATS &amp; Startup Boards
+            1000+ Companies &amp; 12+ Startup Boards
           </span>
         </div>
       </div>

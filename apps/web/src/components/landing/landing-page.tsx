@@ -95,7 +95,7 @@ function Hero() {
             ApplyJobs lets you find and apply to jobs faster: it discovers roles, tailors your resume to each one, and runs free auto apply across forms in your Chrome while keeping everything truthful.
           </p>
           <div className="lp-hero-pillars" aria-label="Main features and tags">
-            <span>Free auto apply (55+ sites)</span>
+            <span>Free auto apply (1000+ companies)</span>
             <span>Free apply jobs daily</span>
             <span>AI tailored resumes + ATS score</span>
             <span>Cover letters &amp; VC boards</span>

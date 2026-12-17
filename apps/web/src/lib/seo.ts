@@ -57,7 +57,7 @@ export function buildOrganizationJsonLd(siteUrl: string) {
     url: siteUrl,
     logo: `${siteUrl}/logo.svg`,
     description:
-      'ApplyJobs is a free auto apply and AI job application assistant with a Chrome extension that tailors resumes truthfully, fills applications on 55+ career sites, finds startup roles, and checks recruiter emails.',
+      'ApplyJobs is a free auto apply and AI job application assistant with a Chrome extension that tailors resumes truthfully, fills applications on 1000+ company career sites, finds startup roles, and checks recruiter emails.',
   };
 }
 
@@ -70,7 +70,7 @@ export function buildWebSiteJsonLd(siteUrl: string) {
     url: siteUrl,
     inLanguage: 'en-IN',
     description:
-      'Free apply jobs workspace and Chrome extension to auto apply to jobs across 55+ ATS & career sites, tailor resumes truthfully, search YC/Wellfound VC boards, and verify recruiter emails.',
+      'Free apply jobs workspace and Chrome extension to auto apply to jobs across 1000+ company career pages & ATS portals, tailor resumes truthfully, search 12+ YC/Wellfound VC boards, and verify recruiter emails.',
   };
 }
 
@@ -112,7 +112,7 @@ export function buildSoftwareApplicationJsonLd(siteUrl: string) {
     url: siteUrl,
     image: `${siteUrl}/opengraph-image`,
     description:
-      'Free auto apply and AI job search workspace + Chrome autofill extension for tailoring ATS resumes honestly, filling 55+ ATS forms (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound), writing cover letters, and verifying recruiter emails.',
+      'Free auto apply and AI job search workspace + Chrome autofill extension for tailoring ATS resumes honestly, filling 1000+ company career portals (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound), writing cover letters, and verifying recruiter emails.',
     keywords: 'free apply jobs, free auto apply, Chrome job autofill, ATS resume tailor, India internships',
     featureList,
     offers,

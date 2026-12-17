@@ -3,7 +3,7 @@
 ## Summary
 ApplyJobs is a free auto apply and AI job application assistant combining a Next.js web workspace and a Manifest V3 Google Chrome extension. It helps students, freshers, interns, and experienced software/product/data professionals find openings, adapt resumes without fabricating facts, run free auto apply & autofill across repetitive ATS application forms in their own browser, craft grounded cover letters and recruiter outreach, and verify company email addresses.
 
-## Supported Application Platforms (55+ Career & ATS Sites)
+## Supported Application Platforms (1000+ Company Career Pages & ATS Sites)
 ApplyJobs's Chrome extension includes dedicated adapters plus a semantic JSON-LD fallback for:
 - Global ATS: Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, Oracle Taleo, Jobvite, BambooHR, Rippling ATS, Recruitee, Pinpoint, Breezy HR, JazzHR, Teamtailor
 - Global & India Job Portals: LinkedIn Easy Apply, Indeed, Wellfound (AngelList), Naukri, Internshala, Darwinbox, Zoho Recruit, Keka Hire, Foundit, Unstop, Superset, Instahyre

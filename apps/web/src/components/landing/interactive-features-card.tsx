@@ -23,7 +23,7 @@ const FEATURE_TABS: InteractiveFeatureTab[] = [
     id: 'autofill',
     title: 'Chrome Autofill & Auto-Apply Queue',
     shortTitle: 'Autofill & Queue',
-    subtitle: '55+ ATS & career sites filled inside your Chrome',
+    subtitle: '1000+ company career sites filled inside your Chrome',
     where: 'Chrome extension',
     headline: 'Queue jobs once and let the extension fill each application.',
     description:

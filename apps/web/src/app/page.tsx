@@ -15,7 +15,7 @@ const siteUrl = getSiteUrl();
 export const metadata: Metadata = {
   title: 'ApplyJobs — Free Auto Apply, Free Apply Jobs & AI Resume Tailor',
   description:
-    'Free auto apply and free apply jobs in your Chrome: discover roles, tailor your resume honestly with ATS score estimates, and autofill 55+ career sites (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound). Free daily plan + ₹49/mo student tier.',
+    'Free auto apply and free apply jobs in your Chrome: discover roles, tailor your resume honestly with ATS score estimates, and autofill 1000+ company career sites (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound). Free daily plan + ₹49/mo student tier.',
   keywords: SEO_KEYWORDS,
   alternates: {
     canonical: '/',
@@ -23,7 +23,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: 'ApplyJobs — Free Auto Apply & Free Apply Jobs Workspace',
     description:
-      'Discover jobs & startup boards, tailor resumes from real experience, run free auto apply across 55+ career sites in Chrome, write cover letters & verify recruiter emails.',
+      'Discover jobs & 12+ startup boards, tailor resumes from real experience, run free auto apply across 1000+ company career sites in Chrome, write cover letters & verify recruiter emails.',
     url: siteUrl,
     siteName: 'ApplyJobs',
     type: 'website',
@@ -33,7 +33,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'ApplyJobs — Free Auto Apply Chrome Extension & ATS Resume Tailor',
     description:
-      'Free auto apply across 55+ ATS & Indian job portals in Chrome, truthful resume tailoring, YC/Wellfound boards, free daily tier or ₹49/mo for students.',
+      'Free auto apply across 1000+ company career sites & Indian job portals in Chrome, truthful resume tailoring, 12+ YC/Wellfound boards, free daily tier or ₹49/mo for students.',
   },
 };
 

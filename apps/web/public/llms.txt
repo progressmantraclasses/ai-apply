@@ -1,6 +1,6 @@
 # ApplyJobs
 
-> ApplyJobs is a free auto apply and AI job search workspace + Google Chrome extension that discovers jobs, tailors resumes using only verified experience, autofills job application forms across 55+ career sites inside your own Chrome, writes grounded cover letters and recruiter outreach, and checks company email deliverability.
+> ApplyJobs is a free auto apply and AI job search workspace + Google Chrome extension that discovers jobs, tailors resumes using only verified experience, autofills job application forms across 1000+ company career sites inside your own Chrome, writes grounded cover letters and recruiter outreach, and checks company email deliverability.
 
 ## Canonical URLs
 - Home & Free Auto Apply Overview: /
@@ -9,7 +9,7 @@
 - Full AI/LLM Reference: /llms-full.txt
 
 ## Core Capabilities (Free Apply Jobs & Free Auto Apply)
-- **Free Auto Apply & Chrome Extension Autofill**: Works on 55+ career sites and ATS platforms (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, Taleo, Jobvite, BambooHR, Rippling, Recruitee, LinkedIn Easy Apply, Indeed, Wellfound, Naukri, Internshala, Darwinbox, Zoho Recruit, Keka, Foundit, Unstop, and Google Forms). Queue jobs to auto apply in your own signed-in Chrome, pausing cleanly on CAPTCHAs and before final submit.
+- **Free Auto Apply & Chrome Extension Autofill**: Works on 1000+ company career sites and ATS platforms (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, Taleo, Jobvite, BambooHR, Rippling, Recruitee, LinkedIn Easy Apply, Indeed, Wellfound, Naukri, Internshala, Darwinbox, Zoho Recruit, Keka, Foundit, Unstop, and Google Forms). Queue jobs to auto apply in your own signed-in Chrome, pausing cleanly on CAPTCHAs and before final submit.
 - **Truthful AI Resume Tailoring & ATS Estimate**: Parses PDF/DOCX resumes, rewrites bullet points with role keywords only when grounded in your real experience, shows side-by-side reasons and missing skills, estimates ATS score before/after, and exports PDF or DOCX across 3 ATS-safe templates (Classic, Compact, Modern).
 - **Grounded Answers & Writing Voice**: Stores deterministic screening rules (visa sponsorship, work authorization, relocation, notice period, salary), drafts open-ended responses in your writing voice, and saves approved answers in an Answer Bank.
 - **Discover Jobs & Startup / VC Boards**: Imports roles from Greenhouse, Lever, Ashby, Workable, and SmartRecruiters links; searches Wellfound, Y Combinator Work at a Startup, Himalayas, Entrepreneur First, Sequoia, a16z, Accel, Peak XV, Lightspeed, Techstars, RemoteOK, and We Work Remotely directly inside Chrome; filters for internships, fresher/0-1 yr roles, and full-time jobs.

@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { Bricolage_Grotesque, IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
 import { Menu, Moon, Sun, X } from 'lucide-react';
 import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
 import { useTheme } from '@/components/providers';
@@ -21,10 +20,6 @@ import {
   SUPPORTED_SITES,
 } from './landing-data';
 import './landing.css';
-
-const display = Bricolage_Grotesque({ subsets: ['latin'], variable: '--lp-display', display: 'swap' });
-const body = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--lp-body', display: 'swap' });
-const mono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variable: '--lp-mono', display: 'swap' });
 
 const TOTAL_FEATURES = FEATURE_GROUPS.reduce((n, g) => n + g.items.length, 0);
 
@@ -419,7 +414,7 @@ function Footer() {
 
 export function LandingPage() {
   return (
-    <div className={`lp ${display.variable} ${body.variable} ${mono.variable}`}>
+    <div className="lp">
       <Header />
       <main>
         <Hero />

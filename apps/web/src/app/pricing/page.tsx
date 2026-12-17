@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Bricolage_Grotesque, IBM_Plex_Sans } from 'next/font/google';
 import { ShieldCheck } from 'lucide-react';
 import { PRICING_CATALOG } from '@applypilot/config';
 import type {
@@ -17,9 +16,6 @@ import '@/components/landing/landing.css';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, Card } from '@/components/ui';
 import { ApiError, apiFetch } from '@/lib/api';
-
-const display = Bricolage_Grotesque({ subsets: ['latin'], variable: '--lp-display', display: 'swap' });
-const body = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--lp-body', display: 'swap' });
 
 interface PlansResponse {
   currency: 'INR';
@@ -262,7 +258,7 @@ function PricingContent() {
       )}
 
       <div
-        className={`lp ${display.variable} ${body.variable}`}
+        className="lp"
         style={{ minHeight: 'auto', background: 'transparent' }}
       >
         <PricingShowcase

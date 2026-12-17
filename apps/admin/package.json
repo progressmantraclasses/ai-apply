@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3001",
-    "build": "next build",
+    "build": "npm --prefix ../.. run build --workspace=@applypilot/shared-types --workspace=@applypilot/config --workspace=@applypilot/validation && next build",
     "start": "next start -p 3001",
     "lint": "next lint"
   },

@@ -3,17 +3,12 @@
 import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Bricolage_Grotesque, IBM_Plex_Mono, IBM_Plex_Sans } from 'next/font/google';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import { AuthScreen } from '@/components/auth-screen';
 import { WaitlistPricingAndForm } from '@/components/landing/waitlist-card';
 import '@/components/landing/landing.css';
 import { useAuth, useTheme } from '@/components/providers';
 import { Skeleton } from '@/components/ui';
-
-const display = Bricolage_Grotesque({ subsets: ['latin'], variable: '--lp-display', display: 'swap' });
-const body = IBM_Plex_Sans({ subsets: ['latin'], weight: ['400', '500', '600', '700'], variable: '--lp-body', display: 'swap' });
-const mono = IBM_Plex_Mono({ subsets: ['latin'], weight: ['400', '500'], variable: '--lp-mono', display: 'swap' });
 
 function LoginContent() {
   const router = useRouter();
@@ -41,7 +36,7 @@ function LoginContent() {
 
   if (fromLanding && !showDirectAuth) {
     return (
-      <div className={`lp ${display.variable} ${body.variable} ${mono.variable}`}>
+      <div className="lp">
         <header className="lp-header">
           <div className="lp-wrap lp-header-in">
             <Link href="/" className="lp-brand lp-display">

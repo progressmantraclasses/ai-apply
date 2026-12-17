@@ -1,6 +1,9 @@
 /* Landing page. Everything is scoped under .lp so it cannot leak into the app. */
 
 .lp {
+  --lp-display: 'Bricolage Grotesque', system-ui, sans-serif;
+  --lp-body: 'IBM Plex Sans', system-ui, sans-serif;
+  --lp-mono: 'IBM Plex Mono', ui-monospace, monospace;
   /* light: cool neutral paper, ink buttons */
   --lp-bg: #fafafa;
   --lp-surface: #ffffff;

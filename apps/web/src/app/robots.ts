@@ -1,7 +1,18 @@
 import type { MetadataRoute } from 'next';
 import { getSiteUrl } from '@/lib/seo';
 
-const ALLOW_PUBLIC = ['/', '/pricing', '/login', '/llms.txt', '/llms-full.txt'];
+const ALLOW_PUBLIC = [
+  '/',
+  '/pricing',
+  '/login',
+  '/llms.txt',
+  '/llms-full.txt',
+  '/favicon.ico',
+  '/icon.svg',
+  '/logo.svg',
+  '/opengraph-image',
+  '/twitter-image',
+];
 const DISALLOW_PRIVATE = [
   '/dashboard',
   '/applications',

@@ -81,7 +81,7 @@ function StartupBoardsContent() {
       try {
         setPlatforms(await getDiscoveryPlatforms());
       } catch {
-        setError('Update the ApplyPilot extension (reload it in chrome://extensions) to use startup boards.');
+        setError('Update the ApplyJobs extension (reload it in chrome://extensions) to use startup boards.');
       }
       await refresh();
     })();
@@ -169,7 +169,7 @@ function StartupBoardsContent() {
 
       {connected === false && (
         <Card className="border-amber-500/40 p-4 text-sm">
-          ApplyPilot extension not detected. Install or reload it, then refresh this page.
+          ApplyJobs extension not detected. Install or reload it, then refresh this page.
         </Card>
       )}
       {error && <Card className="border-red-500/40 p-4 text-sm text-red-600">{error}</Card>}

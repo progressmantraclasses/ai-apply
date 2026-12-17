@@ -247,7 +247,7 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
     if (!ping.connected) {
       setFeedback({
         tone: 'red',
-        text: 'ApplyPilot Chrome Extension is not responding on this tab. Open chrome://extensions, reload ApplyPilot, and refresh this page.',
+        text: 'ApplyJobs Chrome Extension is not responding on this tab. Open chrome://extensions, reload ApplyJobs, and refresh this page.',
       });
       return;
     }

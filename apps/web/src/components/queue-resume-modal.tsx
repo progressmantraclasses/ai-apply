@@ -330,7 +330,7 @@ export function QueueResumeModal({ open, jobs, onClose, onSuccess }: QueueResume
         )}
 
         <p className="text-[11px] text-muted-foreground">
-          Note: If an application site shows a CAPTCHA or sign-in prompt, ApplyPilot pauses that tab as &ldquo;Needs Your Input&rdquo; so you can complete it manually in Chrome and continues with the rest of your queue.
+          Note: If an application site shows a CAPTCHA or sign-in prompt, ApplyJobs pauses that tab as &ldquo;Needs Your Input&rdquo; so you can complete it manually in Chrome and continues with the rest of your queue.
         </p>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">

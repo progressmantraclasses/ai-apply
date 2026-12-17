@@ -25,7 +25,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     items: [
       {
         title: 'Discover jobs',
-        body: 'Paste a job link, or a company board on Greenhouse, Lever, Ashby, Workable or SmartRecruiters. ApplyPilot reads the role and keeps it in your list.',
+        body: 'Paste a job link, or a company board on Greenhouse, Lever, Ashby, Workable or SmartRecruiters. ApplyJobs reads the role and keeps it in your list.',
         where: 'Web app',
       },
       {
@@ -35,7 +35,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
       },
       {
         title: 'Job board',
-        body: 'Roles posted directly by recruiters on ApplyPilot, each with the recruiter’s own application questions.',
+        body: 'Roles posted directly by recruiters on ApplyJobs, each with the recruiter’s own application questions.',
         where: 'Web app',
       },
       {
@@ -114,7 +114,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
       },
       {
         title: 'Verification checks',
-        body: 'Simple image captchas are read by AI and typed in. For reCAPTCHA and similar checks, ApplyPilot fills everything else and waits for you.',
+        body: 'Simple image captchas are read by AI and typed in. For reCAPTCHA and similar checks, ApplyJobs fills everything else and waits for you.',
         where: 'Chrome extension',
       },
       {
@@ -136,7 +136,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
       },
       {
         title: 'Your own email templates',
-        body: 'Save your wording with {{company}} and {{role}} placeholders. ApplyPilot can fill in the names only, or improve the text, keep your structure and show exactly what it changed.',
+        body: 'Save your wording with {{company}} and {{role}} placeholders. ApplyJobs can fill in the names only, or improve the text, keep your structure and show exactly what it changed.',
         where: 'Web app',
       },
       {
@@ -166,7 +166,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
 ];
 
 export const RECRUITER_POINTS: string[] = [
-  'Post roles to the ApplyPilot job board',
+  'Post roles to the ApplyJobs job board',
   'Add your own application questions',
   'Accounts need a company email, not a personal one',
 ];
@@ -201,7 +201,7 @@ export const SUPPORTED_SITES: string[] = [
 export const STEPS: Array<{ title: string; body: string }> = [
   { title: 'Add your details', body: 'Create a profile and upload your resume. Set your screening answers and writing voice once.' },
   { title: 'Pick jobs', body: 'Discover roles, search startup boards, or paste links. Check the match score and queue the ones you want.' },
-  { title: 'Let the extension fill', body: 'ApplyPilot tailors your resume, fills the form and writes the open answers, all in your own Chrome.' },
+  { title: 'Let the extension fill', body: 'ApplyJobs tailors your resume, fills the form and writes the open answers, all in your own Chrome.' },
   { title: 'Review and submit', body: 'Check what was filled, finish any verification check, and press submit yourself.' },
 ];
 
@@ -212,7 +212,7 @@ export const PRINCIPLES: Array<{ title: string; body: string }> = [
   },
   {
     title: 'You press submit.',
-    body: 'Forms are filled for review. When a site asks for a verification check ApplyPilot cannot pass, it stops and tells you.',
+    body: 'Forms are filled for review. When a site asks for a verification check ApplyJobs cannot pass, it stops and tells you.',
   },
   {
     title: 'Your browser, your keys.',
@@ -235,7 +235,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'What happens when a site shows a CAPTCHA?',
-    a: 'Simple image captchas are read by AI. Checks like reCAPTCHA need a person, so ApplyPilot fills every other field, stops, and marks that application as waiting for you.',
+    a: 'Simple image captchas are read by AI. Checks like reCAPTCHA need a person, so ApplyJobs fills every other field, stops, and marks that application as waiting for you.',
   },
   {
     q: 'Do I need my own AI key?',
@@ -243,7 +243,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Where is my data kept?',
-    a: 'Your profile and resumes live in your ApplyPilot account. Results from startup-board searches are saved in your own browser. ApplyPilot does not read or store your job-site passwords.',
+    a: 'Your profile and resumes live in your ApplyJobs account. Results from startup-board searches are saved in your own browser. ApplyJobs does not read or store your job-site passwords.',
   },
   {
     q: 'What does the free plan include?',

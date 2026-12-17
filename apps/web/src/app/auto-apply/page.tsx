@@ -11,7 +11,7 @@ export default function AutoApplyPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Browser Auto-Apply Queue</h1>
           <p className="text-sm text-muted-foreground">
-            Queue jobs, pick a customized or default resume, and let ApplyPilot autofill every tab directly inside your Chrome browser.
+            Queue jobs, pick a customized or default resume, and let ApplyJobs autofill every tab directly inside your Chrome browser.
           </p>
         </div>
         <AutoApplyPanel />

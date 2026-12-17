@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowLeft, Moon, Sun } from 'lucide-react';
 import { AuthScreen } from '@/components/auth-screen';
+import { BrandMark } from '@/components/brand-logo';
 import { WaitlistPricingAndForm } from '@/components/landing/waitlist-card';
 import '@/components/landing/landing.css';
 import { useAuth, useTheme } from '@/components/providers';
@@ -40,8 +41,8 @@ function LoginContent() {
         <header className="lp-header">
           <div className="lp-wrap lp-header-in">
             <Link href="/" className="lp-brand lp-display">
-              <span className="lp-mark">AP</span>
-              ApplyPilot
+              <BrandMark size={30} />
+              ApplyJobs
             </Link>
             <div className="lp-actions">
               <button

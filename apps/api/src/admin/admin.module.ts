@@ -1920,7 +1920,7 @@ export class AdminService {
         port: null,
         secure: false,
         userMasked: null,
-        from: 'ApplyPilot <noreply@applypilot.local>',
+        from: 'ApplyJobs <noreply@applypilot.local>',
       };
     }
     return this.mailerService.getStatus();
@@ -1937,9 +1937,9 @@ export class AdminService {
     const verified = await this.mailerService.verifySmtpConnection();
     const sent = await this.mailerService.sendMail({
       to: cleanTo,
-      subject: 'ApplyPilot SMTP Test Email',
+      subject: 'ApplyJobs SMTP Test Email',
       text: `SMTP delivery test succeeded via ${verified.driver} (${verified.details}).`,
-      html: `<p><strong>ApplyPilot SMTP test succeeded</strong> via <code>${verified.driver}</code>.</p><p>${verified.details}</p>`,
+      html: `<p><strong>ApplyJobs SMTP test succeeded</strong> via <code>${verified.driver}</code>.</p><p>${verified.details}</p>`,
     });
     return {
       ok: true,

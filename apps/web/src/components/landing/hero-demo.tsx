@@ -87,7 +87,7 @@ export function HeroDemo() {
 
   return (
     <figure>
-      <div className="lp-demo" role="img" aria-label="Sample job application being filled in by ApplyPilot, stopping at a verification check">
+      <div className="lp-demo" role="img" aria-label="Sample job application being filled in by ApplyJobs, stopping at a verification check">
         <div className="lp-demo-bar">
           <span className="lp-dots" aria-hidden>
             <i />

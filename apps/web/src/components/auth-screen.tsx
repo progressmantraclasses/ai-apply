@@ -7,6 +7,7 @@ import type { AuthTokensResponse } from '@applypilot/shared-types';
 import { isCompanyWorkEmail } from '@applypilot/config';
 import { apiFetch, ApiError } from '@/lib/api';
 import { useAuth } from './providers';
+import { BrandMark } from './brand-logo';
 import { Button, Card, Input } from './ui';
 
 declare global {
@@ -352,10 +353,10 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
     <div className="flex min-h-screen items-center justify-center bg-background p-4">
       <Card className="w-full max-w-md p-6 space-y-5">
         <div className="space-y-1 text-center">
-          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground font-bold">
-            AP
+          <div className="flex justify-center">
+            <BrandMark size={40} />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight">ApplyPilot</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">ApplyJobs</h1>
           <p className="text-sm text-muted-foreground">
             {accountType === 'recruiter'
               ? mode === 'login'

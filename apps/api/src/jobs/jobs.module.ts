@@ -449,7 +449,7 @@ export class JobsService {
     return this.upsertNormalizedJob({
       title: input.title || 'Application Form',
       companyName: input.companyName || 'Company',
-      description: input.description || `Job filled via ApplyPilot Extension on ${input.url}`,
+      description: input.description || `Job filled via ApplyJobs Extension on ${input.url}`,
       location: input.location ?? undefined,
       employmentType: input.employmentType ?? undefined,
       workMode: input.workMode ?? undefined,
@@ -862,7 +862,7 @@ export class JobsService {
   }
 
   /**
-   * Lets a candidate apply directly on ApplyPilot ("OUR_PLATFORM" jobs) with 1 click
+   * Lets a candidate apply directly on ApplyJobs ("OUR_PLATFORM" jobs) with 1 click
    * using their default CandidateProfile & Resume, notifying the recruiter.
    */
   async applyOnPlatform(
@@ -999,7 +999,7 @@ export class JobsService {
             userId: job.recruiterUserId,
             type: 'NEW_PLATFORM_APPLICANT',
             title: `New Applicant for ${job.title}`,
-            message: `${profile.fullName} (${profile.email || 'candidate'}) applied on ApplyPilot.`,
+            message: `${profile.fullName} (${profile.email || 'candidate'}) applied on ApplyJobs.`,
           },
         });
       }

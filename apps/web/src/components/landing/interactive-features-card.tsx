@@ -148,7 +148,7 @@ export function InteractiveFeaturesCard() {
           See every core workflow in one place.
         </h2>
         <p className="lp-sub" style={{ marginTop: 10 }}>
-          Click any feature tab to inspect what ApplyPilot automates — and where you stay in control.
+          Click any feature tab to inspect what ApplyJobs automates — and where you stay in control.
         </p>
 
         <div className="lp-inter">

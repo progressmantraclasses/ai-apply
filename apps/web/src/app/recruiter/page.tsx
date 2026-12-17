@@ -584,7 +584,7 @@ function RecruiterWorkspace() {
                           </td>
                           <td className="py-3 pr-3 space-y-1">
                             {job.applicationMode === 'OUR_PLATFORM' ? (
-                              <Badge tone="green">Apply on ApplyPilot</Badge>
+                              <Badge tone="green">Apply on ApplyJobs</Badge>
                             ) : (
                               <Badge tone="blue">External Portal</Badge>
                             )}
@@ -976,7 +976,7 @@ function RecruiterWorkspace() {
                             : 'rounded-lg border border-border bg-card p-2.5 text-left text-xs'
                         }
                       >
-                        <div className="font-semibold">Apply on ApplyPilot</div>
+                        <div className="font-semibold">Apply on ApplyJobs</div>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">
                           Collect profiles, resumes & custom question answers here.
                         </p>

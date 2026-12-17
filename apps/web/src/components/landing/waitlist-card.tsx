@@ -96,7 +96,7 @@ export function WaitlistPricingAndForm({
           preferred_plan: PLAN_LABELS[preferredPlan],
           willingness_to_pay: WILLINGNESS_LABELS[willingnessToPay],
           source,
-          _subject: `ApplyPilot Early Access Waitlist (${preferredPlan})`,
+          _subject: `ApplyJobs Early Access Waitlist (${preferredPlan})`,
         }),
       });
 
@@ -117,7 +117,7 @@ export function WaitlistPricingAndForm({
         preferredPlan: PLAN_LABELS[preferredPlan],
         willingnessToPay: WILLINGNESS_LABELS[willingnessToPay],
         message:
-          "You're on the Early Access waitlist! ApplyPilot is going live in a few days — we'll email you early access first.",
+          "You're on the Early Access waitlist! ApplyJobs is going live in a few days — we'll email you early access first.",
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save your waitlist entry.');
@@ -226,7 +226,7 @@ export function WaitlistPricingAndForm({
               className="lp-form-grid"
             >
               <input type="hidden" name="source" value={source} />
-              <input type="hidden" name="_subject" value={`ApplyPilot Early Access Waitlist (${preferredPlan})`} />
+              <input type="hidden" name="_subject" value={`ApplyJobs Early Access Waitlist (${preferredPlan})`} />
 
               <div>
                 <h3 className="lp-display" style={{ fontSize: 22, fontWeight: 700 }}>

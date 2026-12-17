@@ -268,7 +268,7 @@ function SettingsContent() {
                 Use Personal API Keys Only
               </p>
               <p className="text-xs text-muted-foreground">
-                When enabled, ApplyPilot only calls providers where you saved your own API key (never falls back to shared server keys).
+                When enabled, ApplyJobs only calls providers where you saved your own API key (never falls back to shared server keys).
               </p>
             </div>
           </label>

@@ -132,7 +132,7 @@ function PricingContent() {
           key: order.razorpayKeyId,
           amount: order.amountPaise,
           currency: order.currency,
-          name: 'ApplyPilot',
+          name: 'ApplyJobs',
           description: `${order.planCode} — ${order.billingCycle.replace(/_/g, ' ')}`,
           order_id: order.orderId,
           prefill: {

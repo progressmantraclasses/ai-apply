@@ -13,27 +13,27 @@ import {
 const siteUrl = getSiteUrl();
 
 export const metadata: Metadata = {
-  title: 'ApplyPilot — AI Resume Tailor, Chrome Job Autofill & ATS Assistant',
+  title: 'ApplyJobs — Free Auto Apply, Free Apply Jobs & AI Resume Tailor',
   description:
-    'Find jobs, tailor your resume honestly with ATS score estimates, and autofill applications on 55+ sites (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound) inside your Chrome. Free daily tier + ₹49/mo student plan.',
+    'Free auto apply and free apply jobs in your Chrome: discover roles, tailor your resume honestly with ATS score estimates, and autofill 55+ career sites (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound). Free daily plan + ₹49/mo student tier.',
   keywords: SEO_KEYWORDS,
   alternates: {
     canonical: '/',
   },
   openGraph: {
-    title: 'ApplyPilot — Stop retyping yourself into every job application',
+    title: 'ApplyJobs — Free Auto Apply & Free Apply Jobs Workspace',
     description:
-      'Discover jobs & startup boards, tailor resumes from real experience, autofill 55+ career sites in Chrome, write cover letters & verify recruiter emails. Free daily plan + ₹49/mo for students.',
+      'Discover jobs & startup boards, tailor resumes from real experience, run free auto apply across 55+ career sites in Chrome, write cover letters & verify recruiter emails.',
     url: siteUrl,
-    siteName: 'ApplyPilot',
+    siteName: 'ApplyJobs',
     type: 'website',
     locale: 'en_IN',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'ApplyPilot — AI Job Application Autofill & ATS Resume Tailor',
+    title: 'ApplyJobs — Free Auto Apply Chrome Extension & ATS Resume Tailor',
     description:
-      'Autofill 55+ ATS & Indian job portals in Chrome, tailor resumes truthfully, search YC/Wellfound/VC boards, and start free daily or ₹49/mo for students.',
+      'Free auto apply across 55+ ATS & Indian job portals in Chrome, truthful resume tailoring, YC/Wellfound boards, free daily tier or ₹49/mo for students.',
   },
 };
 

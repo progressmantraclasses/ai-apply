@@ -9,16 +9,22 @@ export function getSiteUrl(): string {
   const raw =
     process.env.NEXT_PUBLIC_SITE_URL ||
     process.env.NEXT_PUBLIC_WEB_URL ||
-    'https://applypilot.in';
+    'https://applyjobs.in';
   return raw.replace(/\/+$/, '');
 }
 
 export const SEO_KEYWORDS: string[] = [
-  'ApplyPilot',
+  'ApplyJobs',
+  'Apply Jobs',
+  'free apply jobs',
+  'free auto apply',
+  'free auto apply jobs',
+  'free job application autofill',
+  'auto apply jobs Chrome extension free',
+  'apply jobs automatically',
   'AI job application assistant',
   'Chrome extension job autofill',
-  'autofill job applications Chrome',
-  'AI resume tailor',
+  'AI resume tailor free',
   'ATS resume optimizer',
   'ATS score checker India',
   'resume keyword matcher',
@@ -27,8 +33,9 @@ export const SEO_KEYWORDS: string[] = [
   'Lever job application autofill',
   'Ashby application autofill',
   'LinkedIn Easy Apply assistant',
+  'LinkedIn free auto apply',
   'Naukri job autofill',
-  'Internshala internship autofill',
+  'Internshala free auto apply',
   'Wellfound startup jobs autofill',
   'YC Work at a Startup search',
   'VC job board search Chrome',
@@ -36,8 +43,8 @@ export const SEO_KEYWORDS: string[] = [
   'recruiter email finder India',
   'SMTP email verifier',
   'student job search tool 49 rupees',
-  'free AI resume tailor daily',
-  'fresher job application tracker',
+  'free daily auto apply resume tailor',
+  'fresher internship autofill India',
   'BYOK Gemini Groq AI job search',
 ];
 
@@ -45,10 +52,12 @@ export function buildOrganizationJsonLd(siteUrl: string) {
   return {
     '@context': 'https://schema.org',
     '@type': 'Organization',
-    name: 'ApplyPilot',
+    name: 'ApplyJobs',
+    alternateName: ['Apply Jobs', 'ApplyJobs AI'],
     url: siteUrl,
+    logo: `${siteUrl}/logo.svg`,
     description:
-      'ApplyPilot is an AI job application assistant and Chrome extension that tailors resumes truthfully, fills applications on 55+ career sites, finds startup roles, and checks recruiter emails.',
+      'ApplyJobs is a free auto apply and AI job application assistant with a Chrome extension that tailors resumes truthfully, fills applications on 55+ career sites, finds startup roles, and checks recruiter emails.',
   };
 }
 
@@ -56,16 +65,19 @@ export function buildWebSiteJsonLd(siteUrl: string) {
   return {
     '@context': 'https://schema.org',
     '@type': 'WebSite',
-    name: 'ApplyPilot',
+    name: 'ApplyJobs',
+    alternateName: ['Free Apply Jobs', 'Free Auto Apply'],
     url: siteUrl,
     inLanguage: 'en-IN',
     description:
-      'Find jobs, tailor your resume to each role, fill applications in your own Chrome across 55+ ATS & career sites, and write grounded recruiter outreach.',
+      'Free apply jobs workspace and Chrome extension to auto apply to jobs across 55+ ATS & career sites, tailor resumes truthfully, search YC/Wellfound VC boards, and verify recruiter emails.',
   };
 }
 
 export function buildSoftwareApplicationJsonLd(siteUrl: string) {
   const featureList = [
+    'Free Auto Apply Chrome Extension',
+    'Free Apply Jobs Daily Tier (5 tailored resumes & 10 email checks/day)',
     ...FEATURE_GROUPS.flatMap((group) => group.items.map((item) => item.title)),
     `Supports ${SUPPORTED_SITES.join(', ')}`,
   ];
@@ -73,10 +85,10 @@ export function buildSoftwareApplicationJsonLd(siteUrl: string) {
   const offers = [
     {
       '@type': 'Offer',
-      name: 'Free Daily Plan',
+      name: 'Free Apply Jobs & Auto Apply Daily Plan',
       price: '0',
       priceCurrency: 'INR',
-      description: `Every feature included with ${FREE_DAILY_TAILOR_LIMIT} tailored resumes and ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks per day.`,
+      description: `Every feature included free daily with ${FREE_DAILY_TAILOR_LIMIT} tailored resumes and ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks per day.`,
       url: `${siteUrl}/#pricing`,
     },
     ...PRICING_CATALOG.map((tier) => ({
@@ -84,7 +96,7 @@ export function buildSoftwareApplicationJsonLd(siteUrl: string) {
       name: `${tier.name} Monthly Plan`,
       price: String(tier.monthlyInr),
       priceCurrency: 'INR',
-      description: `${tier.tagline}. 3-month pass ₹${tier.threeMonthPassInr}; yearly ₹${tier.yearlyInr}.`,
+      description: `${tier.tagline}. 3-month pass INR ${tier.threeMonthPassInr}; yearly INR ${tier.yearlyInr}.`,
       url: `${siteUrl}/pricing`,
     })),
   ];
@@ -92,12 +104,16 @@ export function buildSoftwareApplicationJsonLd(siteUrl: string) {
   return {
     '@context': 'https://schema.org',
     '@type': 'SoftwareApplication',
-    name: 'ApplyPilot',
+    name: 'ApplyJobs',
+    alternateName: ['Apply Jobs', 'Free Auto Apply', 'Free Apply Jobs Extension'],
     applicationCategory: 'BusinessApplication',
     operatingSystem: 'Google Chrome, Web',
+    isAccessibleForFree: true,
     url: siteUrl,
+    image: `${siteUrl}/opengraph-image`,
     description:
-      'AI job search workspace and Chrome autofill extension for tailoring ATS resumes honestly, filling 55+ ATS forms (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound), writing cover letters, and verifying recruiter emails.',
+      'Free auto apply and AI job search workspace + Chrome autofill extension for tailoring ATS resumes honestly, filling 55+ ATS forms (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound), writing cover letters, and verifying recruiter emails.',
+    keywords: 'free apply jobs, free auto apply, Chrome job autofill, ATS resume tailor, India internships',
     featureList,
     offers,
   };
@@ -107,9 +123,9 @@ export function buildHowToJsonLd(siteUrl: string) {
   return {
     '@context': 'https://schema.org',
     '@type': 'HowTo',
-    name: 'How to apply to jobs faster with ApplyPilot without fabricating your resume',
+    name: 'How to free auto apply to jobs with ApplyJobs without fabricating your resume',
     description:
-      'Set up your verified profile once, tailor your resume per role, autofill forms in your Chrome extension, and review before submitting.',
+      'Set up your verified profile once, tailor your resume per role, run free auto apply in your Chrome extension, and review before submitting.',
     step: STEPS.map((step, index) => ({
       '@type': 'HowToStep',
       position: index + 1,

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { Menu, Moon, Sun, X } from 'lucide-react';
 import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
+import { BrandMark } from '@/components/brand-logo';
 import { useTheme } from '@/components/providers';
 import { HeroDemo } from './hero-demo';
 import { InteractiveFeaturesCard } from './interactive-features-card';
@@ -37,9 +38,9 @@ function Header() {
   return (
     <header className="lp-header">
       <div className="lp-wrap lp-header-in">
-        <Link href="/" className="lp-brand lp-display" aria-label="ApplyPilot home">
-          <span className="lp-mark">AP</span>
-          ApplyPilot
+        <Link href="/" className="lp-brand lp-display" aria-label="ApplyJobs home">
+          <BrandMark size={30} />
+          ApplyJobs
         </Link>
         <nav className="lp-nav" aria-label="Sections">
           {NAV.map((n) => (
@@ -87,17 +88,17 @@ function Hero() {
       <div className="lp-wrap lp-hero-grid">
         <div>
           <span className="lp-pill">
-            <i aria-hidden /> Free to start. Works in your own Chrome · Going live in a few days.
+            <i aria-hidden /> Free auto apply &amp; free apply jobs in Chrome · Going live in a few days.
           </span>
           <h1 className="lp-h1 lp-display">Stop retyping yourself into every application.</h1>
           <p className="lp-lead">
-            ApplyPilot finds roles, tailors your resume to each one, and fills the application form for you. It writes only what is true about you, and you press submit.
+            ApplyJobs lets you find and apply to jobs faster: it discovers roles, tailors your resume to each one, and runs free auto apply across forms in your Chrome while keeping everything truthful.
           </p>
-          <div className="lp-hero-pillars" aria-label="Main features">
-            <span>Autofill 55+ career sites</span>
+          <div className="lp-hero-pillars" aria-label="Main features and tags">
+            <span>Free auto apply (55+ sites)</span>
+            <span>Free apply jobs daily</span>
             <span>AI tailored resumes + ATS score</span>
-            <span>Cover letters &amp; email checker</span>
-            <span>Discover &amp; startup VC boards</span>
+            <span>Cover letters &amp; VC boards</span>
           </div>
           <div className="lp-cta-row">
             <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
@@ -160,7 +161,7 @@ function Compare() {
         <p className="lp-sub">The forms differ. Your details do not.</p>
         <div className="lp-compare">
           <div>
-            <h3>Without ApplyPilot</h3>
+            <h3>Without ApplyJobs</h3>
             <ul>
               <li>Retype your name, links, notice period and salary into every form.</li>
               <li>Edit your resume by hand for each job, and guess what the ATS wants.</li>
@@ -169,7 +170,7 @@ function Compare() {
             </ul>
           </div>
           <div className="is-with">
-            <h3>With ApplyPilot</h3>
+            <h3>With ApplyJobs</h3>
             <ul>
               <li>Set your details and screening answers once. Forms fill from them.</li>
               <li>Get a resume tailored to each job, with the changes and an ATS estimate shown.</li>
@@ -237,7 +238,7 @@ function DeepDives() {
           <div>
             <h3 className="lp-display">A resume that matches the job, and shows its work.</h3>
             <p>
-              ApplyPilot rewrites your bullets with the job&rsquo;s keywords where they are true for you, lists the keywords your resume does not support, and shows the ATS estimate before and after. You decide what to keep.
+              ApplyJobs rewrites your bullets with the job&rsquo;s keywords where they are true for you, lists the keywords your resume does not support, and shows the ATS estimate before and after. You decide what to keep.
             </p>
           </div>
           <div className="lp-panel" role="img" aria-label="Sample ATS estimate rising from 61 to 74 with keyword matches and one keyword not found in the resume">
@@ -275,7 +276,7 @@ function DeepDives() {
           <div>
             <h3 className="lp-display">Your email template, sharpened, not replaced.</h3>
             <p>
-              Save your own wording with placeholders for the recruiter, company and role. ApplyPilot can fill in the names, or improve the message and show every sentence it added or removed.
+              Save your own wording with placeholders for the recruiter, company and role. ApplyJobs can fill in the names, or improve the message and show every sentence it added or removed.
             </p>
           </div>
           <div className="lp-panel" role="img" aria-label="Sample email template with one sentence removed and one sentence added from the candidate's real experience">
@@ -321,7 +322,7 @@ function HowItWorks() {
 
 function Principles() {
   return (
-    <section className="lp-band" aria-label="How ApplyPilot behaves">
+    <section className="lp-band" aria-label="How ApplyJobs behaves">
       <div className="lp-wrap">
         <h2 className="lp-h2 lp-display">Built so it cannot speak for you out of turn.</h2>
         <div className="lp-principles">
@@ -397,7 +398,7 @@ function Footer() {
   return (
     <footer className="lp-footer">
       <div className="lp-wrap lp-footer-in">
-        <span>ApplyPilot. An assistant for job applications. You review and submit.</span>
+        <span>ApplyJobs. An assistant for job applications. You review and submit.</span>
         <nav aria-label="Footer">
           {NAV.map((n) => (
             <a key={n.href} href={n.href}>

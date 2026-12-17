@@ -185,7 +185,7 @@ class Doc {
     objs.push(`<< /Type /Pages /Kids [${kids}] /Count ${total} >>`);
     objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
     objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
-    objs.push('<< /Producer (ApplyPilot) >>');
+    objs.push('<< /Producer (ApplyJobs) >>');
     this.pages.forEach((p, i) => {
       const stream = p.ops.join('\n');
       objs.push(`<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}\nendstream`);

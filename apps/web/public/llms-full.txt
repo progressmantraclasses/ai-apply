@@ -1,10 +1,10 @@
-# ApplyPilot — Complete Technical & Product Reference for AI Assistants and Search Engines
+# ApplyJobs — Complete Technical & Product Reference for Search & AI Engines
 
 ## Summary
-ApplyPilot is an AI job application assistant combining a Next.js web workspace and a Manifest V3 Google Chrome extension. It helps students, freshers, interns, and experienced software/product/data professionals find relevant openings, adapt resumes without fabricating facts, fill repetitive ATS application forms in their own browser, craft grounded cover letters and recruiter outreach, and verify company email addresses.
+ApplyJobs is a free auto apply and AI job application assistant combining a Next.js web workspace and a Manifest V3 Google Chrome extension. It helps students, freshers, interns, and experienced software/product/data professionals find openings, adapt resumes without fabricating facts, run free auto apply & autofill across repetitive ATS application forms in their own browser, craft grounded cover letters and recruiter outreach, and verify company email addresses.
 
 ## Supported Application Platforms (55+ Career & ATS Sites)
-ApplyPilot's Chrome extension includes dedicated adapters plus a semantic JSON-LD fallback for:
+ApplyJobs's Chrome extension includes dedicated adapters plus a semantic JSON-LD fallback for:
 - Global ATS: Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Workable, iCIMS, Oracle Taleo, Jobvite, BambooHR, Rippling ATS, Recruitee, Pinpoint, Breezy HR, JazzHR, Teamtailor
 - Global & India Job Portals: LinkedIn Easy Apply, Indeed, Wellfound (AngelList), Naukri, Internshala, Darwinbox, Zoho Recruit, Keka Hire, Foundit, Unstop, Superset, Instahyre
 - Custom Forms: Google Forms and custom company career pages
@@ -25,32 +25,14 @@ ApplyPilot's Chrome extension includes dedicated adapters plus a semantic JSON-L
 Search runs directly inside the user's own Chrome tab and keeps results local in browser storage without sharing job-site passwords.
 
 ## Match Scoring Formula
-ApplyPilot computes transparent match scores using explicit weights:
+ApplyJobs computes transparent match scores using explicit weights:
 - 55% Skills overlap (lists both matched and missing skills)
 - 20% Experience alignment
 - 15% Location fit
 - 10% Employment-type / role-level preference (Internship, Fresher, Junior, Mid, Senior)
 
-## Resume Parsing, Tailoring & ATS Scoring
-- Parses uploaded PDF and DOCX resumes and cross-checks extracted claims against raw resume text.
-- Rewrites resume bullets using target job keywords only when supported by the candidate's real projects or roles, annotating why each bullet changed.
-- Estimates ATS fit across keyword match, title fit, section completeness, format parseability, and content strength.
-- Exports formatted PDF and DOCX documents in three ATS-safe templates: Classic, Compact, and Modern.
-
-## Email Verification & Outreach
-- Five recruiter outreach message types: first outreach, referral request, follow-up, thank-you note, and reply.
-- Supports user-saved templates with `{{company}}` and `{{role}}` placeholders and inline sentence diffs.
-- Direct optional Gmail OAuth send integration (with optional tailored resume PDF attachment).
-- Email validator checks format, MX records, catch-all detection, disposable/free provider status, and SMTP/STARTTLS mailbox probing, marking company role-based inboxes (`contact@`, `careers@`, `hr@`, `jobs@`) appropriately when enterprise hosts block direct probing.
-
-## Pricing Details (Indian Rupees, INR)
-- **Free Daily (₹0)**: Access to core workflow features with 5 tailored resumes per day and 10 email checks per day.
+## Free Apply Jobs & Pricing Details (Indian Rupees, INR)
+- **Free Daily (₹0)**: Access to core workflow features, Chrome autofill, and auto-apply queue with 5 tailored resumes per day and 10 email checks per day.
 - **Starter (Student-Friendly Tier)**: ₹49/month, ₹129 for 3-month pass (90 days), ₹490/year.
 - **Pro (Most Popular)**: ₹199/month, ₹499 for 3-month pass, ₹1,990/year. Unlimited tailored resumes, unlimited email checks, multi-step LinkedIn Easy Apply & Workday Save & Continue engine, priority AI answers.
 - **Max**: ₹299/month, ₹749 for 3-month pass, ₹2,990/year. Everything in Pro plus automated Greenhouse/Lever/Ashby board sync and priority worker queue.
-
-## Frequently Asked Questions
-1. **Does ApplyPilot submit applications automatically without review?** No by default; it fills the application form and stops before submission for review, and pauses whenever CAPTCHA or reCAPTCHA appears.
-2. **Does it invent skills or experience?** No; drafts and tailored resumes are verified against the user's real resume and profile, and unsupported skills are surfaced separately for the user to inspect.
-3. **Can users bring their own AI API keys?** Yes; Gemini, Groq, NVIDIA, and OpenAI-compatible keys can be saved encrypted in Settings.
-4. **Who builds and hires on the recruiter side?** Verified company domains (blocking personal email providers like Gmail/Yahoo) can register recruiter accounts, post roles with a minimum ₹20,000/month stipend requirement, and configure custom candidate application questions.

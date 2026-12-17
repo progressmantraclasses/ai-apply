@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth, useTheme } from './providers';
+import { BrandMark } from './brand-logo';
 import { Button, cn } from './ui';
 
 const CANDIDATE_NAV_ITEMS = [
@@ -71,10 +72,8 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
       >
         <div className="flex h-16 items-center justify-between border-b border-border px-5">
           <Link href={user?.role === 'RECRUITER' ? '/recruiter' : '/dashboard'} className="flex items-center gap-2 font-semibold tracking-tight">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
-              AP
-            </span>
-            <span>ApplyPilot</span>
+            <BrandMark size={32} />
+            <span>ApplyJobs</span>
           </Link>
           <button className="lg:hidden" onClick={() => setMobileOpen(false)} aria-label="Close navigation">
             <X className="h-5 w-5" />
@@ -127,7 +126,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
           <button onClick={() => setMobileOpen(true)} aria-label="Open navigation">
             <Menu className="h-5 w-5" />
           </button>
-          <span className="font-semibold text-sm">ApplyPilot</span>
+          <span className="font-semibold text-sm">ApplyJobs</span>
           <button onClick={toggleTheme} aria-label="Toggle color theme">
             {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </button>

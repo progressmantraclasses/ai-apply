@@ -56,8 +56,8 @@ export class MailerService {
       configuredFrom && !(isLocalFrom && user.includes('@'))
         ? configuredFrom
         : user.includes('@')
-          ? `ApplyPilot <${user}>`
-          : configuredFrom || 'ApplyPilot <noreply@applypilot.local>';
+          ? `ApplyJobs <${user}>`
+          : configuredFrom || 'ApplyJobs <noreply@applypilot.local>';
     const resendKey = (process.env.RESEND_API_KEY || '').trim();
 
     return { host, port, secure, user, pass, from, resendKey };
@@ -241,7 +241,7 @@ export class MailerService {
     introHtml: string;
   }): Promise<{ delivery: MailDeliveryDriver; messageId?: string }> {
     const text = [
-      `Your ApplyPilot verification code is: ${input.otp}`,
+      `Your ApplyJobs verification code is: ${input.otp}`,
       '',
       input.introText,
       'This code expires in 10 minutes. Do not share it with anyone.',
@@ -274,8 +274,8 @@ export class MailerService {
     return this.sendOtpEmail({
       to: input.to,
       otp: input.otp,
-      title: 'ApplyPilot Recruiter Verification',
-      subject: `ApplyPilot Recruiter Verification Code: ${input.otp}`,
+      title: 'ApplyJobs Recruiter Verification',
+      subject: `ApplyJobs Recruiter Verification Code: ${input.otp}`,
       introText: `Use this 6-digit OTP to ${actionLabel} for @${input.companyDomain}.`,
       introHtml: `Use this 6-digit OTP to ${actionLabel} for <strong>@${input.companyDomain}</strong>:`,
     });
@@ -288,15 +288,15 @@ export class MailerService {
   }): Promise<{ delivery: MailDeliveryDriver; messageId?: string }> {
     const actionLabel =
       input.purpose === 'register'
-        ? 'create your ApplyPilot account'
+        ? 'create your ApplyJobs account'
         : input.purpose === 'login'
-          ? 'sign in to ApplyPilot'
-          : 'verify and access your ApplyPilot workspace';
+          ? 'sign in to ApplyJobs'
+          : 'verify and access your ApplyJobs workspace';
     return this.sendOtpEmail({
       to: input.to,
       otp: input.otp,
-      title: 'ApplyPilot Sign-In Code',
-      subject: `Your ApplyPilot Login OTP: ${input.otp}`,
+      title: 'ApplyJobs Sign-In Code',
+      subject: `Your ApplyJobs Login OTP: ${input.otp}`,
       introText: `Use this 6-digit OTP to ${actionLabel}.`,
       introHtml: `Use this 6-digit OTP to ${actionLabel}:`,
     });
@@ -308,16 +308,16 @@ export class MailerService {
   }): Promise<{ delivery: MailDeliveryDriver; messageId?: string }> {
     const webUrl = (process.env.NEXT_PUBLIC_WEB_URL || 'http://localhost:3000').replace(/\/$/, '');
     const resetUrl = `${webUrl}/?resetToken=${encodeURIComponent(input.resetToken)}`;
-    const subject = 'ApplyPilot Password Reset Request';
+    const subject = 'ApplyJobs Password Reset Request';
     const text = [
-      'A password reset was requested for your ApplyPilot account.',
+      'A password reset was requested for your ApplyJobs account.',
       `Reset token: ${input.resetToken}`,
       `Reset link: ${resetUrl}`,
       'Valid for 1 hour.',
     ].join('\n');
     const html = `
       <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;">
-        <h2 style="margin:0 0 12px;font-size:18px;">Reset your ApplyPilot password</h2>
+        <h2 style="margin:0 0 12px;font-size:18px;">Reset your ApplyJobs password</h2>
         <p style="font-size:14px;color:#4b5563;">Use the reset link or token below within 1 hour:</p>
         <p style="margin:16px 0;">
           <a href="${resetUrl}" style="display:inline-block;padding:10px 18px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;font-size:14px;">Reset Password</a>

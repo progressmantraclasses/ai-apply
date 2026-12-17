@@ -3,12 +3,13 @@ import type React from 'react';
 import { SEO_KEYWORDS } from '@/lib/seo';
 
 export const metadata: Metadata = {
-  title: 'Pricing & Student Plans (Free Daily ₹0, Starter ₹49/mo, Pro ₹199/mo, Max ₹299/mo)',
+  title: 'Pricing & Student Plans — Free Auto Apply (₹0), Starter ₹49/mo, Pro ₹199/mo, Max ₹299/mo',
   description:
-    'Transparent Indian Rupee pricing for ApplyPilot: Free Daily plan (5 tailored resumes & 10 email checks/day), Student Starter ₹49/month or ₹129 for 3 months, Pro ₹199/month, Max ₹299/month.',
+    'Transparent Indian Rupee pricing for ApplyJobs: Free apply jobs & free auto apply daily plan (5 tailored resumes & 10 email checks/day), Student Starter ₹49/month or ₹129 for 3 months, Pro ₹199/month, Max ₹299/month.',
   keywords: [
     ...SEO_KEYWORDS,
-    'ApplyPilot pricing',
+    'ApplyJobs pricing',
+    'free auto apply pricing',
     '49 rupees AI job assistant',
     'student placement pass India',
   ],

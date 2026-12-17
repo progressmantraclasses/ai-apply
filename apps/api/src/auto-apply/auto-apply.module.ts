@@ -577,7 +577,7 @@ export class AutoApplyService {
         tabUrl: item.job.applicationUrl,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Needs manual input on ApplyPilot job board';
+      const msg = err instanceof Error ? err.message : 'Needs manual input on ApplyJobs job board';
       return this.recordResult(userId, id, {
         status: 'NEEDS_USER',
         filledCount: 0,

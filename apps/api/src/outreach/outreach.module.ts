@@ -252,7 +252,7 @@ export class GmailService {
     const refresh = tokens.refresh_token || (existing ? decryptSecret(existing.refreshTokenEnc) : undefined);
     if (!refresh) {
       throw new BadRequestException(
-        'Google did not return a refresh token. Remove ApplyPilot from your Google Account access and connect again.',
+        'Google did not return a refresh token. Remove ApplyJobs from your Google Account access and connect again.',
       );
     }
     const data = {

@@ -47,14 +47,14 @@ async function bootstrap() {
         'http://127.0.0.1:3001',
       ];
 
-  // Only the ApplyPilot extension may call the API from a chrome-extension:// origin. Set EXTENSION_IDS (comma
+  // Only the ApplyJobs extension may call the API from a chrome-extension:// origin. Set EXTENSION_IDS (comma
   // separated) in production; without it any extension is accepted (development convenience) and a warning is logged.
   const extensionIds = (process.env.EXTENSION_IDS || '')
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean);
   if (!extensionIds.length && process.env.NODE_ENV === 'production') {
-    logger.warn('EXTENSION_IDS is not set: any browser extension can call this API. Set it to the ApplyPilot extension id.');
+    logger.warn('EXTENSION_IDS is not set: any browser extension can call this API. Set it to the ApplyJobs extension id.');
   }
   const isAllowedExtension = (origin: string) => {
     if (!origin.startsWith('chrome-extension://')) return false;
@@ -75,7 +75,7 @@ async function bootstrap() {
 
   if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true') {
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('ApplyPilot API')
+    .setTitle('ApplyJobs API')
     .setDescription('AI-powered universal job discovery and application automation API')
     .setVersion('0.1.0')
     .addBearerAuth()
@@ -89,7 +89,7 @@ async function bootstrap() {
   // Must exceed the load balancer idle timeout (nginx 65s / ALB 60s) to avoid sporadic 502s.
   server.keepAliveTimeout = 70_000;
   server.headersTimeout = 75_000;
-  logger.log(`ApplyPilot API listening on http://localhost:${port}/api/v1 (Swagger: /api/docs)`);
+  logger.log(`ApplyJobs API listening on http://localhost:${port}/api/v1 (Swagger: /api/docs)`);
 }
 
 bootstrap();

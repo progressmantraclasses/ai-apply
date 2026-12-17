@@ -9,17 +9,27 @@ const siteUrl = getSiteUrl();
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: {
-    default: 'ApplyPilot — AI Resume Tailor, Chrome Job Autofill & ATS Assistant',
-    template: '%s | ApplyPilot',
+    default: 'ApplyJobs — Free Auto Apply, Free Apply Jobs & AI Resume Tailor',
+    template: '%s | ApplyJobs',
   },
   description:
-    'ApplyPilot finds jobs and startup boards, tailors your resume to each role without inventing experience, autofills 55+ career sites in Chrome, writes grounded cover letters and recruiter emails, and offers a ₹0 daily free tier plus ₹49/mo student pricing.',
-  applicationName: 'ApplyPilot',
+    'ApplyJobs lets you free apply jobs & run free auto apply in your own Chrome: discovers roles and startup boards, tailors your resume truthfully with ATS scores, fills 55+ career sites, writes cover letters, and checks recruiter emails. Free daily tier + ₹49/mo student plan.',
+  applicationName: 'ApplyJobs',
   keywords: SEO_KEYWORDS,
-  authors: [{ name: 'ApplyPilot', url: siteUrl }],
-  creator: 'ApplyPilot',
-  publisher: 'ApplyPilot',
+  authors: [{ name: 'ApplyJobs', url: siteUrl }],
+  creator: 'ApplyJobs',
+  publisher: 'ApplyJobs',
   category: 'Careers & Productivity Software',
+  icons: {
+    icon: [
+      { url: '/favicon.ico', sizes: '32x32' },
+      { url: '/icon.svg', type: 'image/svg+xml' },
+      { url: '/favicon-32x32.png', type: 'image/png', sizes: '32x32' },
+      { url: '/icon-192.png', type: 'image/png', sizes: '192x192' },
+    ],
+    shortcut: ['/favicon.ico'],
+    apple: [{ url: '/apple-icon', sizes: '180x180', type: 'image/png' }],
+  },
   alternates: {
     canonical: '/',
     types: {
@@ -38,19 +48,19 @@ export const metadata: Metadata = {
     },
   },
   openGraph: {
-    title: 'ApplyPilot — Stop retyping yourself into every application',
+    title: 'ApplyJobs — Free Auto Apply & Free Apply Jobs in Chrome',
     description:
-      'Find jobs, tailor your resume honestly, autofill applications across 55+ ATS & Indian job portals in Chrome, and write grounded recruiter outreach.',
+      'Find jobs, tailor your resume honestly, run free auto apply across 55+ ATS & Indian job portals in Chrome, and write grounded recruiter outreach.',
     url: siteUrl,
-    siteName: 'ApplyPilot',
+    siteName: 'ApplyJobs',
     type: 'website',
     locale: 'en_IN',
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'ApplyPilot — AI Job Autofill Chrome Extension & ATS Resume Tailor',
+    title: 'ApplyJobs — Free Auto Apply Chrome Extension & ATS Resume Tailor',
     description:
-      'Tailor resumes from verified facts, autofill Greenhouse/Workday/LinkedIn/Naukri/Internshala forms, and join Early Access.',
+      'Free apply jobs daily, tailor resumes from verified facts, autofill Greenhouse/Workday/LinkedIn/Naukri/Internshala forms, and join Early Access.',
   },
 };
 
@@ -64,8 +74,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           rel="stylesheet"
           href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
         />
-        <link rel="alternate" type="text/plain" href="/llms.txt" title="ApplyPilot LLM Reference" />
-        <link rel="alternate" type="text/plain" href="/llms-full.txt" title="ApplyPilot Complete Reference" />
+        <link rel="alternate" type="text/plain" href="/llms.txt" title="ApplyJobs LLM Reference" />
+        <link rel="alternate" type="text/plain" href="/llms-full.txt" title="ApplyJobs Complete Reference" />
       </head>
       <body className="antialiased">
         <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" />

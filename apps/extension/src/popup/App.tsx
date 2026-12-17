@@ -127,7 +127,7 @@ export function App() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (/failed to fetch|networkerror|err_connection/i.test(msg)) {
-          setError('Cannot connect to ApplyPilot API (http://localhost:4000). Ensure the API server is running.');
+          setError('Cannot connect to ApplyJobs API (http://localhost:4000). Ensure the API server is running.');
         }
         setScreen('LOGIN');
       }
@@ -792,7 +792,7 @@ export function App() {
       parentOriginal ?? picked ?? resumes.find((r) => r.isDefault) ?? resumes[0] ?? null;
 
     if (!sourceResume) {
-      setError('Upload a base resume in ApplyPilot Web (Resumes tab) first before tailoring for this job.');
+      setError('Upload a base resume in ApplyJobs Web (Resumes tab) first before tailoring for this job.');
       return;
     }
 
@@ -943,7 +943,7 @@ export function App() {
             explicitUserApproval: true,
           }),
         });
-        setSubmissionMessage('Application approved & recorded with timestamp in ApplyPilot.');
+        setSubmissionMessage('Application approved & recorded with timestamp in ApplyJobs.');
       } else {
         await extensionApi('/applications', {
           method: 'POST',
@@ -1033,8 +1033,8 @@ export function App() {
     <div className="container">
       <header className="header">
         <div className="brand">
-          <span className="logo">AP</span>
-          <span>ApplyPilot</span>
+          <span className="logo">AJ</span>
+          <span>ApplyJobs</span>
         </div>
         <div className="header-actions">
           {user && (
@@ -1073,7 +1073,7 @@ export function App() {
                   .then(() => window.close())
                   .catch((err) => setError(err instanceof Error ? err.message : 'Side panel unavailable'));
               } else {
-                setError('Right-click the ApplyPilot icon and choose "Open side panel".');
+                setError('Right-click the ApplyJobs icon and choose "Open side panel".');
               }
             }}
           >
@@ -1881,7 +1881,7 @@ export function App() {
                     <p>
                       {inspected?.jobDetails
                         ? `Tailored to ${inspected.jobDetails.title} at ${inspected.jobDetails.companyName} using your profile.`
-                        : 'Answers are grounded strictly in your verified ApplyPilot profile and resume.'}
+                        : 'Answers are grounded strictly in your verified ApplyJobs profile and resume.'}
                     </p>
                   </div>
                   <div className="prompt-list">
@@ -2033,7 +2033,7 @@ export function App() {
             <h2 className="card-title">We couldn't detect a form here</h2>
             <p className="muted">
               Open a job application page (Greenhouse, Lever, Ashby, Workday, LinkedIn and 50+ more) and try again — or
-              save this URL to ApplyPilot and apply manually later.
+              save this URL to ApplyJobs and apply manually later.
             </p>
             <button
               className="btn block"
@@ -2055,7 +2055,7 @@ export function App() {
                 }
               }}
             >
-              {busy && <span className="spinner" />} Save this URL to ApplyPilot
+              {busy && <span className="spinner" />} Save this URL to ApplyJobs
             </button>
             <button className="btn secondary block" onClick={() => setScreen('DASHBOARD')}>
               Back

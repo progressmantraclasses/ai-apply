@@ -7,10 +7,19 @@ cpSync('public', 'dist', { recursive: true });
 // Keep dist/manifest.json synced with root manifest.json so loading either apps/extension or apps/extension/dist works identically
 const rootManifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
 const stripDistPrefix = (p) => (typeof p === 'string' ? p.replace(/^dist\//, '') : p);
+const stripIconMap = (obj) =>
+  obj && typeof obj === 'object'
+    ? Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, stripDistPrefix(v)]))
+    : obj;
 const distManifest = {
   ...rootManifest,
+  icons: stripIconMap(rootManifest.icons),
   action: rootManifest.action
-    ? { ...rootManifest.action, default_popup: stripDistPrefix(rootManifest.action.default_popup) }
+    ? {
+        ...rootManifest.action,
+        default_popup: stripDistPrefix(rootManifest.action.default_popup),
+        default_icon: stripIconMap(rootManifest.action.default_icon),
+      }
     : undefined,
   side_panel: rootManifest.side_panel
     ? { ...rootManifest.side_panel, default_path: stripDistPrefix(rootManifest.side_panel.default_path) }

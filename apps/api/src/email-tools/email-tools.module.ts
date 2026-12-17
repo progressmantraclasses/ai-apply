@@ -85,7 +85,7 @@ const COMMON_COMPANY_LOCALS = [
   'support',
   'founders',
 ];
-const USER_AGENT = 'ApplyPilotBot/1.0 (+email lookup; respects robots.txt)';
+const USER_AGENT = 'ApplyJobsBot/1.0 (+email lookup; respects robots.txt)';
 
 interface ProbeResult {
   outcomes: Map<string, SmtpOutcome>;

@@ -49,7 +49,7 @@ export async function linkedInCall<T>(tabId: number, method: Method, args: unkno
       target: { tabId },
       func: async (m: string, a: unknown[]) => {
         const api = (window as unknown as { __apLinkedIn?: Record<string, (...x: unknown[]) => unknown> }).__apLinkedIn;
-        if (!api || typeof api[m] !== 'function') return { __bridgeError: 'ApplyPilot could not attach to this LinkedIn tab. Reload the extension, refresh the LinkedIn page once, and try again.' };
+        if (!api || typeof api[m] !== 'function') return { __bridgeError: 'ApplyJobs could not attach to this LinkedIn tab. Reload the extension, refresh the LinkedIn page once, and try again.' };
         try {
           return await api[m](...a);
         } catch (e) {
@@ -114,7 +114,7 @@ export async function gmailCompose(input: { to?: string; subject: string; body: 
     target: { tabId },
     func: async (a: { to?: string; subject: string; body: string }) => {
       const api = (window as unknown as { __apGmail?: { compose: (x: unknown) => Promise<unknown> } }).__apGmail;
-      if (!api) return { __bridgeError: 'ApplyPilot could not attach to Gmail. Reload the extension, refresh Gmail once, and try again.' };
+      if (!api) return { __bridgeError: 'ApplyJobs could not attach to Gmail. Reload the extension, refresh Gmail once, and try again.' };
       try {
         return await api.compose(a);
       } catch (e) {

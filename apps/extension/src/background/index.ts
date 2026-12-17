@@ -321,7 +321,7 @@ async function processSingleQueueItem(
   }
 
   if (prepared.isInternalPortalJob) {
-    batchState.currentStep = 'Applying directly on ApplyPilot Portal…';
+    batchState.currentStep = 'Applying directly on ApplyJobs Portal…';
     await persistAndBroadcastBatch();
     try {
       const updated = await extensionApi<AutoApplyQueueItemDto>(
@@ -335,7 +335,7 @@ async function processSingleQueueItem(
         status: updated.status,
         message:
           updated.status === 'APPLIED'
-            ? 'Applied directly on ApplyPilot'
+            ? 'Applied directly on ApplyJobs'
             : updated.errorMessage || 'Answer custom questions on Job Board',
       });
     } catch (err) {
@@ -740,7 +740,7 @@ async function runBatchApply(payload: {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  console.log('ApplyPilot Extension installed');
+  console.log('ApplyJobs Extension installed');
 });
 
 /** The web app is trusted but its input is still validated: only known job types and a sane experience number. */

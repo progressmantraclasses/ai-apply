@@ -516,7 +516,7 @@ export const testCareerPagesSchema = z.object({
 });
 
 export const createCareerPagesBulkSchema = z.object({
-  pages: z.array(careerPageInputSchema).min(1).max(100),
+  pages: z.array(careerPageInputSchema).min(1).max(1000),
 });
 
 export const updateCareerPageSchema = careerPageInputSchema.partial().extend({

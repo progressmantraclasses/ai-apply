@@ -13,7 +13,7 @@ import {
   ShieldAlert,
   Trash2,
 } from 'lucide-react';
-import { ADMIN_SYNC_ROLE_PRESETS } from '@applypilot/config';
+import { ADMIN_SYNC_ROLE_PRESETS, INDIA_MNC_FRESHER_INTERN_CAREERS } from '@applypilot/config';
 import { adminFetch } from '@/lib/admin-api';
 import { ActionButton, Panel, StatusPill, formatRelativeTime } from './ui';
 
@@ -116,8 +116,13 @@ export function AdminCareerPagesPanel({ onSynced }: { onSynced?: () => void }) {
 
   const [bulkText, setBulkText] = useState('');
   const [bulkGroup, setBulkGroup] = useState('');
+  const [mncCategoryFilter, setMncCategoryFilter] = useState('ALL');
   const [bulkTestResults, setBulkTestResults] = useState<CareerPageTestItem[] | null>(null);
   const [bulkCheckedUrls, setBulkCheckedUrls] = useState<Record<string, boolean>>({});
+
+  const mncCategories = Array.from(
+    new Set(INDIA_MNC_FRESHER_INTERN_CAREERS.map((entry) => entry.category)),
+  );
 
   // Filter bar for Testing & Batch Syncing
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
@@ -323,6 +328,76 @@ export function AdminCareerPagesPanel({ onSynced }: { onSynced?: () => void }) {
       setNotice({
         tone: 'danger',
         text: err instanceof Error ? err.message : 'Bulk test failed',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLoadIndiaMncs = () => {
+    const filtered =
+      mncCategoryFilter === 'ALL'
+        ? INDIA_MNC_FRESHER_INTERN_CAREERS
+        : INDIA_MNC_FRESHER_INTERN_CAREERS.filter((item) => item.category === mncCategoryFilter);
+    setBulkText(filtered.map((item) => `${item.company} | ${item.careerUrl}`).join('\n'));
+    if (!bulkGroup.trim()) {
+      setBulkGroup(
+        mncCategoryFilter === 'ALL'
+          ? 'India MNCs · Freshers & Interns'
+          : `India MNCs · ${mncCategoryFilter}`,
+      );
+    }
+    setBulkTestResults(null);
+    setNotice({
+      tone: 'success',
+      text: `Loaded ${filtered.length} verified India fresher/intern MNC career pages into the bulk box.`,
+    });
+  };
+
+  const handleSavePastedBulk = async () => {
+    const parsed = parseBulkCareerLines(bulkText);
+    if (parsed.length === 0) {
+      setNotice({ tone: 'danger', text: 'Paste or load Career Page URLs first.' });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      let totalAdded = 0;
+      let totalSkipped = 0;
+      for (let i = 0; i < parsed.length; i += 100) {
+        const chunk = parsed.slice(i, i + 100);
+        const res = await adminFetch<{
+          addedCount: number;
+          skippedCount: number;
+        }>('/admin/career-pages', {
+          method: 'POST',
+          body: JSON.stringify({
+            pages: chunk.map((item) => ({
+              url: item.url,
+              companyName: item.companyName,
+              syncGroup: bulkGroup.trim() || undefined,
+              defaultCategories: selectedCategories,
+              defaultKeyword: keywordFilter.trim() || undefined,
+              defaultLocation: locationFilter.trim() || undefined,
+              defaultEmpType: empTypeFilter,
+            })),
+          }),
+        });
+        totalAdded += res.addedCount;
+        totalSkipped += res.skippedCount;
+      }
+      setBulkText('');
+      setBulkTestResults(null);
+      setNotice({
+        tone: totalAdded > 0 ? 'success' : 'danger',
+        text: `Saved ${totalAdded} Career Page(s) (${totalSkipped} duplicate/skipped).`,
+      });
+      await loadPages();
+    } catch (err) {
+      setNotice({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : 'Failed to save pasted career pages',
       });
     } finally {
       setBusy(false);
@@ -763,6 +838,41 @@ export function AdminCareerPagesPanel({ onSynced }: { onSynced?: () => void }) {
         ) : (
           /* Mode 2: Bulk Add Multiple Career Pages */
           <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/80 bg-zinc-950/60 p-3">
+              <div>
+                <p className="text-xs font-medium text-white">
+                  India Freshers &amp; Interns Directory ({INDIA_MNC_FRESHER_INTERN_CAREERS.length} verified MNCs)
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  Load all {INDIA_MNC_FRESHER_INTERN_CAREERS.length} verified companies or filter by sector into the bulk box below.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={mncCategoryFilter}
+                  onChange={(e) => setMncCategoryFilter(e.target.value)}
+                  className="h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-xs text-zinc-100"
+                >
+                  <option value="ALL">All Sectors ({INDIA_MNC_FRESHER_INTERN_CAREERS.length})</option>
+                  {mncCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat} ({INDIA_MNC_FRESHER_INTERN_CAREERS.filter((c) => c.category === cat).length})
+                    </option>
+                  ))}
+                </select>
+                <ActionButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={handleLoadIndiaMncs}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Load India MNCs
+                </ActionButton>
+              </div>
+            </div>
+
             <div className="grid gap-3 md:grid-cols-3">
               <div className="md:col-span-2">
                 <label className="mb-1 block text-[11px] font-medium text-zinc-400">
@@ -802,6 +912,16 @@ export function AdminCareerPagesPanel({ onSynced }: { onSynced?: () => void }) {
               >
                 <FlaskConical className="h-3.5 w-3.5" />
                 {busy ? 'Testing All...' : 'Test All URLs First'}
+              </ActionButton>
+              <ActionButton
+                type="button"
+                variant="primary"
+                size="md"
+                disabled={busy || !bulkText.trim()}
+                onClick={() => void handleSavePastedBulk()}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Save Pasted Directly
               </ActionButton>
               {bulkTestResults && (
                 <ActionButton

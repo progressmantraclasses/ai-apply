@@ -134,33 +134,55 @@ export class ProfilesService {
     return this.serialize(profile);
   }
 
-  private async syncSkills(
-    tx: Prisma.TransactionClient,
-    profileId: string,
+  /**
+   * Resolves skill catalog rows OUTSIDE the interactive transaction in 2 bulk queries
+   * instead of N sequential `tx.skill.upsert` round-trips (which exceeded Prisma's 5s
+   * transaction timeout over remote serverless <-> Supabase PgBouncer links).
+   */
+  private async resolveSkillLinks(
     skills: NonNullable<ProfileUpsertPayload['skills']>,
-  ) {
-    await tx.profileSkill.deleteMany({ where: { profileId } });
+  ): Promise<Array<{ skillId: string; proficiency: string | null; yearsOfExperience: number | null }>> {
+    const byName = new Map<string, { name: string; proficiency: string | null; yearsOfExperience: number | null }>();
     for (const s of skills) {
       const cleanName = s.name.trim();
       if (!cleanName) continue;
-      const skill = await tx.skill.upsert({
-        where: { name: cleanName },
-        update: {},
-        create: { name: cleanName },
-      });
-      await tx.profileSkill.create({
-        data: {
-          profileId,
-          skillId: skill.id,
-          proficiency: s.proficiency ?? null,
-          yearsOfExperience: s.yearsOfExperience ?? null,
-        },
+      const prev = byName.get(cleanName);
+      byName.set(cleanName, {
+        name: cleanName,
+        proficiency: s.proficiency ?? prev?.proficiency ?? null,
+        yearsOfExperience: s.yearsOfExperience ?? prev?.yearsOfExperience ?? null,
       });
     }
+    const uniqueNames = Array.from(byName.keys());
+    if (uniqueNames.length === 0) return [];
+
+    await this.prisma.skill.createMany({
+      data: uniqueNames.map((name) => ({ name })),
+      skipDuplicates: true,
+    });
+    const rows = await this.prisma.skill.findMany({
+      where: { name: { in: uniqueNames } },
+      select: { id: true, name: true },
+    });
+    const idByName = new Map(rows.map((r) => [r.name, r.id]));
+
+    const links: Array<{ skillId: string; proficiency: string | null; yearsOfExperience: number | null }> = [];
+    for (const [name, entry] of byName.entries()) {
+      const skillId = idByName.get(name);
+      if (!skillId) continue;
+      links.push({
+        skillId,
+        proficiency: entry.proficiency,
+        yearsOfExperience: entry.yearsOfExperience,
+      });
+    }
+    return links;
   }
 
   async create(userId: string, dto: ProfileUpsertPayload) {
     if (!dto.fullName) throw new BadRequestException('fullName is required');
+
+    const skillLinks = dto.skills?.length ? await this.resolveSkillLinks(dto.skills) : [];
 
     const createdId = await this.prisma.$transaction(async (tx) => {
       if (dto.isDefault) {
@@ -200,15 +222,14 @@ export class ProfilesService {
             : undefined,
           certifications: dto.certifications?.length ? { create: dto.certifications } : undefined,
           achievements: dto.achievements?.length ? { create: dto.achievements } : undefined,
+          profileSkills: skillLinks.length
+            ? { createMany: { data: skillLinks, skipDuplicates: true } }
+            : undefined,
         },
       });
 
-      if (dto.skills?.length) {
-        await this.syncSkills(tx, profile.id, dto.skills);
-      }
-
       return profile.id;
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return this.getById(userId, createdId);
   }
@@ -216,6 +237,8 @@ export class ProfilesService {
   async update(userId: string, id: string, dto: ProfileUpsertPayload) {
     const existing = await this.prisma.candidateProfile.findFirst({ where: { id, userId } });
     if (!existing) throw new NotFoundException('Candidate profile not found');
+
+    const skillLinks = dto.skills !== undefined ? await this.resolveSkillLinks(dto.skills) : undefined;
 
     await this.prisma.$transaction(async (tx) => {
       if (dto.isDefault) {
@@ -295,10 +318,16 @@ export class ProfilesService {
         }
       }
 
-      if (dto.skills !== undefined) {
-        await this.syncSkills(tx, id, dto.skills);
+      if (skillLinks !== undefined) {
+        await tx.profileSkill.deleteMany({ where: { profileId: id } });
+        if (skillLinks.length) {
+          await tx.profileSkill.createMany({
+            data: skillLinks.map((s) => ({ ...s, profileId: id })),
+            skipDuplicates: true,
+          });
+        }
       }
-    });
+    }, { maxWait: 10_000, timeout: 20_000 });
 
     return this.getById(userId, id);
   }

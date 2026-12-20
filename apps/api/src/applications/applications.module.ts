@@ -263,21 +263,19 @@ export class ApplicationsService {
     await this.getById(userId, id);
 
     return this.prisma.$transaction(async (tx) => {
-      const saved = [];
-      for (const item of answers) {
-        saved.push(
-          await tx.applicationAnswer.create({
-            data: {
-              applicationId: id,
-              question: item.question,
-              questionType: item.questionType,
-              answer: item.answer,
-              generatedByAi: item.generatedByAi,
-              userApproved: item.userApproved,
-            },
-          }),
-        );
-      }
+      const saved =
+        answers.length > 0
+          ? await tx.applicationAnswer.createManyAndReturn({
+              data: answers.map((item) => ({
+                applicationId: id,
+                question: item.question,
+                questionType: item.questionType,
+                answer: item.answer,
+                generatedByAi: item.generatedByAi,
+                userApproved: item.userApproved,
+              })),
+            })
+          : [];
 
       await tx.applicationEvent.create({
         data: {

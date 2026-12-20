@@ -15,6 +15,11 @@ describe('ApplicationsService', () => {
           ...data,
         })),
       },
+      applicationAnswer: {
+        createManyAndReturn: jest.fn(async ({ data }: { data: Array<Record<string, unknown>> }) =>
+          data.map((row, idx) => ({ id: `ans-${idx + 1}`, ...row })),
+        ),
+      },
       applicationEvent: {
         create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
           events.push(data);
@@ -63,5 +68,25 @@ describe('ApplicationsService', () => {
     expect(updated.status).toBe('APPLIED');
     expect(updated.submittedAt).toBeInstanceOf(Date);
     expect(events[1].eventType).toBe('STATUS_CHANGED');
+
+    const savedAnswers = (await service.saveAnswers('user-1', 'app-1', [
+      {
+        question: 'Why this company?',
+        questionType: 'textarea',
+        answer: 'Relevant backend systems experience.',
+        generatedByAi: true,
+        userApproved: true,
+      },
+      {
+        question: 'Notice period?',
+        questionType: 'text',
+        answer: 'Immediate',
+        generatedByAi: false,
+        userApproved: true,
+      },
+    ])) as Array<{ id: string }>;
+    expect(savedAnswers).toHaveLength(2);
+    expect(tx.applicationAnswer.createManyAndReturn).toHaveBeenCalledTimes(1);
+    expect(events[2]).toMatchObject({ eventType: 'ANSWERS_SAVED', eventData: { count: 2 } });
   });
 });

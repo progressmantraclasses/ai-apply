@@ -320,14 +320,14 @@ export default function TermsOfServicePage() {
               <ul style={{ marginTop: 10, paddingLeft: 20, color: 'var(--lp-muted)', display: 'grid', gap: 6 }}>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Grievance &amp; Compliance Officer:</strong> ApplyJobs (India) —{' '}
-                  <a href="mailto:grievance@applyjobs.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
-                    grievance@applyjobs.in
+                  <a href="mailto:contact@codespirit.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
+                    contact@codespirit.in
                   </a>
                 </li>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Support Email &amp; Form:</strong>{' '}
-                  <a href="mailto:support@applyjobs.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
-                    support@applyjobs.in
+                  <a href="mailto:contact@codespirit.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
+                    contact@codespirit.in
                   </a>{' '}
                   |{' '}
                   <Link href="/#feedback" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>

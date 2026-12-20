@@ -67,6 +67,7 @@ rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 cpSync('public', 'dist', { recursive: true });
 rmSync('dist/manifest.json', { force: true });
+rmSync('dist/store-assets', { recursive: true, force: true });
 
 const rootManifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
 const stripDistPrefix = (p) => (typeof p === 'string' ? p.replace(/^dist\//, '') : p);

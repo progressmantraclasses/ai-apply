@@ -315,15 +315,10 @@ export default function PrivacyPolicyPage() {
                   <strong style={{ color: 'var(--lp-ink)' }}>Designation:</strong> Grievance &amp; Compliance Officer, ApplyJobs (India)
                 </li>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>Email:</strong>{' '}
-                  <a href="mailto:grievance@applyjobs.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
-                    grievance@applyjobs.in
-                  </a>{' '}
-                  (General support:{' '}
-                  <a href="mailto:support@applyjobs.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
-                    support@applyjobs.in
+                  <strong style={{ color: 'var(--lp-ink)' }}>Email (Grievance &amp; Support):</strong>{' '}
+                  <a href="mailto:contact@codespirit.in" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
+                    contact@codespirit.in
                   </a>
-                  )
                 </li>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Web Submission Form:</strong>{' '}

@@ -28,7 +28,7 @@ const NAV = [
   { href: '#main-features', label: 'Features' },
   { href: '#how', label: 'How it works' },
   { href: '#pricing', label: 'Pricing' },
-  { href: '#waitlist', label: 'Waitlist' },
+  { href: '#feedback', label: 'Feedback' },
   { href: '#faq', label: 'FAQ' },
 ];
 
@@ -53,8 +53,8 @@ function Header() {
           <button type="button" className="lp-icon-btn" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
-            Join waitlist
+          <a href="#feedback" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
+            Feedback
           </a>
           <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
             Sign in
@@ -75,8 +75,8 @@ function Header() {
                 {n.label}
               </a>
             ))}
-            <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-block" onClick={() => setOpen(false)}>
-              Join waitlist
+            <a href="#feedback" className="lp-btn lp-btn-ghost lp-btn-block" onClick={() => setOpen(false)}>
+              Feedback
             </a>
             <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-block">
               Sign in
@@ -110,8 +110,8 @@ function Hero() {
             <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
               Start free
             </Link>
-            <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-lg">
-              Join waitlist
+            <a href="#feedback" className="lp-btn lp-btn-ghost lp-btn-lg">
+              Feedback
             </a>
             <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
               See how it works
@@ -357,9 +357,9 @@ function Pricing() {
   );
 }
 
-function WaitlistSection() {
+function FeedbackSection() {
   return (
-    <section className="lp-section" id="waitlist">
+    <section className="lp-section" id="feedback">
       <div className="lp-wrap">
         <WaitlistPricingAndForm source="landing" />
       </div>
@@ -397,8 +397,8 @@ function Final() {
           <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-lg">
             Sign in
           </Link>
-          <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-lg">
-            Join waitlist
+          <a href="#feedback" className="lp-btn lp-btn-ghost lp-btn-lg">
+            Feedback
           </a>
         </div>
       </div>
@@ -440,7 +440,7 @@ export function LandingPage() {
         <HowItWorks />
         <Principles />
         <Pricing />
-        <WaitlistSection />
+        <FeedbackSection />
         <Faq />
         <Final />
       </main>

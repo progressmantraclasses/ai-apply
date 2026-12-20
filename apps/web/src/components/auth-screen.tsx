@@ -357,8 +357,8 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
           <ArrowLeft className="h-3.5 w-3.5" />
           Back to home
         </Link>
-        <Link href="/#waitlist" className="hover:text-foreground transition">
-          Join waitlist
+        <Link href="/#feedback" className="hover:text-foreground transition">
+          Feedback
         </Link>
       </div>
       <Card className="w-full max-w-md p-6 space-y-5">

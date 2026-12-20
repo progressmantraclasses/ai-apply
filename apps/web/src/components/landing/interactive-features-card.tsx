@@ -233,8 +233,8 @@ export function InteractiveFeaturesCard() {
               >
                 Start free
               </Link>
-              <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-sm">
-                Join waitlist
+              <a href="#feedback" className="lp-btn lp-btn-ghost lp-btn-sm">
+                Feedback
               </a>
               <a href="#pricing" className="lp-btn lp-btn-ghost lp-btn-sm">
                 See pricing

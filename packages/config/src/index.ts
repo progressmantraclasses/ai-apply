@@ -187,10 +187,13 @@ export const SUPPORTED_ATS_PLATFORMS: ATSSupportedPlatform[] = [
 ];
 
 export const MATCH_WEIGHTS = {
-  skills: 0.55,
-  experience: 0.2,
-  location: 0.15,
-  employmentPreference: 0.1,
+  skills: 0.35,
+  role: 0.2,
+  experience: 0.15,
+  location: 0.12,
+  freshness: 0.08,
+  employmentPreference: 0.05,
+  salary: 0.05,
 } as const;
 
 export const PRICING_CATALOG: PricingTierDto[] = [

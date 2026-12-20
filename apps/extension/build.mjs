@@ -43,6 +43,7 @@ await esbuild.build({
     content: 'src/content/index.ts',
     'linkedin-inject': 'src/content/linkedin-inject.ts',
     'web-bridge': 'src/content/web-bridge.ts',
+    'job-overlay': 'src/content/job-overlay.ts',
   },
   bundle: true,
   outdir: 'dist',

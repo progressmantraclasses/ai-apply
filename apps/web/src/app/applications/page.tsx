@@ -16,12 +16,21 @@ export default function ApplicationsPage() {
   );
 }
 
+const BOARD_COLUMNS: Array<{ label: string; statuses: string[] }> = [
+  { label: 'Saved', statuses: ['SAVED', 'SHORTLISTED'] },
+  { label: 'Ready', statuses: ['READY_TO_APPLY', 'AWAITING_APPROVAL'] },
+  { label: 'Applied', statuses: ['APPLIED'] },
+  { label: 'Test / Interview', statuses: ['ASSESSMENT', 'INTERVIEW'] },
+  { label: 'Outcome', statuses: ['OFFER', 'REJECTED', 'WITHDRAWN'] },
+];
+
 function ApplicationsTracker() {
   const queryClient = useQueryClient();
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notesDraft, setNotesDraft] = useState('');
+  const [view, setView] = useState<'list' | 'board'>('list');
 
   const { data, isLoading } = useQuery({
     queryKey: ['applications', statusFilter, search],
@@ -80,6 +89,14 @@ function ApplicationsTracker() {
             </option>
           ))}
         </select>
+        <div className="flex gap-1" role="group" aria-label="View">
+          <Button size="sm" variant={view === 'list' ? 'primary' : 'outline'} onClick={() => setView('list')} aria-pressed={view === 'list'}>
+            List
+          </Button>
+          <Button size="sm" variant={view === 'board' ? 'primary' : 'outline'} onClick={() => setView('board')} aria-pressed={view === 'board'}>
+            Board
+          </Button>
+        </div>
         <span className="text-xs text-muted-foreground ml-auto">{data?.total ?? 0} tracked</span>
       </Card>
 
@@ -89,6 +106,39 @@ function ApplicationsTracker() {
         <Card className="p-8 text-center text-sm text-muted-foreground">
           No applications tracked yet. Save jobs from Discover Jobs or use the ApplyJobs Chrome extension.
         </Card>
+      ) : view === 'board' ? (
+        <div className="overflow-x-auto pb-2">
+          <div className="grid min-w-[1100px] grid-cols-5 gap-3">
+            {BOARD_COLUMNS.map((col) => {
+              const items = data.items.filter((a) => col.statuses.includes(a.status));
+              return (
+                <div key={col.label} className="rounded-xl bg-muted/40 p-2 space-y-2">
+                  <p className="px-1 text-xs font-semibold">
+                    {col.label} <span className="text-muted-foreground">({items.length})</span>
+                  </p>
+                  {items.map((app) => (
+                    <Card key={app.id} className="p-3 space-y-2">
+                      <p className="text-sm font-medium leading-snug">{app.job?.title}</p>
+                      <p className="text-xs text-muted-foreground">{app.job?.companyName}</p>
+                      <select
+                        value={app.status}
+                        aria-label={`Move ${app.job?.title ?? 'application'}`}
+                        onChange={(e) => statusMutation.mutate({ id: app.id, status: e.target.value as ApplicationStatus })}
+                        className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs"
+                      >
+                        {APPLICATION_STATUS_ORDER.map((s) => (
+                          <option key={s} value={s}>
+                            {s.replace(/_/g, ' ')}
+                          </option>
+                        ))}
+                      </select>
+                    </Card>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
         <div className="grid gap-6 lg:grid-cols-3">
           <div className="lg:col-span-2 space-y-3">

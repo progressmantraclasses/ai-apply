@@ -102,12 +102,12 @@ enum PaymentStatus {
 }
 
 model User {
-  id           String       @id @default(uuid()) @db.Uuid
-  email        String       @unique
-  passwordHash String?      @map("password_hash")
-  role         UserRole     @default(USER)
-  authProvider AuthProvider @default(LOCAL) @map("auth_provider")
-  googleId     String?      @unique @map("google_id")
+  id                  String       @id @default(uuid()) @db.Uuid
+  email               String       @unique
+  passwordHash        String?      @map("password_hash")
+  role                UserRole     @default(USER)
+  authProvider        AuthProvider @default(LOCAL) @map("auth_provider")
+  googleId            String?      @unique @map("google_id")
   displayName         String?      @map("display_name")
   avatarUrl           String?      @map("avatar_url")
   companyDomain       String?      @map("company_domain")
@@ -117,8 +117,8 @@ model User {
   lastExtensionSeenAt DateTime?    @map("last_extension_seen_at")
   lastClientSurface   String?      @map("last_client_surface")
   isActive            Boolean      @default(true) @map("is_active")
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  updatedAt           DateTime     @updatedAt @map("updated_at")
 
   settings            UserSetting?
   refreshTokens       RefreshToken[]
@@ -136,6 +136,9 @@ model User {
   gmailConnection     GmailConnection?
   outreachMessages    OutreachMessage[]
   autoApplyQueueItems AutoApplyQueueItem[]
+  jobFeedback         JobFeedback[]
+  savedSearches       SavedSearch[]
+  autoApplyRules      AutoApplyRule[]
   emailLookups        EmailLookup[]
   answerBankEntries   AnswerBankEntry[]
   emailTemplates      EmailTemplate[]
@@ -264,15 +267,15 @@ model CandidateProfile {
   createdAt          DateTime @default(now()) @map("created_at")
   updatedAt          DateTime @updatedAt @map("updated_at")
 
-  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  educations     Education[]
-  experiences    Experience[]
-  profileSkills  ProfileSkill[]
-  projects       Project[]
-  certifications Certification[]
-  achievements   Achievement[]
-  resumes        Resume[]
-  jobMatches     JobMatch[]
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  educations          Education[]
+  experiences         Experience[]
+  profileSkills       ProfileSkill[]
+  projects            Project[]
+  certifications      Certification[]
+  achievements        Achievement[]
+  resumes             Resume[]
+  jobMatches          JobMatch[]
   applications        Application[]
   autoApplyQueueItems AutoApplyQueueItem[]
 
@@ -378,27 +381,27 @@ model Achievement {
 }
 
 model Resume {
-  id          String            @id @default(uuid()) @db.Uuid
-  userId      String            @map("user_id") @db.Uuid
-  profileId   String?           @map("profile_id") @db.Uuid
-  fileName    String            @map("file_name")
-  storagePath String            @map("storage_path")
-  fileType    String            @map("file_type")
-  fileSize    Int               @map("file_size")
-  parsedText  String?           @map("parsed_text") @db.Text
-  parsedData  Json?             @map("parsed_data") @db.JsonB
-  parseStatus ResumeParseStatus @default(PENDING) @map("parse_status")
-  isDefault   Boolean           @default(false) @map("is_default")
+  id             String            @id @default(uuid()) @db.Uuid
+  userId         String            @map("user_id") @db.Uuid
+  profileId      String?           @map("profile_id") @db.Uuid
+  fileName       String            @map("file_name")
+  storagePath    String            @map("storage_path")
+  fileType       String            @map("file_type")
+  fileSize       Int               @map("file_size")
+  parsedText     String?           @map("parsed_text") @db.Text
+  parsedData     Json?             @map("parsed_data") @db.JsonB
+  parseStatus    ResumeParseStatus @default(PENDING) @map("parse_status")
+  isDefault      Boolean           @default(false) @map("is_default")
   /// ORIGINAL (uploaded) | TAILORED (rewritten for one job) | GENERATED (rendered from parsed data)
-  kind           String  @default("ORIGINAL")
-  parentResumeId String? @map("parent_resume_id") @db.Uuid
-  jobId          String? @map("job_id") @db.Uuid
-  version        Int     @default(1)
-  createdAt   DateTime          @default(now()) @map("created_at")
-  updatedAt   DateTime          @updatedAt @map("updated_at")
+  kind           String            @default("ORIGINAL")
+  parentResumeId String?           @map("parent_resume_id") @db.Uuid
+  jobId          String?           @map("job_id") @db.Uuid
+  version        Int               @default(1)
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
 
-  user         User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  profile      CandidateProfile? @relation(fields: [profileId], references: [id], onDelete: SetNull)
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profile             CandidateProfile?    @relation(fields: [profileId], references: [id], onDelete: SetNull)
   applications        Application[]
   autoApplyQueueItems AutoApplyQueueItem[]
 
@@ -425,24 +428,24 @@ model JobSource {
 }
 
 model Job {
-  id             String    @id @default(uuid()) @db.Uuid
-  sourceId       String    @map("source_id") @db.Uuid
-  externalJobId  String?   @map("external_job_id")
-  companyName    String    @map("company_name")
-  title          String
-  description    String    @db.Text
-  location       String?
-  employmentType String?   @map("employment_type")
-  jobType        String?   @map("job_type")
-  careerLevel    String?   @map("career_level")
-  minExperience  Float?    @map("min_experience")
-  maxExperience  Float?    @map("max_experience")
-  fresherFriendly Boolean  @default(false) @map("fresher_friendly")
-  workMode       String?   @map("work_mode")
-  salaryMin      Int?      @map("salary_min")
-  salaryMax      Int?      @map("salary_max")
-  currency       String?
-  applicationUrl String    @map("application_url")
+  id                 String             @id @default(uuid()) @db.Uuid
+  sourceId           String             @map("source_id") @db.Uuid
+  externalJobId      String?            @map("external_job_id")
+  companyName        String             @map("company_name")
+  title              String
+  description        String             @db.Text
+  location           String?
+  employmentType     String?            @map("employment_type")
+  jobType            String?            @map("job_type")
+  careerLevel        String?            @map("career_level")
+  minExperience      Float?             @map("min_experience")
+  maxExperience      Float?             @map("max_experience")
+  fresherFriendly    Boolean            @default(false) @map("fresher_friendly")
+  workMode           String?            @map("work_mode")
+  salaryMin          Int?               @map("salary_min")
+  salaryMax          Int?               @map("salary_max")
+  currency           String?
+  applicationUrl     String             @map("application_url")
   postedAt           DateTime?          @map("posted_at")
   expiresAt          DateTime?          @map("expires_at")
   isBoardActive      Boolean            @default(true) @map("is_board_active")
@@ -456,18 +459,22 @@ model Job {
   communityFillCount Int                @default(0) @map("community_fill_count")
   lastFilledAt       DateTime?          @map("last_filled_at")
   recruiterUserId    String?            @map("recruiter_user_id") @db.Uuid
+  linkStatus         String?            @map("link_status")
+  linkCheckedAt      DateTime?          @map("link_checked_at")
+  companyType        String?            @map("company_type")
   applicationMode    JobApplicationMode @default(EXTERNAL_PORTAL) @map("application_mode")
   customQuestions    Json?              @map("custom_questions") @db.JsonB
   metadata           Json?              @db.JsonB
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
-  source             JobSource           @relation(fields: [sourceId], references: [id], onDelete: Cascade)
-  recruiter          User?               @relation("RecruiterJobs", fields: [recruiterUserId], references: [id], onDelete: SetNull)
-  jobMatches         JobMatch[]
-  applications       Application[]
+  source              JobSource            @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  recruiter           User?                @relation("RecruiterJobs", fields: [recruiterUserId], references: [id], onDelete: SetNull)
+  jobMatches          JobMatch[]
+  applications        Application[]
   automationSessions  AutomationSession[]
   autoApplyQueueItems AutoApplyQueueItem[]
+  feedback            JobFeedback[]
 
   @@unique([sourceId, externalJobId])
   @@index([createdAt(sort: Desc), id(sort: Desc)])
@@ -638,26 +645,26 @@ model Notification {
 }
 
 model CareerPage {
-  id                  String    @id @default(uuid()) @db.Uuid
-  url                 String    @unique
-  companyName         String    @map("company_name")
-  platform            String    @default("CUSTOM_CAREER_URL")
-  syncGroup           String?   @map("sync_group")
-  defaultCategories   Json?     @map("default_categories") @db.JsonB
-  defaultKeyword      String?   @map("default_keyword")
-  defaultLocation     String?   @map("default_location")
-  defaultEmpType      String?   @map("default_emp_type")
-  isActive            Boolean   @default(true) @map("is_active")
-  lastTestedAt        DateTime? @map("last_tested_at")
-  lastTestOk          Boolean?  @map("last_test_ok")
-  lastTestJobsCount   Int?      @map("last_test_jobs_count")
-  lastTestMessage     String?   @map("last_test_message")
-  lastSyncedAt        DateTime? @map("last_synced_at")
-  lastSyncedInserted  Int?      @map("last_synced_inserted")
-  lastSyncedSkipped   Int?      @map("last_synced_skipped")
-  totalSyncedCount    Int       @default(0) @map("total_synced_count")
-  createdAt           DateTime  @default(now()) @map("created_at")
-  updatedAt           DateTime  @updatedAt @map("updated_at")
+  id                 String    @id @default(uuid()) @db.Uuid
+  url                String    @unique
+  companyName        String    @map("company_name")
+  platform           String    @default("CUSTOM_CAREER_URL")
+  syncGroup          String?   @map("sync_group")
+  defaultCategories  Json?     @map("default_categories") @db.JsonB
+  defaultKeyword     String?   @map("default_keyword")
+  defaultLocation    String?   @map("default_location")
+  defaultEmpType     String?   @map("default_emp_type")
+  isActive           Boolean   @default(true) @map("is_active")
+  lastTestedAt       DateTime? @map("last_tested_at")
+  lastTestOk         Boolean?  @map("last_test_ok")
+  lastTestJobsCount  Int?      @map("last_test_jobs_count")
+  lastTestMessage    String?   @map("last_test_message")
+  lastSyncedAt       DateTime? @map("last_synced_at")
+  lastSyncedInserted Int?      @map("last_synced_inserted")
+  lastSyncedSkipped  Int?      @map("last_synced_skipped")
+  totalSyncedCount   Int       @default(0) @map("total_synced_count")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
 
   @@index([isActive, updatedAt(sort: Desc)])
   @@index([platform])
@@ -694,28 +701,28 @@ model GmailConnection {
 }
 
 model OutreachMessage {
-  id                 String          @id @default(uuid()) @db.Uuid
-  userId             String          @map("user_id") @db.Uuid
-  channel            OutreachChannel
-  status             OutreachStatus  @default(DRAFT)
-  recipientName      String?         @map("recipient_name")
-  recipientEmail     String?         @map("recipient_email")
-  recipientLinkedin  String?         @map("recipient_linkedin")
-  company            String?
-  roleTitle          String?         @map("role_title")
-  contextKind        String?         @map("context_kind")
-  contextText        String?         @map("context_text") @db.Text
-  sourceUrl          String?         @map("source_url")
-  subject            String?
-  body               String          @db.Text
-  attachResume       Boolean         @default(false) @map("attach_resume")
-  resumeId           String?         @map("resume_id") @db.Uuid
-  gmailMessageId     String?         @map("gmail_message_id")
-  error              String?
-  aiProvider         String?         @map("ai_provider")
-  sentAt             DateTime?       @map("sent_at")
-  createdAt          DateTime        @default(now()) @map("created_at")
-  updatedAt          DateTime        @updatedAt @map("updated_at")
+  id                String          @id @default(uuid()) @db.Uuid
+  userId            String          @map("user_id") @db.Uuid
+  channel           OutreachChannel
+  status            OutreachStatus  @default(DRAFT)
+  recipientName     String?         @map("recipient_name")
+  recipientEmail    String?         @map("recipient_email")
+  recipientLinkedin String?         @map("recipient_linkedin")
+  company           String?
+  roleTitle         String?         @map("role_title")
+  contextKind       String?         @map("context_kind")
+  contextText       String?         @map("context_text") @db.Text
+  sourceUrl         String?         @map("source_url")
+  subject           String?
+  body              String          @db.Text
+  attachResume      Boolean         @default(false) @map("attach_resume")
+  resumeId          String?         @map("resume_id") @db.Uuid
+  gmailMessageId    String?         @map("gmail_message_id")
+  error             String?
+  aiProvider        String?         @map("ai_provider")
+  sentAt            DateTime?       @map("sent_at")
+  createdAt         DateTime        @default(now()) @map("created_at")
+  updatedAt         DateTime        @updatedAt @map("updated_at")
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -887,4 +894,63 @@ model AiFeedback {
 
   @@index([userId, kind, createdAt(sort: Desc)])
   @@map("ai_feedback")
+}
+
+model JobFeedback {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  jobId     String   @map("job_id") @db.Uuid
+  /// RELEVANT | NOT_RELEVANT | DISMISSED
+  signal    String
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+  @@index([userId, signal])
+  @@map("job_feedback")
+}
+
+model SavedSearch {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  name           String
+  /// { query?, types?, experience?, locations?, minMatch?, companyTypes? }
+  filters        Json      @db.JsonB
+  isActive       Boolean   @default(true) @map("is_active")
+  lastCheckedAt  DateTime? @map("last_checked_at")
+  lastNotifiedAt DateTime? @map("last_notified_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@map("saved_searches")
+}
+
+model AutoApplyRule {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  name          String
+  isActive      Boolean  @default(true) @map("is_active")
+  minMatchScore Int      @default(80) @map("min_match_score")
+  /// INTERNSHIP | FRESHER | FULL_TIME (empty = any)
+  jobTypes      Json?    @map("job_types") @db.JsonB
+  /// Preferred city names (empty = use profile preferences)
+  locations     Json?    @db.JsonB
+  minStipend    Int?     @map("min_stipend")
+  minSalary     Int?     @map("min_salary")
+  maxPerDay     Int      @default(10) @map("max_per_day")
+  /// Rule only queues jobs; the user still reviews them in the extension before anything is submitted.
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@map("auto_apply_rules")
 }

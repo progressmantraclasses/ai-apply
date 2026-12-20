@@ -53,6 +53,28 @@ export const candidatePreferencesSchema = z.object({
   preferredWorkModes: z.array(z.string()).optional(),
   targetRoles: z.array(z.string()).optional(),
   workAuthorization: z.string().max(200).optional(),
+  search: z
+    .object({
+      minSalary: z.number().nonnegative().optional(),
+      minStipend: z.number().nonnegative().optional(),
+      excludeKeywords: z.array(z.string().max(60)).max(30).optional(),
+      excludeCompanies: z.array(z.string().max(100)).max(50).optional(),
+      onlyPreferredLocations: z.boolean().optional(),
+      companyTypes: z.array(z.enum(['MNC', 'PRODUCT', 'SERVICE', 'STARTUP', 'GOVT'])).max(5).optional(),
+      paidInternshipsOnly: z.boolean().optional(),
+    })
+    .optional(),
+  academics: z
+    .object({
+      batchYear: z.number().int().min(1990).max(2100).optional(),
+      degree: z.string().max(80).optional(),
+      branch: z.string().max(80).optional(),
+      cgpa: z.number().min(0).max(10).optional(),
+      tenthPercent: z.number().min(0).max(100).optional(),
+      twelfthPercent: z.number().min(0).max(100).optional(),
+      activeBacklogs: z.number().int().min(0).max(50).optional(),
+    })
+    .optional(),
   screening: z
     .object({
       requiresSponsorship: z.enum(['yes', 'no']).optional(),

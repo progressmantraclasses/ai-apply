@@ -151,8 +151,19 @@ export function pickOutreachFacts(params: OutreachDraftParams): {
     experiences?: Array<{ company?: string; designation?: string; description?: string | null }>;
     projects?: Array<{ title?: string; description?: string | null; technologies?: string[] }>;
   };
-  const target = new Set(words(`${params.roleTitle || ''} ${params.context || ''}`));
-  const overlap = (text: string) => words(text).filter((w) => target.has(w)).length;
+  const roleText = `${params.roleTitle || ''} ${params.context || ''}`;
+  const target = new Set(words(roleText));
+  const targetSkills = new Set(extractTechSkills(roleText).map((s) => s.toLowerCase()));
+  const isTechRole = /\b(engineer|developer|sde|swe|sre|backend|frontend|full[\s-]?stack|software|data|ml|ai|devops|mobile|android|ios|analyst|architect|qa|security)\b/i.test(roleText);
+  const overlap = (text: string) => {
+    const wordHits = words(text).filter((w) => target.has(w)).length;
+    const textSkills = extractTechSkills(text);
+    const skillHits = textSkills.filter((s) => targetSkills.has(s.toLowerCase())).length * 2;
+    const techSignal = isTechRole
+      ? (textSkills.length > 0 ? 0.5 : 0) + (/\b(engineer|developer|sde|swe|sre|backend|frontend|full[\s-]?stack|software|data|ml|ai|devops|mobile|analyst|architect|qa|security)\b/i.test(text) ? 0.5 : 0)
+      : 0;
+    return wordHits + skillHits + techSignal;
+  };
 
   const resumeSkills = Array.isArray(rd.skills) ? (rd.skills.filter((x) => typeof x === 'string') as string[]) : [];
   const allSkills = Array.from(new Set([...(profile.skills ?? []).map((s) => s.name), ...resumeSkills].filter(Boolean)));
@@ -208,6 +219,28 @@ export function pickOutreachFacts(params: OutreachDraftParams): {
   return { skills, highlight: top?.title || null, headline, experiences, projects };
 }
 
+function withArticle(phrase: string): string {
+  const clean = (phrase || '').trim();
+  if (!clean) return 'a candidate';
+  if (/^(a|an|the)\s+/i.test(clean) || /^\d/.test(clean) || /\byears?\s+experience\b/i.test(clean)) return clean;
+  // Acronym sounds starting with vowel pronunciation (SDE, SRE, SQL, ML, NLP, HTML, HTTP, UI/UX handled below)
+  const firstWord = clean.split(/[\s/-]+/)[0] || '';
+  if (/^(SDE|SRE|ML|LLM|SQL|NLP|HR|MBA|MCA|MSC|R&D|API|AWS)$/i.test(firstWord)) {
+    return `an ${clean}`;
+  }
+  if (/^(UI|UX|uni|use|user|euro)/i.test(firstWord)) return `a ${clean}`;
+  return /^[aeiou]/i.test(firstWord) ? `an ${clean}` : `a ${clean}`;
+}
+
+function firstProofSentence(detail?: string | null, max = 140): string {
+  const clean = (detail || '').replace(/^[\s\-•*–·▪●]+/, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const first = clean.split(/(?<=[.!?])\s+/)[0] || clean;
+  const trimmed = trimSentence(first, max).replace(/[.;,\s]+$/, '');
+  if (!trimmed) return '';
+  return trimmed.replace(/^I\s+/i, '').replace(/^[A-Z]/, (c) => c.toLowerCase());
+}
+
 export function buildTemplateOutreach(params: OutreachDraftParams): OutreachDraft {
   const { skills, highlight, headline, experiences, projects } = pickOutreachFacts(params);
   const name = params.profile.fullName || 'a candidate';
@@ -218,72 +251,110 @@ export function buildTemplateOutreach(params: OutreachDraftParams): OutreachDraf
     ? `the ${role} role${company ? ` at ${company}` : ''}`
     : company
       ? `opportunities at ${company}`
-      : 'open opportunities on your team';
-  const skillLine = skills.length ? `My core strengths: ${skills.join(', ')}.` : '';
-  const highlightLine = highlight ? `Most recently I worked as ${highlight}.` : '';
-  const viaPost = params.contextKind === 'POST' ? 'I came across your post and' : 'I';
+      : 'open roles on your team';
+  const headlinePhrase = withArticle(headline);
+  const exp = experiences[0];
+  const expProof = exp?.detail ? firstProofSentence(exp.detail, 130) : '';
+  const skillLine = skills.length ? `Relevant stack: ${skills.join(', ')}.` : '';
+  const viaPost = params.contextKind === 'POST' ? 'I saw your post about ' : "I'm applying for ";
   const linkedinLine = params.profile.linkedinUrl ? `LinkedIn: ${params.profile.linkedinUrl}` : '';
 
   if (params.channel === 'LINKEDIN') {
     const limit = linkedinLimit(params);
     if (limit <= LINKEDIN_NOTE_MAX) {
-      let note = `${hi} ${viaPost} would love to be considered for ${target}. I'm ${headline}. ${skillLine} Happy to share my resume - thanks!`
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (note.length > limit) note = `${note.slice(0, limit - 1).trimEnd()}…`;
-      return { subject: '', body: note };
+      // Safe free-account note target (<= 200 chars when feasible); never slice off the ask with an ellipsis.
+      const safeLimit = params.maxChars ? limit : Math.min(limit, 200);
+      const ask = 'Would love to connect.';
+      const shortSkill = skills.slice(0, 2).join(' & ');
+      const shortRole = role || (company ? `roles at ${company}` : 'your team');
+      const candidates = [
+        exp?.title && expProof
+          ? `${hi} ${viaPost}${target}. At ${exp.title.split(' at ')[1] || 'my last role'} I ${trimSentence(expProof, 65)}. ${ask}`
+          : '',
+        exp?.title && shortSkill
+          ? `${hi} ${viaPost}${target}. I'm ${headlinePhrase} working with ${shortSkill}. ${ask}`
+          : '',
+        shortSkill
+          ? `${hi} Interested in ${shortRole}${company && role ? ` at ${company}` : ''}. Background in ${shortSkill}. ${ask}`
+          : '',
+        `${hi} Applying for ${shortRole}${company && role ? ` at ${company}` : ''}. I'm ${headlinePhrase}. ${ask}`,
+        `${hi} Applying for ${shortRole}. ${ask}`,
+      ]
+        .map((c) => c.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+
+      const best = candidates.find((c) => c.length <= safeLimit) ?? candidates.find((c) => c.length <= limit);
+      if (best) return { subject: '', body: best };
+      const compactAsk = `${hi} ${ask}`;
+      const room = Math.max(0, limit - compactAsk.length - 1);
+      const snippet = room > 15 ? trimSentence(`Applying for ${shortRole}`, room) : '';
+      return { subject: '', body: `${hi}${snippet ? ` ${snippet}.` : ''} ${ask}`.slice(0, limit).trim() };
     }
 
-    // Full DM: intro -> one relevant experience -> one/two relevant projects -> ask
-    const exp = experiences[0];
+    // Full DM: direct intro -> strongest experience proof -> top relevant project(s) -> clear ask
     const expLine = exp
-      ? `Recently I was ${exp.title}${exp.detail ? `, where I ${trimSentence(exp.detail.replace(/^(i\s+)/i, ''), 130).replace(/^[A-Z]/, (c) => c.toLowerCase())}` : ''}.`
+      ? `Most recently I worked as ${withArticle(exp.title)}${expProof ? `, where I ${expProof}` : ''}.`
       : '';
     const projLines = projects.slice(0, 2).map((p) => {
-      const tech = p.tech.length ? ` using ${p.tech.slice(0, 4).join(', ')}` : '';
+      const tech = p.tech.length ? ` (${p.tech.slice(0, 4).join(', ')})` : '';
       const what = p.detail ? `: ${trimSentence(p.detail, 110)}` : '';
       return `${p.title}${tech}${what}`;
     });
     const projSentence = projLines.length ? `Projects I've built: ${projLines.join('; ')}.` : '';
-    const ask = 'Could I share my resume with you? Happy to chat whenever suits you.';
+    const ask = 'Could I share my resume, or get a pointer to the right person for this role?';
     const parts = [
-      `${hi} ${viaPost} wanted to reach out about ${target}. I'm ${headline}.`,
+      `${hi} ${viaPost}${target}. I'm ${headlinePhrase}.`,
       expLine,
       projSentence,
       !exp && !projects.length ? skillLine : '',
       ask,
-      `Thanks, ${name}`,
+      `Thanks,\n${name}`,
     ].filter(Boolean);
     let body = parts.join('\n\n');
-    // Over the limit: drop the lowest-value paragraphs (second project, then experience detail) before cutting text.
     if (body.length > limit && projLines.length > 1) {
-      parts[parts.indexOf(projSentence)] = `Projects I've built: ${projLines[0]}.`;
+      parts[parts.indexOf(projSentence)] = `Project I built: ${projLines[0]}.`;
+      body = parts.join('\n\n');
+    }
+    if (body.length > limit && exp) {
+      const idx = parts.indexOf(expLine);
+      if (idx >= 0) parts[idx] = `Most recently I worked as ${withArticle(exp.title)}.`;
       body = parts.join('\n\n');
     }
     if (body.length > limit) {
-      const idx = parts.indexOf(expLine);
-      if (idx >= 0 && exp) parts[idx] = `Recently I was ${exp.title}.`;
+      const pIdx = parts.findIndex((x) => x.startsWith('Project'));
+      if (pIdx >= 0 && projects[0]) parts[pIdx] = `Project: ${projects[0].title}.`;
       body = parts.join('\n\n');
     }
-    if (body.length > limit) body = `${body.slice(0, limit - 1).trimEnd()}…`;
+    if (body.length > limit) {
+      const safeParts = [`${hi} ${viaPost}${target}.`, exp ? `Recent role: ${exp.title}.` : '', ask, `Thanks, ${name}`].filter(Boolean);
+      body = safeParts.join('\n\n').slice(0, limit).trim();
+    }
     return { subject: '', body };
   }
 
   const subject = role
     ? `Application for ${role}${company ? ` at ${company}` : ''} - ${name}`
     : `Interested in opportunities${company ? ` at ${company}` : ''} - ${name}`;
+  const expCompany = exp?.title.split(' at ')[1] || '';
+  const proofEmail =
+    exp && expProof
+      ? expCompany
+        ? `At ${expCompany} (${exp.title.split(' at ')[0]}), I ${expProof}.`
+        : `As ${withArticle(exp.title)}, I ${expProof}.`
+      : highlight
+        ? `Most recently I worked as ${withArticle(highlight)}.`
+        : '';
   const projEmail = projects[0]
-    ? `A project I'm proud of: ${projects[0].title}${projects[0].tech.length ? ` (${projects[0].tech.slice(0, 4).join(', ')})` : ''}${projects[0].detail ? `: ${trimSentence(projects[0].detail, 140)}` : ''}.`
+    ? `I also built ${projects[0].title}${projects[0].tech.length ? ` (${projects[0].tech.slice(0, 4).join(', ')})` : ''}${projects[0].detail ? `: ${trimSentence(projects[0].detail, 130)}` : ''}.`
     : '';
+  const middleParagraph = [proofEmail, projEmail, !proofEmail && !projEmail ? skillLine : ''].filter(Boolean).join(' ');
   const body = [
     hi,
     '',
-    `${viaPost === 'I' ? 'I' : viaPost} am writing to express my interest in ${target}. I'm ${headline}.`,
-    [highlightLine, skillLine, projEmail].filter(Boolean).join(' '),
+    `${viaPost}${target}. I'm ${headlinePhrase}.`,
+    middleParagraph,
     '',
-    'I have attached my resume for your review and would welcome a chance to discuss how I can contribute.',
-    '',
-    'Thank you for your time.',
+    'I have attached my resume for your review. If this looks like a fit, I would be glad to share more details or connect with the right person.',
     '',
     'Best regards,',
     name,

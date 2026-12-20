@@ -12,10 +12,11 @@ apps/extension/dist/
 packages/*/dist/
 apps/api/dist/
 
-# Environment & secrets (keep .env.example)
+# Environment & secrets (keep .env.example and *.production.example templates)
 .env
 .env.*
 !.env.example
+!.env.production.example
 
 # Uploads, logs, coverage & test artifacts
 uploads/

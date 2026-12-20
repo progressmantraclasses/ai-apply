@@ -2,6 +2,7 @@ import { Global, Injectable, Logger, Module, OnModuleDestroy } from '@nestjs/com
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import { QUEUE_NAMES } from '@applypilot/config';
+import { buildRedisOptions } from '../common/redis-config';
 
 @Injectable()
 export class QueueService implements OnModuleDestroy {
@@ -10,12 +11,12 @@ export class QueueService implements OnModuleDestroy {
   private readonly queues = new Map<string, Queue>();
 
   constructor() {
-    this.connection = new IORedis({
-      host: process.env.REDIS_HOST || 'localhost',
-      port: Number(process.env.REDIS_PORT || 6379),
-      maxRetriesPerRequest: null,
-      lazyConnect: true,
-    });
+    this.connection = new IORedis(
+      buildRedisOptions({
+        maxRetriesPerRequest: null,
+        lazyConnect: true,
+      }),
+    );
     this.connection.on('error', (err) => {
       this.logger.warn(`Redis connection notice: ${err.message}`);
     });

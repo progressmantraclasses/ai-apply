@@ -149,6 +149,44 @@ describe('outreach: AI drafts', () => {
     expect(d.body).toContain('attached my resume');
     expect(d.body).toContain('Asha Verma');
     expect(d.body).not.toMatch(/\[[A-Za-z ]+\]/);
+    // No banned clichés, no missing article, no double period, and includes strongest experience proof line.
+    expect(d.body).not.toMatch(/express my interest|would welcome a chance|love to be considered|My core strengths:|Thank you for your time\./i);
+    expect(d.body).toContain('built REST APIs in TypeScript');
+    expect(d.body).not.toContain('..');
+  });
+
+  it('fallback LinkedIn note uses safe 200-char target, proper article, and never truncates the ask', () => {
+    const sdeProfile = {
+      ...profile,
+      currentDesignation: 'SDE Intern',
+    } as unknown as CandidateProfileDto;
+    const note = buildTemplateOutreach({
+      channel: 'LINKEDIN',
+      variant: 'note',
+      tone: 'concise',
+      profile: sdeProfile,
+      recruiterName: 'Priya Nair',
+      company: 'Razorpay',
+      roleTitle: 'SDE Intern',
+      contextKind: 'JD',
+      context: 'Looking for TypeScript and PostgreSQL',
+    });
+    expect(note.body.length).toBeLessThanOrEqual(200);
+    expect(note.body).not.toContain('…');
+    expect(note.body).toMatch(/Would love to connect\.$/);
+    expect(note.body).not.toMatch(/love to be considered|My core strengths:/i);
+
+    const dm = buildTemplateOutreach({
+      channel: 'LINKEDIN',
+      tone: 'professional',
+      profile: sdeProfile,
+      recruiterName: 'Priya Nair',
+      company: 'Razorpay',
+      roleTitle: 'SDE Intern',
+    });
+    expect(dm.body).toContain("I'm an SDE Intern.");
+    expect(dm.body).toContain('as an SDE Intern at Acme');
+    expect(dm.body).not.toContain('..');
   });
 
   it('normalizes LLM output: trims LinkedIn length, rejects empty', () => {

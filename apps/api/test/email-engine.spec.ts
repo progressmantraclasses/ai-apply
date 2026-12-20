@@ -121,6 +121,35 @@ describe('writeOutreach', () => {
     expect(provider.calls[0]).toMatch(/Follow-up/);
   });
 
+  it('requests 3 distinct subject angles, safe 200-char LinkedIn note target, and fresher-aware facts', async () => {
+    const fresherProfile = {
+      ...profile,
+      experienceYears: 0,
+      experiences: [],
+      educations: [{ institution: 'NIT Trichy', degree: 'B.Tech', fieldOfStudy: 'CSE', endDate: '2026', grade: '8.7 CGPA' }],
+      achievements: [{ title: 'Winner, Smart India Hackathon 2025', description: 'Built offline triage app.' }],
+    } as unknown as CandidateProfileDto;
+    const fresherBank = buildFactBank({ profile: fresherProfile });
+
+    const emailProvider = fake(() => ({
+      subject: 'LedgerLite (Redis) | Backend Intern at Northwind',
+      subjects: ['Backend Intern at Northwind', 'Quick question about payments APIs'],
+      body: 'Hi Priya,\n\nI am applying for the Backend Engineer role at Northwind. I built LedgerLite, an expense tracker with role-based access in Redis, and won Smart India Hackathon 2025.\n\nMy resume is attached. Would you be open to a quick chat?\n\nBest regards,\nArjun Rao',
+    }));
+    await writeOutreach(base, { provider: emailProvider, bank: fresherBank, profile: fresherProfile });
+    expect(emailProvider.calls[0]).toContain('proof-led');
+    expect(emailProvider.calls[0]).toContain('NIT Trichy');
+    expect(emailProvider.calls[0]).toContain('Smart India Hackathon');
+
+    const noteProvider = fake(() => ({
+      subject: '',
+      subjects: [],
+      body: 'Hi Priya, applying for Backend Engineer at Northwind. Built LedgerLite with Redis. Would love to connect.',
+    }));
+    await writeOutreach({ ...base, channel: 'LINKEDIN', variant: 'note' }, { provider: noteProvider, bank: fresherBank, profile: fresherProfile });
+    expect(noteProvider.calls[0]).toContain('AT MOST 200 characters');
+  });
+
   describe('user template', () => {
     const tpl = `Hi {{recruiter_first_name}},\n\nI am interested in the {{role}} position at {{company}}. I have worked on backend services for a few years and I think I could be a good fit.\n\nThanks,\n{{my_name}}`;
 

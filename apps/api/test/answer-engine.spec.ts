@@ -93,6 +93,59 @@ describe('structured screening answers', () => {
     expect(validateOption('yes', ['Yes', 'No'])).toBe('Yes');
     expect(validateOption('Maybe', ['Yes', 'No'])).toBeNull();
   });
+
+  it('resolves India academic fields, separates current vs expected CTC, and converts LPA/INR', () => {
+    const fresher = {
+      ...profile,
+      experienceYears: 0,
+      expectedSalary: '6 LPA',
+      noticePeriod: 'Immediate',
+      educations: [{ institution: 'NIT Surathkal', degree: 'B.Tech', fieldOfStudy: 'Computer Science', endDate: '2027', grade: '8.6/10' }],
+      experiences: [],
+      preferences: {
+        academics: { batchYear: 2027, degree: 'B.Tech', branch: 'Computer Science', cgpa: 8.6, tenthPercent: 94, twelfthPercent: 91, activeBacklogs: 0 },
+      },
+    } as unknown as CandidateProfileDto;
+
+    expect(classifyQuestion({ label: 'What is your CGPA?', fieldType: 'text' })).toBe('numeric');
+    expect(classifyQuestion({ label: '10th percentage', fieldType: 'text' })).toBe('numeric');
+    expect(classifyQuestion({ label: '12th marks (%)', fieldType: 'text' })).toBe('numeric');
+    expect(classifyQuestion({ label: 'Any active backlogs?', fieldType: 'text' })).toBe('yes_no');
+    expect(classifyQuestion({ label: 'Year of passing', fieldType: 'text' })).toBe('numeric');
+    expect(classifyQuestion({ label: 'Date of birth', fieldType: 'text' })).toBe('identity');
+    expect(classifyQuestion({ label: 'Are you willing to work in night shifts?', fieldType: 'text' })).toBe('yes_no');
+    expect(classifyQuestion({ label: 'Describe your project', fieldType: 'text', maxLength: 250 })).toBe('behavioral');
+
+    expect(resolveStructured('numeric', { label: 'CGPA', options: ['Below 6.0', '6.0 - 7.5', '7.5 - 9.0', 'Above 9.0'] }, fresher)?.answer).toBe('7.5 - 9.0');
+    expect(resolveStructured('numeric', { label: '10th percentage' }, fresher)?.answer).toBe('94');
+    expect(resolveStructured('numeric', { label: '12th percentage', options: ['< 80%', '80-90%', '90%+'] }, fresher)?.answer).toBe('90%+');
+    expect(resolveStructured('yes_no', { label: 'Any active backlogs?', options: ['Yes', 'No'] }, fresher)?.answer).toBe('No');
+    expect(resolveStructured('numeric', { label: 'Number of active backlogs', options: ['None', '1', '2+'] }, fresher)?.answer).toBe('None');
+    expect(resolveStructured('numeric', { label: 'Graduation year' }, fresher)?.answer).toBe('2027');
+    expect(resolveStructured('identity', { label: 'Highest degree', options: ['B.Tech / B.E.', 'M.Tech', 'MBA'] }, fresher)?.answer).toBe('B.Tech / B.E.');
+    expect(resolveStructured('identity', { label: 'Branch / Specialization' }, fresher)?.answer).toBe('Computer Science');
+    expect(resolveStructured('identity', { label: 'College name' }, fresher)?.answer).toBe('NIT Surathkal');
+    expect(resolveStructured('yes_no', { label: 'Are you currently employed?' }, fresher)).toMatchObject({ answer: null, source: 'missing' });
+    expect(resolveStructured('identity', { label: 'Date of birth' }, fresher)).toMatchObject({ answer: null, source: 'missing' });
+    expect(resolveStructured('yes_no', { label: 'Willing to work in night shift?' }, fresher)).toMatchObject({ answer: null, source: 'missing' });
+
+    // Current CTC must never leak expectedSalary.
+    expect(resolveStructured('logistics', { label: 'Current CTC' }, fresher)).toMatchObject({ answer: null, source: 'missing' });
+    expect(resolveStructured('logistics', { label: 'Expected annual CTC in INR' }, fresher)?.answer).toBe('600000');
+    expect(resolveStructured('logistics', { label: 'Expected CTC in LPA' }, profile)?.answer).toBe('18-22 LPA');
+    expect(resolveStructured('logistics', { label: 'Expected CTC (LPA)', fieldType: 'number' }, profile)?.answer).toBe('18');
+  });
+
+  it('matches equivalent experience, notice period, and numeric range options safely', () => {
+    expect(validateOption('0', ['Fresher', '1-2 years', '3-5 years'])).toBe('Fresher');
+    expect(validateOption('0', ['0-1 years', '1-3 years', '3+ years'])).toBe('0-1 years');
+    expect(validateOption('3', ['0-1 years', '2-4 years', '5+ years'])).toBe('2-4 years');
+    expect(validateOption('30 days', ['Immediate', '15 days', '1 month', '2 months'])).toBe('1 month');
+    expect(validateOption('Immediate', ['0-15 days', '15-30 days', '60 days'])).toBe('0-15 days');
+    expect(validateOption('15 days', ['0-15 days', '1-3 months'])).toBe('0-15 days');
+    expect(validateOption('60 days', ['0-15 days', '1-3 months'])).toBe('1-3 months');
+    expect(validateOption('0', ['Yes', 'No'])).toBeNull();
+  });
 });
 
 describe('answerQuestion (long form)', () => {
@@ -176,7 +229,34 @@ describe('mapFormFields', () => {
     });
     const r = await mapFormFields(fields, { provider, bank, profile, job });
     expect(r.mappedValues.spon).toBe('No');
-    expect(r.missingFields).toEqual(expect.arrayContaining(['Highest degree', 'How did you hear about us?']));
+    // Highest degree now resolves deterministically from profile.educations[0] even when the LLM fails.
+    expect(r.mappedValues.degree).toBe('B.Tech');
+    expect(r.missingFields).toEqual(expect.arrayContaining(['How did you hear about us?', 'Why do you want to work at Northwind?']));
+  });
+
+  it('answers more than 6 long-form fields on a single page and enforces short-field maxLength', async () => {
+    const longAnswer =
+      'Northwind building payments APIs is the part that pulls me in. At Orbit I rebuilt the order-sync service on Node.js and PostgreSQL and cut sync latency by 40%, so I know how much reliability matters when money moves, and I would like to bring that care to your backend team. I also built LedgerLite on my own time to practise role-based access design, which taught me to think about who can touch what. That habit of asking how things fail is what I would bring to the payments work here every day.';
+    const manyFields: FormField[] = [
+      { id: 'short1', name: 'short1', label: 'Current location note', type: 'text', maxLength: 10, required: false } as FormField,
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        id: `long${idx + 1}`,
+        name: `long${idx + 1}`,
+        label: `Why do you want to work at Northwind? (Part ${idx + 1})`,
+        type: 'textarea',
+        required: true,
+      }) as FormField),
+    ];
+    const provider = fakeProvider((prompt) => {
+      if (prompt.startsWith('Fill each form field')) {
+        return { values: { short1: 'Orbit engineer in India' }, missing: [] };
+      }
+      return { answer: longAnswer, usedFacts: ['f1'], missing: [] };
+    });
+    const r = await mapFormFields(manyFields, { provider, bank, profile, job });
+    expect(Object.keys(r.mappedValues).filter((k) => k.startsWith('long')).length).toBe(8);
+    expect(r.missingFields).not.toContain('Why do you want to work at Northwind? (Part 8)');
+    expect((r.mappedValues.short1 ?? '').length).toBeLessThanOrEqual(10);
   });
 });
 

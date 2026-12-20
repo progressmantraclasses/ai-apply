@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { CheckCircle2, ListPlus } from 'lucide-react';
+import Link from 'next/link';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, EyeOff, ListPlus, Package, ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { CandidateProfileDto, GeneratedAnswerResult, JobDto, JobMatchDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume-modal';
@@ -27,6 +28,15 @@ function RecommendedContent() {
   const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
   const { filter: jobFilter, active: filterActive } = useJobFilter();
+  const queryClient = useQueryClient();
+  const feedbackMutation = useMutation({
+    mutationFn: ({ jobId, signal }: { jobId: string; signal: 'RELEVANT' | 'NOT_RELEVANT' | 'DISMISSED' }) =>
+      apiFetch(`/matching/feedback/${jobId}`, { method: 'POST', body: JSON.stringify({ signal }) }),
+    onSuccess: (_d, v) => {
+      if (v.signal !== 'RELEVANT') void queryClient.invalidateQueries({ queryKey: ['recommendations'] });
+      setFeedback(v.signal === 'RELEVANT' ? 'Thanks. We will show more jobs like this.' : 'Got it. We will hide this and show fewer like it.');
+    },
+  });
 
   const { data: recommendations = [], isLoading } = useQuery({
     queryKey: ['recommendations', jobFilter],
@@ -60,7 +70,7 @@ function RecommendedContent() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Recommended Jobs</h1>
         <p className="text-sm text-muted-foreground">
-          Transparent rule-based & skill-weighted match scores grounded in your profile and default resume.
+          Ranked by skills, role fit, level, city, freshness and pay. Every score shows why. Use 👍 / 👎 to teach it what you like.
         </p>
       </div>
 
@@ -92,12 +102,38 @@ function RecommendedContent() {
                     <JobLevelLabel job={job} />
                   </div>
                 </div>
-                <Badge tone={match.matchScore >= 75 ? 'green' : match.matchScore >= 50 ? 'amber' : 'red'}>
-                  Job Match: {match.matchScore}%
-                </Badge>
+                <div className="flex flex-col items-end gap-1">
+                  <Badge tone={match.matchScore >= 75 ? 'green' : match.matchScore >= 50 ? 'amber' : 'red'}>
+                    Job Match: {match.matchScore}%
+                  </Badge>
+                  {match.confidence === 'LOW' && <span className="text-[11px] text-muted-foreground">Low confidence (short description)</span>}
+                </div>
               </div>
 
               <p className="text-sm text-muted-foreground">{match.explanation}</p>
+
+              {(match.reasons ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-1.5" aria-label="Why this job matches">
+                  {(match.reasons ?? []).slice(0, 6).map((r, i) => (
+                    <Badge key={`${r.text}-${i}`} tone={r.tone === 'good' ? 'green' : r.tone === 'warn' ? 'amber' : 'red'}>
+                      {r.tone === 'good' ? '✔ ' : r.tone === 'bad' ? '✖ ' : '! '}
+                      {r.text}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              {(match.resumeGaps ?? []).length > 0 && (
+                <details className="text-xs text-muted-foreground">
+                  <summary className="cursor-pointer font-medium">How to close the skill gap</summary>
+                  <ul className="mt-1 list-disc space-y-1 pl-5">
+                    {(match.resumeGaps ?? []).map((g) => (
+                      <li key={g.skill}>
+                        <span className="font-medium text-foreground">{g.skill}:</span> {g.suggestion}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
 
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-1.5">
@@ -128,6 +164,24 @@ function RecommendedContent() {
                     )}
                   </div>
                 </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Link href={`/apply-pack?jobId=${job.id}`}>
+                  <Button size="sm">
+                    <Package className="h-3.5 w-3.5" />
+                    Apply Pack
+                  </Button>
+                </Link>
+                <Button size="sm" variant="outline" aria-label="Relevant" onClick={() => feedbackMutation.mutate({ jobId: job.id, signal: 'RELEVANT' })}>
+                  <ThumbsUp className="h-3.5 w-3.5" />
+                </Button>
+                <Button size="sm" variant="outline" aria-label="Not relevant" onClick={() => feedbackMutation.mutate({ jobId: job.id, signal: 'NOT_RELEVANT' })}>
+                  <ThumbsDown className="h-3.5 w-3.5" />
+                </Button>
+                <Button size="sm" variant="ghost" aria-label="Hide this job" onClick={() => feedbackMutation.mutate({ jobId: job.id, signal: 'DISMISSED' })}>
+                  <EyeOff className="h-3.5 w-3.5" />
+                </Button>
               </div>
 
               <div className="border-t border-border pt-3 flex flex-wrap items-center gap-2">

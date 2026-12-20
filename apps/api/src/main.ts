@@ -84,7 +84,7 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, document);
   }
 
-  const port = Number(process.env.API_PORT || 4000);
+  const port = Number(process.env.PORT || process.env.API_PORT || 4000);
   const server = await app.listen(port, '0.0.0.0');
   // Must exceed the load balancer idle timeout (nginx 65s / ALB 60s) to avoid sporadic 502s.
   server.keepAliveTimeout = 70_000;

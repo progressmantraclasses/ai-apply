@@ -61,11 +61,21 @@ const yn = (v: boolean | null, yes = 'Yes', no = 'No') => (v === null ? '—' : 
 
 function VerifyResult({ result }: { result: EmailVerifyResultDto }) {
   const c = result.checks;
+  const isCatchAllAccepted = (c.catchAll === true && c.smtp === 'accepted' && !c.disposable) || (result.acceptsMail === true && c.catchAll === true && !c.disposable);
+  const isHighConfidenceCatchAll = isCatchAllAccepted && (result.confidence ?? 0) >= 0.95;
   const banner = {
     yes: { cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300', title: 'Email will be delivered' },
     likely: { cls: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300', title: 'Likely delivered' },
     no: { cls: 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300', title: 'Email will NOT be delivered' },
-    unsure: { cls: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300', title: 'Cannot be sure' },
+    unsure: isHighConfidenceCatchAll
+      ? {
+          cls: 'border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300',
+          title: 'Accepts mail (Catch-All domain)',
+        }
+      : {
+          cls: 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+          title: 'Cannot be sure',
+        },
   }[result.deliverable];
   return (
     <Card className="space-y-4 p-4">
@@ -102,15 +112,84 @@ function VerifyResult({ result }: { result: EmailVerifyResultDto }) {
         </p>
       )}
       <div>
+        <CheckRow
+          label="Accepts incoming mail"
+          value={
+            result.acceptsMail === true
+              ? 'Yes'
+              : result.acceptsMail === false
+                ? 'No (will bounce)'
+                : 'Inconclusive'
+          }
+        />
         <CheckRow label="Valid format" value={yn(c.syntax)} />
         <CheckRow label="Domain can receive mail (MX)" value={yn(c.mx)} />
-        <CheckRow label="Mailbox check" value={{ accepted: 'Accepted', rejected: 'Rejected', unknown: 'Inconclusive', skipped: 'Skipped' }[c.smtp]} />
+        <CheckRow
+          label="SPF / DMARC configured"
+          value={
+            c.spf === undefined && c.dmarc === undefined
+              ? '—'
+              : `${yn(c.spf ?? null, 'SPF ✓', 'No SPF')} · ${yn(c.dmarc ?? null, c.dmarcPolicy ? `DMARC (${c.dmarcPolicy})` : 'DMARC ✓', 'No DMARC')}`
+          }
+        />
+        <CheckRow
+          label="Mailbox check"
+          value={
+            c.smtp === 'accepted' && c.catchAll === true && (result.confidence ?? 0) < 0.95
+              ? 'Unconfirmed (Catch-all)'
+              : { accepted: 'Accepted', rejected: 'Rejected', unknown: 'Inconclusive', skipped: 'Skipped' }[c.smtp]
+          }
+        />
+        {result.smtpDiagnostic && <CheckRow label="SMTP response" value={<span className="max-w-[260px] truncate text-right text-xs">{result.smtpDiagnostic}</span>} />}
+        {result.mailboxFull && <CheckRow label="Mailbox full" value="Yes (over quota)" />}
         <CheckRow label="Catch-all domain" value={yn(c.catchAll)} />
         <CheckRow label="Disposable domain" value={yn(c.disposable)} />
         <CheckRow label="Role-based (info@, support@…)" value={yn(c.roleBased)} />
         <CheckRow label="Free provider" value={yn(c.freeProvider)} />
         <CheckRow label="Mail provider" value={result.provider ?? '—'} />
       </div>
+      {(result.mxHost || result.smtpDiagnostic) && (
+        <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5 font-mono text-xs">
+          <p className="font-sans text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Live SMTP Check</p>
+          {result.mxHost && (
+            <div className="flex flex-wrap justify-between gap-2">
+              <span className="text-muted-foreground">MX Server</span>
+              <span className="font-medium">{result.mxHost}</span>
+            </div>
+          )}
+          {result.smtpDiagnostic && (
+            <div className="flex flex-wrap justify-between gap-2">
+              <span className="break-all text-muted-foreground">{result.email}</span>
+              <span
+                className={cn(
+                  'font-medium',
+                  c.smtp === 'accepted' && (!c.catchAll || (result.confidence ?? 0) >= 0.95)
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : c.smtp === 'rejected'
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-amber-600 dark:text-amber-400',
+                )}
+              >
+                {c.smtp === 'accepted' && c.catchAll === true && (result.confidence ?? 0) < 0.95
+                  ? `${result.smtpCode ?? 250} Catch-all accept (mailbox unconfirmed)`
+                  : result.smtpDiagnostic}
+              </span>
+            </div>
+          )}
+          {isCatchAllAccepted && (
+            <p className="pt-1 font-sans text-[11px] text-muted-foreground">
+              This domain has Catch-All enabled, so its mail server accepts every address on the domain without bouncing.
+            </p>
+          )}
+        </div>
+      )}
+      {result.blockedReason === 'ip_policy' && (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-muted-foreground">
+          This mail server rejected SMTP probing from this host&apos;s IP (dynamic/residential IP policy such as Spamhaus PBL). For exact mailbox checks on Zoho/Outlook from this server, set{' '}
+          <code className="font-mono">REACHER_API_URL</code> (self-hosted open source) or an API key (<code className="font-mono">ZEROBOUNCE_API_KEY</code>, <code className="font-mono">HUNTER_API_KEY</code>,{' '}
+          <code className="font-mono">MILLIONVERIFIER_API_KEY</code>).
+        </p>
+      )}
     </Card>
   );
 }
@@ -330,9 +409,10 @@ export function EmailToolsPanel() {
       {tab === 'domain' && searched && <DomainResult result={searched} />}
 
       <p className="text-xs text-muted-foreground">
-        Checks use STARTTLS mail-server verification and never send an email. Some providers (such as certain Outlook or Yahoo servers)
-        block mailbox probing and show as &quot;Unconfirmed&quot; unless an email-verification API key is configured. Domain search only
-        returns addresses published on the company&apos;s own public website or confirmed by its mail server.
+        Checks use multi-MX STARTTLS SMTP verification, DNS MX/SPF/DMARC records, and public company website evidence — and never send an
+        email. Gmail and Google Workspace answer mailbox checks directly when the host IP is allowed; providers such as Zoho or Outlook
+        block probing from dynamic/residential IPs and show as &quot;Inconclusive&quot; unless <code className="font-mono">REACHER_API_URL</code>{' '}
+        or a verification API key is configured.
       </p>
     </div>
   );

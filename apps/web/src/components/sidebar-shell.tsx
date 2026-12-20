@@ -19,6 +19,9 @@ import {
   Send,
   MailCheck,
   Settings,
+  BarChart3,
+  Bell,
+  Languages,
   CreditCard,
   Zap,
   Sun,
@@ -28,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth, useTheme } from './providers';
+import { useI18n } from '@/lib/i18n';
 import { BrandMark } from './brand-logo';
 import { Button, cn } from './ui';
 
@@ -39,6 +43,8 @@ const CANDIDATE_NAV_ITEMS = [
   { href: '/recommended', label: 'Recommended Jobs', icon: Sparkles },
   { href: '/auto-apply', label: 'Auto-Apply Queue', icon: Zap },
   { href: '/applications', label: 'Applications', icon: Briefcase },
+  { href: '/insights', label: 'Insights', icon: BarChart3 },
+  { href: '/alerts', label: 'Alerts & Rules', icon: Bell },
   { href: '/outreach', label: 'Recruiter Outreach', icon: Send },
   { href: '/email-finder', label: 'Email Validator & Finder', icon: MailCheck },
   { href: '/resumes', label: 'Resumes', icon: FileText },
@@ -61,6 +67,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { lang, setLang, t } = useI18n();
 
   return (
     <div className="flex min-h-screen bg-background">
@@ -97,7 +104,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 <Icon className="h-4 w-4" />
-                {item.label}
+                {t(item.label)}
               </Link>
             );
           })}
@@ -106,6 +113,14 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
         <div className="border-t border-border p-3 space-y-2">
           <div className="flex items-center justify-between px-2 py-1 text-xs text-muted-foreground">
             <span className="truncate">{user?.email}</span>
+            <button
+              onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
+              className="rounded-md p-1.5 hover:bg-muted text-foreground"
+              aria-label={lang === 'en' ? 'Switch to Hinglish' : 'Switch to English'}
+              title={lang === 'en' ? 'Hinglish' : 'English'}
+            >
+              <Languages className="h-4 w-4" />
+            </button>
             <button
               onClick={toggleTheme}
               className="rounded-md p-1.5 hover:bg-muted text-foreground"

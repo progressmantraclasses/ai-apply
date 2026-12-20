@@ -14,6 +14,7 @@ import type {
 import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Input, Skeleton, Textarea } from '@/components/ui';
 import { WritingProfileEditor, type WritingPrefs } from '@/components/writing-profile-editor';
+import { SearchPreferencesEditor, type SearchPrefs } from '@/components/search-preferences-editor';
 import { apiFetch } from '@/lib/api';
 
 const MONTHS = [
@@ -134,6 +135,7 @@ function ProfileEditor() {
   const [certifications, setCertifications] = useState<CertificationDto[]>([]);
   const [achievements, setAchievements] = useState<AchievementDto[]>([]);
   const [writingPrefs, setWritingPrefs] = useState<WritingPrefs>({});
+  const [searchPrefs, setSearchPrefs] = useState<SearchPrefs>({});
   const [message, setMessage] = useState<string | null>(null);
 
   const activeProfile = profiles.find((p) => p.id === selectedId) ?? profiles[0] ?? null;
@@ -172,6 +174,7 @@ function ProfileEditor() {
       setCertifications(activeProfile.certifications ?? []);
       setAchievements(activeProfile.achievements ?? []);
       setWritingPrefs({ screening: activeProfile.preferences?.screening, writing: activeProfile.preferences?.writing });
+      setSearchPrefs({ search: activeProfile.preferences?.search, academics: activeProfile.preferences?.academics });
     }
   }, [activeProfile?.id]);
 
@@ -259,6 +262,8 @@ function ProfileEditor() {
           ...(activeProfile?.preferences ?? {}),
           screening: writingPrefs.screening ?? undefined,
           writing: writingPrefs.writing ?? undefined,
+          search: searchPrefs.search ?? undefined,
+          academics: searchPrefs.academics ?? undefined,
           targetRoles: form.targetRoles
             .split(',')
             .map((v) => v.trim())
@@ -902,6 +907,7 @@ function ProfileEditor() {
           </div>
         </div>
 
+        <SearchPreferencesEditor value={searchPrefs} onChange={setSearchPrefs} />
         <WritingProfileEditor value={writingPrefs} onChange={setWritingPrefs} />
 
         <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">

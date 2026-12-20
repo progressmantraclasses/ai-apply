@@ -1,6 +1,7 @@
+import { createHash } from 'crypto';
 import { connect, type Socket } from 'net';
 import { connect as tlsConnect } from 'tls';
-import { resolve4, resolve6, resolveMx } from 'dns/promises';
+import { resolve4, resolve6, resolveMx, resolveTxt } from 'dns/promises';
 import type { EmailVerifyChecks, EmailVerifyResultDto, EmailVerifyStatus } from '@applypilot/shared-types';
 
 /* ------------------------------------------------------------------ lists */
@@ -164,32 +165,135 @@ export async function resolveMailHosts(domain: string): Promise<MailHosts> {
   return { hasMail: false, hosts: [] };
 }
 
+export interface DomainAuthInfo {
+  spf: boolean | null;
+  dmarc: boolean | null;
+  dmarcPolicy: 'none' | 'quarantine' | 'reject' | null;
+}
+
+/** Checks SPF and DMARC TXT records to confirm an actively configured receiving/sending mail domain. */
+export async function resolveDomainAuth(domain: string): Promise<DomainAuthInfo> {
+  if (typeof resolveTxt !== 'function') return { spf: null, dmarc: null, dmarcPolicy: null };
+  let spf: boolean | null = null;
+  let dmarc: boolean | null = null;
+  let dmarcPolicy: DomainAuthInfo['dmarcPolicy'] = null;
+  try {
+    const records = await resolveTxt(domain);
+    spf = records.some((chunks) => /\bv=spf1\b/i.test(chunks.join('')));
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    spf = code && ['ENODATA', 'ENOTFOUND', 'ENODOMAIN'].includes(code) ? false : null;
+  }
+  try {
+    const records = await resolveTxt(`_dmarc.${domain}`);
+    const hit = records.map((c) => c.join('')).find((txt) => /\bv=DMARC1\b/i.test(txt));
+    dmarc = Boolean(hit);
+    if (hit) {
+      const pm = hit.match(/\bp\s*=\s*(none|quarantine|reject)\b/i);
+      if (pm) dmarcPolicy = pm[1].toLowerCase() as 'none' | 'quarantine' | 'reject';
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    dmarc = code && ['ENODATA', 'ENOTFOUND', 'ENODOMAIN'].includes(code) ? false : null;
+  }
+  return { spf, dmarc, dmarcPolicy };
+}
+
+/** Chooses a clean FQDN for SMTP EHLO/MAIL FROM — never emits bare localhost.localdomain which servers distrust. */
+export function pickDefaultHeloHost(osHostname: string, envHost?: string): string {
+  const explicit = envHost?.trim().toLowerCase().replace(/\.$/, '');
+  if (explicit && explicit.includes('.') && !/\.(local|localdomain|lan|home|internal)$/i.test(explicit)) {
+    return explicit;
+  }
+  const h = (osHostname || '').trim().toLowerCase().replace(/\.$/, '');
+  if (h.includes('.') && !/\.(local|localdomain|lan|home|internal)$/i.test(h)) {
+    return h;
+  }
+  return 'applyjobs.in';
+}
+
 /* ------------------------------------------------------------------- SMTP */
 
 export type SmtpOutcome = 'accepted' | 'rejected' | 'unknown';
+export type SmtpBlockReason = 'ip_policy' | 'greylisted' | 'rate_limited' | null;
 
 interface SmtpReply {
   code: number;
   text: string;
 }
 
-const POLICY_WORDS = /block|spam|denied|policy|rbl|spamhaus|blacklist|blocklist|reputation|greylist|not allowed|ip |relay|banned|abuse|too many|rate/i;
+const POLICY_WORDS = /block|spam|denied|policy|rbl|spamhaus|blacklist|blocklist|reputation|greylist|not allowed|ip |relay|banned|abuse|too many|rate|dynamic ip|residential/i;
+const RATE_WORDS = /too many|rate[- ]?limit|throttl|try again later.*limit|quota exceeded.*connections/i;
+const ENHANCED_CODE_RE = /\b([245]\.\d{1,3}\.\d{1,3})\b/;
+// Enhanced RFC 3463 codes that unambiguously mean the mailbox does not exist or is disabled.
+const HARD_USER_UNKNOWN_CODES = new Set(['5.1.0', '5.1.1', '5.1.2', '5.1.3', '5.1.6', '5.1.10', '5.2.1', '5.4.1']);
+const MAILBOX_FULL_CODES = new Set(['4.2.2', '5.2.2']);
+const IP_POLICY_CODES = new Set(['5.7.0', '5.7.1', '5.7.26', '5.7.27']);
+const TEMP_BLOCK_CODES = new Set(['4.2.1', '4.5.0', '4.5.1', '4.7.0', '4.7.1']);
+
+export function extractEnhancedCode(text: string): string | null {
+  const m = String(text || '').match(ENHANCED_CODE_RE);
+  return m ? m[1] : null;
+}
+
+export function isMailboxFullReply(reply: SmtpReply): boolean {
+  const enh = extractEnhancedCode(reply.text);
+  if (enh && MAILBOX_FULL_CODES.has(enh)) return true;
+  return (reply.code === 552 || reply.code === 452) && /quota|full|mailbox.*size|storage|exceed/i.test(reply.text);
+}
+
+export function classifySmtpBlockReason(reply: SmtpReply): SmtpBlockReason {
+  if (reply.code === 250 || reply.code === 251 || isMailboxFullReply(reply)) return null;
+  const enh = extractEnhancedCode(reply.text);
+  if (enh && HARD_USER_UNKNOWN_CODES.has(enh)) return null;
+  if (RATE_WORDS.test(reply.text)) return 'rate_limited';
+  if ((enh && IP_POLICY_CODES.has(enh)) || ([550, 551, 553, 554].includes(reply.code) && POLICY_WORDS.test(reply.text))) {
+    return 'ip_policy';
+  }
+  if ((enh && TEMP_BLOCK_CODES.has(enh)) || [421, 450, 451, 452].includes(reply.code)) return 'greylisted';
+  return null;
+}
+
+export function summarizeSmtpDiagnostic(code: number, text: string): string | null {
+  if (!code && !text) return null;
+  const enh = extractEnhancedCode(text);
+  if (code === 250 || code === 251) return `${code}${enh ? ` ${enh}` : ''} Accepted by mail server`;
+  if (isMailboxFullReply({ code, text })) return `${code}${enh ? ` ${enh}` : ''} Mailbox exists but is full (over quota)`;
+  if (/spamhaus/i.test(text)) return `${code}${enh ? ` ${enh}` : ''} Sender IP blocked by Spamhaus (dynamic/residential IP policy)`;
+  if (/dynamic ip|residential/i.test(text)) return `${code}${enh ? ` ${enh}` : ''} Rejected due to dynamic/residential IP policy`;
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\d{3}[-\s]/, '').trim())
+    .find(Boolean) ?? '';
+  const cleaned = firstLine.replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 140);
+  if (!cleaned) return code ? `SMTP ${code}` : null;
+  return `${code}${enh && !cleaned.startsWith(enh) ? ` ${enh}` : ''} ${cleaned}`.trim();
+}
 
 export function classifySmtpReply(reply: SmtpReply): SmtpOutcome {
   if (reply.code === 250 || reply.code === 251) return 'accepted';
+  if (isMailboxFullReply(reply)) return 'accepted'; // mailbox exists but is full
+  const enh = extractEnhancedCode(reply.text);
+  if (enh && HARD_USER_UNKNOWN_CODES.has(enh)) return 'rejected';
+  if (enh && IP_POLICY_CODES.has(enh)) return 'unknown';
   if ([550, 551, 553, 554].includes(reply.code) && !POLICY_WORDS.test(reply.text)) return 'rejected';
-  if (reply.code === 552) return 'accepted'; // mailbox exists but is full
+  if (reply.code === 552) return 'accepted';
   return 'unknown';
 }
 
 export interface SmtpDetailedResult {
   outcome: SmtpOutcome;
   policyRejected: boolean;
+  mailboxFull?: boolean;
+  blockReason?: SmtpBlockReason;
   code: number;
   text: string;
 }
 
 export function isPolicyRejection(reply: SmtpReply): boolean {
+  const enh = extractEnhancedCode(reply.text);
+  if (enh && HARD_USER_UNKNOWN_CODES.has(enh)) return false;
+  if (enh && IP_POLICY_CODES.has(enh)) return true;
   return [550, 551, 553, 554].includes(reply.code) && POLICY_WORDS.test(reply.text);
 }
 
@@ -289,12 +393,14 @@ export async function smtpProbeDetailed(opts: SmtpProbeOptions): Promise<SmtpDet
   try {
     const greeting = await client.read();
     if (greeting.code !== 220) {
-      return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: false, code: greeting.code, text: greeting.text }));
+      const reason = classifySmtpBlockReason(greeting);
+      return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: isPolicyRejection(greeting), blockReason: reason, code: greeting.code, text: greeting.text }));
     }
     let hello = await client.cmd(`EHLO ${opts.helo}`);
     if (hello.code >= 400) hello = await client.cmd(`HELO ${opts.helo}`);
     if (hello.code !== 250) {
-      return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: false, code: hello.code, text: hello.text }));
+      const reason = classifySmtpBlockReason(hello);
+      return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: isPolicyRejection(hello), blockReason: reason, code: hello.code, text: hello.text }));
     }
 
     if (opts.starttls !== false && /\bSTARTTLS\b/i.test(hello.text)) {
@@ -313,20 +419,24 @@ export async function smtpProbeDetailed(opts: SmtpProbeOptions): Promise<SmtpDet
         client = new SmtpClient(tlsSocket);
         hello = await client.cmd(`EHLO ${opts.helo}`);
         if (hello.code !== 250) {
-          return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: false, code: hello.code, text: hello.text }));
+          const reason = classifySmtpBlockReason(hello);
+          return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: isPolicyRejection(hello), blockReason: reason, code: hello.code, text: hello.text }));
         }
       }
     }
 
     const mailFrom = await client.cmd(`MAIL FROM:<${opts.from}>`);
     if (mailFrom.code !== 250) {
-      return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: false, code: mailFrom.code, text: mailFrom.text }));
+      const reason = classifySmtpBlockReason(mailFrom);
+      return opts.rcpts.map(() => ({ outcome: 'unknown', policyRejected: isPolicyRejection(mailFrom), blockReason: reason, code: mailFrom.code, text: mailFrom.text }));
     }
     for (const rcpt of opts.rcpts) {
       const reply = await client.cmd(`RCPT TO:<${rcpt}>`);
       results.push({
         outcome: classifySmtpReply(reply),
         policyRejected: isPolicyRejection(reply),
+        mailboxFull: isMailboxFullReply(reply),
+        blockReason: classifySmtpBlockReason(reply),
         code: reply.code,
         text: reply.text,
       });
@@ -357,24 +467,41 @@ export async function smtpProbe(opts: SmtpProbeOptions): Promise<SmtpOutcome[]> 
 export interface VerifyContext {
   parsed: ParsedEmail;
   mail: MailHosts | null;
+  auth?: DomainAuthInfo | null;
   smtp: SmtpOutcome | 'skipped';
   catchAll: boolean | null;
+  mailboxFull?: boolean;
+  smtpCode?: number | null;
+  smtpDiagnostic?: string | null;
+  blockedReason?: SmtpBlockReason;
 }
 
 /** Maps the detailed status to the simple end-user answer. Only a mail-server confirmation counts as "yes". */
-export function applyVerdict<T extends Pick<EmailVerifyResultDto, 'status' | 'checks'>>(
+export function applyVerdict<T extends Pick<EmailVerifyResultDto, 'status' | 'checks' | 'mailboxFull' | 'blockedReason'>>(
   result: T,
-): T & Pick<EmailVerifyResultDto, 'deliverable' | 'verdict'> {
+): T & Pick<EmailVerifyResultDto, 'deliverable' | 'verdict' | 'acceptsMail'> {
   const map = {
-    valid: { deliverable: 'yes', verdict: 'Yes, an email sent to this address will be delivered.' },
-    invalid: { deliverable: 'no', verdict: 'No, an email sent to this address will bounce.' },
-    risky: { deliverable: 'unsure', verdict: 'Not sure: the server accepts mail, but this exact mailbox cannot be confirmed.' },
-    unknown: { deliverable: 'unsure', verdict: 'Not sure: the mail server would not confirm whether this mailbox exists.' },
+    valid: { deliverable: 'yes', acceptsMail: true, verdict: 'Yes, this mailbox exists and accepts incoming emails.' },
+    invalid: { deliverable: 'no', acceptsMail: false, verdict: 'No, an email sent to this address will bounce.' },
+    risky: { deliverable: 'unsure', acceptsMail: null, verdict: 'Not sure: the server accepts mail, but this exact mailbox cannot be confirmed.' },
+    unknown: { deliverable: 'unsure', acceptsMail: null, verdict: 'Not sure: the mail server would not confirm whether this mailbox exists.' },
   } as const;
-  const picked: { deliverable: EmailVerifyResultDto['deliverable']; verdict: string } = { ...map[result.status] };
-  if (result.status === 'risky' && result.checks.catchAll && result.checks.smtp === 'accepted' && !result.checks.disposable) {
+  const picked: { deliverable: EmailVerifyResultDto['deliverable']; acceptsMail: boolean | null; verdict: string } = { ...map[result.status] };
+  if (result.status === 'valid' && result.mailboxFull) {
+    picked.deliverable = 'likely';
+    picked.acceptsMail = true;
+    picked.verdict = 'This mailbox exists, but it is currently full (over quota) and new messages may bounce until cleared.';
+  } else if (result.status === 'risky' && result.checks.catchAll && result.checks.smtp === 'accepted' && !result.checks.disposable) {
+    picked.acceptsMail = true;
     picked.verdict =
-      "The mail server will accept this email, so it will not bounce. But this domain accepts every address (catch-all), so we cannot confirm this person's own mailbox exists. It may land in a shared catch-all inbox.";
+      'The mail server accepted this address, so your email will not bounce. Catch-all is enabled on this domain (every address is accepted), so individual mailbox existence cannot be verified over SMTP alone.';
+  } else if (result.blockedReason === 'ip_policy' && result.checks.smtp === 'unknown') {
+    picked.verdict =
+      "Cannot verify directly: the receiving mail server blocked this host's IP (dynamic/residential IP policy). Configure a Reacher server or verification API key for exact mailbox checks on this provider.";
+  } else if (result.blockedReason === 'greylisted' && result.checks.smtp === 'unknown') {
+    picked.verdict = 'Temporary deferral (greylisting): the mail server asked us to try again later, so existence could not be confirmed yet.';
+  } else if (result.blockedReason === 'rate_limited' && result.checks.smtp === 'unknown') {
+    picked.verdict = 'Rate limited: the mail server temporarily throttled verification requests from this host.';
   }
   return Object.assign(result, picked);
 }
@@ -388,6 +515,7 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
   const checks: EmailVerifyChecks = {
     syntax: true,
     mx: ctx.mail ? ctx.mail.hasMail : null,
+    ...(ctx.auth ? { spf: ctx.auth.spf, dmarc: ctx.auth.dmarc, dmarcPolicy: ctx.auth.dmarcPolicy } : {}),
     disposable,
     roleBased,
     freeProvider,
@@ -402,22 +530,39 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     reasons.push('Domain has no mail server (no MX record), so it cannot receive email.');
   } else if (ctx.smtp === 'rejected') {
     status = 'invalid';
-    reasons.push('The mail server says this mailbox does not exist.');
+    reasons.push(
+      ctx.smtpDiagnostic
+        ? `Mail server rejected this mailbox (${ctx.smtpDiagnostic}).`
+        : 'The mail server says this mailbox does not exist.',
+    );
   } else if (ctx.smtp === 'accepted') {
     if (ctx.catchAll) {
       status = 'risky';
       reasons.push('Domain accepts mail for any address (catch-all), so this mailbox cannot be confirmed.');
+    } else if (ctx.mailboxFull) {
+      status = 'valid';
+      reasons.push('Mailbox exists, but the server reported it is currently full (over quota).');
     } else {
       status = 'valid';
       reasons.push('Mail server accepted this mailbox.');
     }
   } else {
     status = 'unknown';
-    reasons.push(
-      freeProvider
-        ? 'Domain is real and receives mail, but this provider blocks mailbox probing, so the exact address cannot be confirmed.'
-        : 'Domain receives mail, but the mailbox could not be confirmed (server blocked or did not answer the probe).',
-    );
+    if (ctx.blockedReason === 'ip_policy') {
+      reasons.push(
+        `Domain receives mail, but the mail server blocked probing from this host's IP (${ctx.smtpDiagnostic || 'policy / Spamhaus block'}).`,
+      );
+    } else if (ctx.blockedReason === 'greylisted') {
+      reasons.push(`Mail server temporarily deferred the check (greylisting)${ctx.smtpDiagnostic ? `: ${ctx.smtpDiagnostic}` : '.'}`);
+    } else if (ctx.blockedReason === 'rate_limited') {
+      reasons.push('Mail server temporarily rate-limited verification requests.');
+    } else {
+      reasons.push(
+        freeProvider
+          ? 'Domain is real and receives mail, but this provider did not confirm the exact mailbox from this host.'
+          : 'Domain receives mail, but the mailbox could not be confirmed (server blocked or did not answer the probe).',
+      );
+    }
   }
 
   if (disposable) {
@@ -446,7 +591,7 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
   } else if (roleBased && ctx.mail?.hasMail && !disposable && !freeProvider) {
     confidence = 0.95;
   } else if (status === 'valid') {
-    confidence = 0.98;
+    confidence = ctx.mailboxFull ? 0.9 : 0.98;
   } else if (status === 'risky') {
     confidence = ctx.catchAll ? 0.6 : 0.5;
   } else {
@@ -460,6 +605,10 @@ export function buildVerifyResult(ctx: VerifyContext): EmailVerifyResultDto {
     checks,
     provider: ctx.mail ? detectProvider(parsed.domain, ctx.mail.hosts) : null,
     confidence,
+    ...(ctx.mailboxFull ? { mailboxFull: true } : {}),
+    ...(ctx.smtpCode !== undefined ? { smtpCode: ctx.smtpCode } : {}),
+    ...(ctx.smtpDiagnostic !== undefined ? { smtpDiagnostic: ctx.smtpDiagnostic } : {}),
+    ...(ctx.blockedReason !== undefined ? { blockedReason: ctx.blockedReason } : {}),
     ...(suggestion ? { suggestion } : {}),
     verifiedBy: 'builtin' as const,
   });
@@ -477,51 +626,176 @@ export function invalidSyntaxResult(raw: string): EmailVerifyResultDto {
   });
 }
 
-/* ------------------------------------------------- optional third-party API */
+/* ------------------------------------------- optional Gravatar & APIs */
+
+/** Positive-only signal: returns true ONLY when a public Gravatar profile exists for the email (404 means nothing). */
+export async function checkGravatarExists(email: string, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const hash = createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+    const res = await fetchImpl(`https://gravatar.com/avatar/${hash}?d=404&s=1`, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(2500),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
 
 export function emailApiConfigured(): boolean {
-  return Boolean(process.env.ZEROBOUNCE_API_KEY || process.env.ABSTRACT_EMAIL_API_KEY);
+  return Boolean(
+    process.env.REACHER_API_URL ||
+      process.env.EMAIL_VERIFIER_URL ||
+      process.env.ZEROBOUNCE_API_KEY ||
+      process.env.MILLIONVERIFIER_API_KEY ||
+      process.env.HUNTER_API_KEY ||
+      process.env.KICKBOX_API_KEY ||
+      process.env.ABSTRACT_EMAIL_API_KEY,
+  );
 }
 
 /**
- * Optional deliverability API (ZeroBounce or Abstract) used when the built-in probe is inconclusive, e.g. Gmail.
- * Returns null when no key is set or the call fails, in which case the built-in result stands.
+ * Optional verification APIs used when the built-in SMTP probe is blocked or inconclusive (e.g. Zoho/Outlook IP policy, catch-all).
+ * Supports self-hosted Reacher (check-if-email-exists), ZeroBounce, MillionVerifier, Hunter, Kickbox, and Abstract.
  */
 export async function verifyWithApi(
   email: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ status: EmailVerifyStatus; catchAll: boolean | null; detail: string } | null> {
-  try {
-    if (process.env.ZEROBOUNCE_API_KEY) {
+  // 1. Self-hosted open-source Reacher / check-if-email-exists (free & unlimited on an unblocked VPS)
+  const reacherUrl = (process.env.REACHER_API_URL || process.env.EMAIL_VERIFIER_URL || '').trim().replace(/\/+$/, '');
+  if (reacherUrl) {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (process.env.REACHER_API_SECRET) headers['x-reacher-secret'] = process.env.REACHER_API_SECRET;
+      const endpoint = reacherUrl.endsWith('/check_email') ? reacherUrl : `${reacherUrl}/v0/check_email`;
+      const res = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ to_email: email }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          is_reachable?: string;
+          smtp?: { is_catch_all?: boolean | null; is_deliverable?: boolean | null; is_disabled?: boolean | null; has_full_inbox?: boolean | null };
+        };
+        const r = String(data.is_reachable || '').toLowerCase();
+        const catchAll = data.smtp?.is_catch_all ?? null;
+        if (r === 'safe') return { status: 'valid', catchAll, detail: 'Reacher: safe (mailbox confirmed reachable)' };
+        if (r === 'invalid') return { status: 'invalid', catchAll, detail: `Reacher: invalid${data.smtp?.is_disabled ? ' (disabled mailbox)' : ''}` };
+        if (r === 'risky') return { status: 'risky', catchAll, detail: `Reacher: risky${catchAll ? ' (catch-all)' : data.smtp?.has_full_inbox ? ' (full inbox)' : ''}` };
+      }
+    } catch {
+      /* fall through to next configured provider */
+    }
+  }
+
+  // 2. ZeroBounce
+  if (process.env.ZEROBOUNCE_API_KEY) {
+    try {
       const url = new URL('https://api.zerobounce.net/v2/validate');
       url.searchParams.set('api_key', process.env.ZEROBOUNCE_API_KEY);
       url.searchParams.set('email', email);
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { status?: string; sub_status?: string };
-      const s = String(data.status || '').toLowerCase();
-      const map: Record<string, EmailVerifyStatus> = {
-        valid: 'valid', invalid: 'invalid', 'catch-all': 'risky', unknown: 'unknown', spamtrap: 'invalid', abuse: 'risky', do_not_mail: 'invalid',
-      };
-      if (!map[s]) return null;
-      return { status: map[s], catchAll: s === 'catch-all', detail: `ZeroBounce: ${s}${data.sub_status ? ` (${data.sub_status})` : ''}` };
+      if (res.ok) {
+        const data = (await res.json()) as { status?: string; sub_status?: string };
+        const s = String(data.status || '').toLowerCase();
+        const map: Record<string, EmailVerifyStatus> = {
+          valid: 'valid', invalid: 'invalid', 'catch-all': 'risky', unknown: 'unknown', spamtrap: 'invalid', abuse: 'risky', do_not_mail: 'invalid',
+        };
+        if (map[s] && map[s] !== 'unknown') {
+          return { status: map[s], catchAll: s === 'catch-all', detail: `ZeroBounce: ${s}${data.sub_status ? ` (${data.sub_status})` : ''}` };
+        }
+      }
+    } catch {
+      /* fall through */
     }
-    if (process.env.ABSTRACT_EMAIL_API_KEY) {
+  }
+
+  // 3. MillionVerifier
+  if (process.env.MILLIONVERIFIER_API_KEY) {
+    try {
+      const url = new URL('https://api.millionverifier.com/api/v3/');
+      url.searchParams.set('api', process.env.MILLIONVERIFIER_API_KEY);
+      url.searchParams.set('email', email);
+      url.searchParams.set('timeout', '10');
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(12_000) });
+      if (res.ok) {
+        const data = (await res.json()) as { result?: string; subresult?: string };
+        const r = String(data.result || '').toLowerCase();
+        if (r === 'ok') return { status: 'valid', catchAll: false, detail: 'MillionVerifier: ok (deliverable)' };
+        if (r === 'invalid') return { status: 'invalid', catchAll: false, detail: `MillionVerifier: invalid${data.subresult ? ` (${data.subresult})` : ''}` };
+        if (r === 'catch_all') return { status: 'risky', catchAll: true, detail: 'MillionVerifier: catch-all' };
+        if (r === 'disposable') return { status: 'risky', catchAll: null, detail: 'MillionVerifier: disposable' };
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+
+  // 4. Hunter.io
+  if (process.env.HUNTER_API_KEY) {
+    try {
+      const url = new URL('https://api.hunter.io/v2/email-verifier');
+      url.searchParams.set('email', email);
+      url.searchParams.set('api_key', process.env.HUNTER_API_KEY);
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) {
+        const body = (await res.json()) as { data?: { status?: string; result?: string; accept_all?: boolean | null; score?: number } };
+        const d = body.data;
+        const s = String(d?.status || d?.result || '').toLowerCase();
+        const catchAll = d?.accept_all ?? null;
+        if (s === 'valid' || s === 'deliverable') return { status: 'valid', catchAll, detail: `Hunter: valid${d?.score != null ? ` (score ${d.score})` : ''}` };
+        if (s === 'invalid' || s === 'undeliverable') return { status: 'invalid', catchAll, detail: 'Hunter: invalid' };
+        if (s === 'accept_all' || s === 'webmail' || s === 'disposable') {
+          return { status: 'risky', catchAll: s === 'accept_all' ? true : catchAll, detail: `Hunter: ${s}${d?.score != null ? ` (score ${d.score})` : ''}` };
+        }
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+
+  // 5. Kickbox
+  if (process.env.KICKBOX_API_KEY) {
+    try {
+      const url = new URL('https://api.kickbox.com/v2/verify');
+      url.searchParams.set('email', email);
+      url.searchParams.set('apikey', process.env.KICKBOX_API_KEY);
+      const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) {
+        const data = (await res.json()) as { result?: string; reason?: string; accept_all?: boolean | null };
+        const r = String(data.result || '').toLowerCase();
+        const catchAll = data.accept_all ?? null;
+        if (r === 'deliverable') return { status: catchAll ? 'risky' : 'valid', catchAll, detail: `Kickbox: deliverable${data.reason ? ` (${data.reason})` : ''}` };
+        if (r === 'undeliverable') return { status: 'invalid', catchAll, detail: `Kickbox: undeliverable${data.reason ? ` (${data.reason})` : ''}` };
+        if (r === 'risky') return { status: 'risky', catchAll, detail: `Kickbox: risky${data.reason ? ` (${data.reason})` : ''}` };
+      }
+    } catch {
+      /* fall through */
+    }
+  }
+
+  // 6. Abstract API
+  if (process.env.ABSTRACT_EMAIL_API_KEY) {
+    try {
       const url = new URL('https://emailvalidation.abstractapi.com/v1/');
       url.searchParams.set('api_key', process.env.ABSTRACT_EMAIL_API_KEY);
       url.searchParams.set('email', email);
       const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { deliverability?: string; is_catchall_email?: { value?: boolean | null } };
-      const d = String(data.deliverability || '').toUpperCase();
-      const catchAll = data.is_catchall_email?.value ?? null;
-      if (d === 'DELIVERABLE') return { status: catchAll ? 'risky' : 'valid', catchAll, detail: 'Abstract: deliverable' };
-      if (d === 'UNDELIVERABLE') return { status: 'invalid', catchAll, detail: 'Abstract: undeliverable' };
-      if (d === 'RISKY') return { status: 'risky', catchAll, detail: 'Abstract: risky' };
-      return { status: 'unknown', catchAll, detail: 'Abstract: unknown' };
+      if (res.ok) {
+        const data = (await res.json()) as { deliverability?: string; is_catchall_email?: { value?: boolean | null } };
+        const d = String(data.deliverability || '').toUpperCase();
+        const catchAll = data.is_catchall_email?.value ?? null;
+        if (d === 'DELIVERABLE') return { status: catchAll ? 'risky' : 'valid', catchAll, detail: 'Abstract: deliverable' };
+        if (d === 'UNDELIVERABLE') return { status: 'invalid', catchAll, detail: 'Abstract: undeliverable' };
+        if (d === 'RISKY') return { status: 'risky', catchAll, detail: 'Abstract: risky' };
+      }
+    } catch {
+      /* fall through */
     }
-  } catch {
-    return null;
   }
+
   return null;
 }

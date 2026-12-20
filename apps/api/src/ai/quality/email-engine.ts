@@ -61,11 +61,11 @@ const INTENT_GUIDE: Record<EmailIntent, string> = {
 };
 
 const EMAIL_WORDS: Record<EmailIntent, [number, number]> = {
-  COLD: [85, 160],
-  REFERRAL: [75, 150],
-  FOLLOW_UP: [40, 100],
-  THANK_YOU: [45, 110],
-  REPLY: [30, 130],
+  COLD: [60, 140],
+  REFERRAL: [60, 135],
+  FOLLOW_UP: [30, 85],
+  THANK_YOU: [40, 100],
+  REPLY: [25, 120],
 };
 
 const firstNameOf = (n?: string) => (n || '').trim().split(/\s+/)[0] || '';
@@ -132,9 +132,11 @@ export function sentenceDiff(before: string, after: string): Array<{ type: 'adde
 function lengthRule(input: OutreachInput): string {
   if (input.channel === 'LINKEDIN') {
     const limit = linkedinLimit(input);
-    return limit <= 300
-      ? `LinkedIn connection note of AT MOST ${limit} characters. No subject.`
-      : `LinkedIn direct message of ${Math.min(450, limit - 100)}-${Math.min(limit, 800)} characters in 3-4 short paragraphs. No subject. End with the candidate's first name.`;
+    if (limit <= 300) {
+      const targetLimit = input.maxChars ? limit : Math.min(limit, 200);
+      return `LinkedIn connection note of AT MOST ${targetLimit} characters (keep the ask intact at the end, never truncate mid-sentence). No subject.`;
+    }
+    return `LinkedIn direct message of ${Math.min(450, limit - 100)}-${Math.min(limit, 800)} characters in 3-4 short paragraphs. No subject. End with the candidate's first name.`;
   }
   const [lo, hi] = EMAIL_WORDS[input.intent];
   return `Email body of ${lo}-${hi} words, plain paragraphs. A specific subject (not generic).`;
@@ -173,7 +175,7 @@ function buildPrompt(input: OutreachInput, ctx: OutreachEngineContext, facts: Re
     'FACTS:',
     renderFacts(facts),
     extra.previous && extra.critique ? `PREVIOUS DRAFT (rejected): ${JSON.stringify(extra.previous)}\nFix this: ${extra.critique}` : extra.critique ? `Fix this: ${extra.critique}` : '',
-    `Return ONLY JSON: {"subject": string, "subjects": [three different subject options${input.channel === 'LINKEDIN' ? ', all empty strings' : ''}], "body": string}`,
+    `Return ONLY JSON: {"subject": string, "subjects": [${input.channel === 'LINKEDIN' ? 'three empty strings' : 'three distinct subject angles: (1) proof-led (project or metric + role), (2) direct role and company-led, (3) short question or referral-led'}], "body": string}`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -236,7 +238,14 @@ export async function writeOutreach(input: OutreachInput, ctx: OutreachEngineCon
   const userClaimWarnings = improving ? checkGrounding(originalBody, bank, { allowNames, contextText: input.context }).issues.filter((i) => i.severity === 'error').map((i) => i.message) : undefined;
 
   const target = [input.roleTitle, input.company, input.context?.slice(0, 1500)].filter(Boolean).join(' ');
-  const facts = rankFacts(bank, target || 'engineer', { limit: 6, perTypeLimit: { experience: 3, project: 2, achievement: 1, education: 0, certification: 1, summary: 0 } });
+  const isFresherOrEarly = (profile.experienceYears ?? 0) < 1 || (profile.experiences?.length ?? 0) <= 1;
+  const facts = rankFacts(
+    bank,
+    target || 'engineer',
+    isFresherOrEarly
+      ? { limit: 7, perTypeLimit: { experience: 2, project: 3, achievement: 2, education: 1, certification: 1, summary: 0 } }
+      : { limit: 6, perTypeLimit: { experience: 3, project: 2, achievement: 1, education: 0, certification: 1, summary: 0 } },
+  );
   const [lo, hi] = EMAIL_WORDS[input.intent];
   const limit = input.channel === 'LINKEDIN' ? linkedinLimit(input) : 0;
   const isNote = input.channel === 'LINKEDIN' && limit <= 300;

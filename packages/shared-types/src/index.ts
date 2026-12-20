@@ -180,6 +180,38 @@ export interface CandidatePreferences {
   screening?: ScreeningAnswers;
   /** How the candidate likes to sound in generated writing. */
   writing?: WritingProfile;
+  /** Job-search dealbreakers and money / company preferences used by matching. */
+  search?: SearchPreferences;
+  /** Marks, batch and backlog details used by the eligibility checker. */
+  academics?: AcademicProfile;
+}
+
+export type CompanyType = 'MNC' | 'PRODUCT' | 'SERVICE' | 'STARTUP' | 'GOVT';
+
+export interface SearchPreferences {
+  /** Annual minimum, same currency as the job (INR for India roles). */
+  minSalary?: number;
+  /** Monthly minimum stipend for internships. */
+  minStipend?: number;
+  /** Jobs whose title or opening text contains any of these are never recommended. */
+  excludeKeywords?: string[];
+  excludeCompanies?: string[];
+  /** Only show jobs in preferred locations (plus remote when allowed). */
+  onlyPreferredLocations?: boolean;
+  companyTypes?: CompanyType[];
+  /** Hide unpaid internships. */
+  paidInternshipsOnly?: boolean;
+}
+
+export interface AcademicProfile {
+  batchYear?: number;
+  degree?: string;
+  branch?: string;
+  /** On a 10 point scale. */
+  cgpa?: number;
+  tenthPercent?: number;
+  twelfthPercent?: number;
+  activeBacklogs?: number;
 }
 
 export type WritingVoice = 'professional' | 'friendly' | 'direct' | 'warm-concise';
@@ -411,13 +443,29 @@ export interface MatchScoreBreakdown {
   experienceScore: number;
   locationScore: number;
   employmentPreferenceScore: number;
+  /** Title / role family fit. */
+  roleScore?: number;
+  /** How recently the job was posted. */
+  freshnessScore?: number;
+  /** Salary / stipend against the candidate's minimum. */
+  salaryScore?: number;
   weights: {
     skills: number;
     experience: number;
     location: number;
     employmentPreference: number;
+    role?: number;
+    freshness?: number;
+    salary?: number;
   };
 }
+
+export type MatchReasonTone = 'good' | 'warn' | 'bad';
+export interface MatchReason {
+  tone: MatchReasonTone;
+  text: string;
+}
+export type MatchConfidence = 'HIGH' | 'MEDIUM' | 'LOW';
 
 export interface JobMatchDto {
   id?: string;
@@ -430,6 +478,12 @@ export interface JobMatchDto {
   locationCompatibility: string;
   scoreBreakdown: MatchScoreBreakdown;
   explanation: string;
+  /** Short why-chips: what matched, what is missing, what to watch for. */
+  reasons?: MatchReason[];
+  /** How much to trust the score (a thin job description gives LOW). */
+  confidence?: MatchConfidence;
+  /** Skills worth adding to the resume for this job, with a suggested line. */
+  resumeGaps?: Array<{ skill: string; suggestion: string }>;
 }
 
 export type FormFieldType =
@@ -624,6 +678,9 @@ export type EmailVerifyStatus = 'valid' | 'invalid' | 'risky' | 'unknown';
 export interface EmailVerifyChecks {
   syntax: boolean;
   mx: boolean | null;
+  spf?: boolean | null;
+  dmarc?: boolean | null;
+  dmarcPolicy?: 'none' | 'quarantine' | 'reject' | null;
   disposable: boolean;
   roleBased: boolean;
   freeProvider: boolean;
@@ -642,7 +699,26 @@ export interface EmailVerifyResultDto {
   /** The one-line answer for end users: will an email sent to this address arrive? */
   deliverable: 'yes' | 'likely' | 'no' | 'unsure';
   verdict: string;
-  /** Public-web evidence used when the mail server alone could not confirm the mailbox (catch-all domains). */
+  /** Direct answer to whether the receiving server accepts incoming mail for this address (null when blocked/inconclusive). */
+  acceptsMail?: boolean | null;
+  /** True when the mailbox exists but the server returned 452/552 (over quota / full). */
+  mailboxFull?: boolean;
+  /** Raw SMTP status code from the mail server when probed (e.g. 250, 550, 450). */
+  smtpCode?: number | null;
+  /** Cleaned one-line diagnostic message from the mail server. */
+  smtpDiagnostic?: string | null;
+  /** Reason SMTP verification could not confirm existence directly. */
+  blockedReason?: 'ip_policy' | 'greylisted' | 'rate_limited' | null;
+  /** MX host that answered the live SMTP probe (e.g. smtp.google.com). */
+  mxHost?: string | null;
+  /** Side-by-side control probe result for a random nonexistent address on the same domain (catch-all proof). */
+  controlProbe?: {
+    email: string;
+    code: number | null;
+    result: 'accepted' | 'rejected' | 'unknown';
+    diagnostic: string | null;
+  } | null;
+  /** Public-web or Gravatar evidence used when the mail server alone could not confirm the mailbox. */
   evidence?: string[];
   verifiedBy: 'builtin' | 'api';
 }

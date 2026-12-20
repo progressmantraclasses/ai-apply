@@ -5,19 +5,27 @@ jest.mock('dns/promises', () => ({
   resolveMx: jest.fn(),
   resolve4: jest.fn(),
   resolve6: jest.fn(),
+  resolveTxt: jest.fn(),
   lookup: jest.fn(),
 }));
 
 import * as dns from 'dns/promises';
 import {
   buildVerifyResult,
+  classifySmtpBlockReason,
   classifySmtpReply,
   isDisposableDomain,
+  isMailboxFullReply,
   normalizeDomainInput,
   parseEmail,
+  pickDefaultHeloHost,
+  resolveDomainAuth,
   resolveMailHosts,
   smtpProbe,
+  smtpProbeDetailed,
   suggestEmailFix,
+  summarizeSmtpDiagnostic,
+  verifyWithApi,
 } from '../src/email-tools/email-verify';
 import { extractEmails, extractPeople, inferPattern, localFor, matchSiteEvidence, robotsAllows } from '../src/email-tools/email-scrape';
 import { EmailToolsService } from '../src/email-tools/email-tools.module';
@@ -52,11 +60,73 @@ describe('helpers', () => {
     expect(suggestEmailFix(parseEmail('bob@gmail.com')!)).toBeUndefined();
     expect(suggestEmailFix(parseEmail('bob@acme.com')!)).toBeUndefined();
   });
-  it('classifies SMTP replies', () => {
+  it('classifies SMTP replies including enhanced RFC 3463 codes', () => {
     expect(classifySmtpReply({ code: 250, text: '250 OK' })).toBe('accepted');
     expect(classifySmtpReply({ code: 550, text: '550 5.1.1 user unknown' })).toBe('rejected');
+    expect(classifySmtpReply({ code: 550, text: '550 5.1.1 <x@y.com>: relay denied user unknown' })).toBe('rejected');
+    expect(classifySmtpReply({ code: 550, text: '550 5.2.1 mailbox disabled' })).toBe('rejected');
     expect(classifySmtpReply({ code: 550, text: '550 blocked by spamhaus' })).toBe('unknown');
+    expect(classifySmtpReply({ code: 550, text: '550 5.7.1 Mail rejected for policy reasons' })).toBe('unknown');
     expect(classifySmtpReply({ code: 450, text: '450 greylisted' })).toBe('unknown');
+    expect(classifySmtpReply({ code: 452, text: '452 4.2.2 Over quota' })).toBe('accepted');
+    expect(isMailboxFullReply({ code: 452, text: '452 4.2.2 Over quota' })).toBe(true);
+    expect(classifySmtpBlockReason({ code: 550, text: '550 5.7.1 blocked using Spamhaus' })).toBe('ip_policy');
+    expect(classifySmtpBlockReason({ code: 450, text: '450 greylisted' })).toBe('greylisted');
+    expect(classifySmtpBlockReason({ code: 421, text: '421 too many connections rate limit' })).toBe('rate_limited');
+    expect(summarizeSmtpDiagnostic(550, '550 5.7.1 Client host blocked using Spamhaus')).toMatch(/Spamhaus/);
+    expect(pickDefaultHeloHost('DESKTOP-1234')).toBe('applyjobs.in');
+    expect(pickDefaultHeloHost('mail.example.com')).toBe('mail.example.com');
+    expect(pickDefaultHeloHost('box.local', 'verify.acme.com')).toBe('verify.acme.com');
+  });
+
+  it('parses SPF and DMARC TXT records', async () => {
+    const resolveTxtMock = dns.resolveTxt as jest.Mock;
+    resolveTxtMock.mockImplementation(async (host: string) => {
+      if (host === '_dmarc.acme.com') return [['v=DMARC1; p=reject; rua=mailto:dmarc@acme.com']];
+      return [['v=spf1 include:_spf.google.com ~all']];
+    });
+    expect(await resolveDomainAuth('acme.com')).toEqual({ spf: true, dmarc: true, dmarcPolicy: 'reject' });
+  });
+
+  it('supports Reacher, MillionVerifier, Hunter, and Kickbox verification adapters', async () => {
+    const orig = { ...process.env };
+    try {
+      delete process.env.ZEROBOUNCE_API_KEY;
+      delete process.env.ABSTRACT_EMAIL_API_KEY;
+
+      process.env.REACHER_API_URL = 'https://reacher.example.com';
+      const r1 = await verifyWithApi('a@b.com', (async () => ({
+        ok: true,
+        json: async () => ({ is_reachable: 'safe', smtp: { is_catch_all: false } }),
+      })) as never);
+      expect(r1).toMatchObject({ status: 'valid', catchAll: false });
+      delete process.env.REACHER_API_URL;
+
+      process.env.MILLIONVERIFIER_API_KEY = 'mv';
+      const r2 = await verifyWithApi('a@b.com', (async () => ({
+        ok: true,
+        json: async () => ({ result: 'invalid', subresult: 'mailbox_not_found' }),
+      })) as never);
+      expect(r2).toMatchObject({ status: 'invalid' });
+      delete process.env.MILLIONVERIFIER_API_KEY;
+
+      process.env.HUNTER_API_KEY = 'hk';
+      const r3 = await verifyWithApi('a@b.com', (async () => ({
+        ok: true,
+        json: async () => ({ data: { status: 'accept_all', accept_all: true, score: 72 } }),
+      })) as never);
+      expect(r3).toMatchObject({ status: 'risky', catchAll: true });
+      delete process.env.HUNTER_API_KEY;
+
+      process.env.KICKBOX_API_KEY = 'kb';
+      const r4 = await verifyWithApi('a@b.com', (async () => ({
+        ok: true,
+        json: async () => ({ result: 'deliverable', reason: 'accepted_email', accept_all: false }),
+      })) as never);
+      expect(r4).toMatchObject({ status: 'valid', catchAll: false });
+    } finally {
+      process.env = orig;
+    }
   });
 });
 
@@ -152,6 +222,22 @@ describe('smtpProbe against a local fake server', () => {
   it('returns unknown when nothing is listening', async () => {
     const out = await smtpProbe({ host: '127.0.0.1', port: 1, helo: 'x', from: 'v@x.y', rcpts: ['a@b.co'], timeoutMs: 1500 });
     expect(out).toEqual(['unknown']);
+  });
+  it('captures IP policy blocks rejected at MAIL FROM (like Outlook Spamhaus)', async () => {
+    const policyServer = createServer((sock) => {
+      sock.write('220 fake.outlook ready\r\n');
+      sock.on('data', (d) => {
+        for (const line of d.toString().split('\r\n').filter(Boolean)) {
+          if (/^EHLO/i.test(line)) sock.write('250 OK\r\n');
+          else if (/^MAIL FROM/i.test(line)) sock.write('550 5.7.1 Client host blocked using Spamhaus\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => policyServer.listen(0, '127.0.0.1', r));
+    const pPort = (policyServer.address() as { port: number }).port;
+    const out = await smtpProbeDetailed({ host: '127.0.0.1', port: pPort, helo: 'applyjobs.in', from: 'verify@applyjobs.in', rcpts: ['a@outlook.com'] });
+    await new Promise<void>((r) => policyServer.close(() => r()));
+    expect(out[0]).toMatchObject({ outcome: 'unknown', policyRejected: true, blockReason: 'ip_policy', code: 550 });
   });
 });
 
@@ -259,6 +345,7 @@ describe('EmailToolsService quota', () => {
           return {
             outcome: realSmtp.classifySmtpReply({ code: 550, text }),
             policyRejected: realSmtp.isPolicyRejection({ code: 550, text }),
+            blockReason: realSmtp.classifySmtpBlockReason({ code: 550, text }),
             code: 550,
             text,
           };
@@ -268,26 +355,44 @@ describe('EmailToolsService quota', () => {
     expect(port).toBeGreaterThan(0);
     await new Promise<void>((r) => fakeServer.close(() => r()));
 
+    const origGravatar = process.env.EMAIL_CHECK_GRAVATAR;
+    process.env.EMAIL_CHECK_GRAVATAR = 'false';
     const { svc } = make(0);
+    jest.spyOn(svc as unknown as { siteSnapshot: () => Promise<unknown> }, 'siteSnapshot').mockResolvedValue({
+      emails: [['contact@codespirit.in', 'https://codespirit.in/contact']],
+      people: [],
+      pages: 1,
+    });
     // Fake address gets 5.1.1 rejected -> invalid
     const fakeRes = await svc.verifyEmail('contacts@codespirit.in');
     expect(fakeRes.status).toBe('invalid');
+    expect(fakeRes.acceptsMail).toBe(false);
 
     // Real address passes user lookup (hits 5.7.1 after random gets 5.1.1) -> valid
     const realRes = await svc.verifyEmail('contact@codespirit.in');
     expect(realRes.status).toBe('valid');
+    expect(realRes.acceptsMail).toBe(true);
 
-    // Global policy block on random too -> inconclusive smtp for non-role (unknown), 95%-likely risky for role inbox
+    // Global policy block on random too -> inconclusive smtp for non-role (unknown),
+    // and site-evidence upgrades published company email to likely even when SMTP was IP-blocked!
     mode = 'global_policy';
     const globalNonRole = await svc.verifyEmail('alice@codespirit.in');
     expect(globalNonRole.status).toBe('unknown');
     expect(globalNonRole.checks.smtp).toBe('unknown');
+    expect(globalNonRole.blockedReason).toBe('ip_policy');
 
     const globalRole = await svc.verifyEmail('contact@codespirit.in');
     expect(globalRole.checks.smtp).toBe('unknown');
     expect(globalRole.status).toBe('risky');
     expect(globalRole.confidence).toBe(0.95);
+    expect(globalRole.deliverable).toBe('likely');
+    expect(globalRole.mxHost).toBe('127.0.0.1');
+    expect(globalRole.controlProbe?.email).toMatch(/^zz[0-9a-f]+@codespirit\.in$/);
+    expect(globalRole.controlProbe?.code).toBe(550);
+    expect(globalRole.evidence?.[0]).toContain('published on the public company website');
 
+    if (origGravatar === undefined) delete process.env.EMAIL_CHECK_GRAVATAR;
+    else process.env.EMAIL_CHECK_GRAVATAR = origGravatar;
     spy.mockRestore();
   });
 });
@@ -325,6 +430,25 @@ describe('catch-all site evidence', () => {
   it('explains catch-all in the verdict (will not bounce, mailbox unconfirmed)', () => {
     const r = buildVerifyResult({ parsed: parseEmail('x@acme.com')!, mail: { hasMail: true, hosts: ['mx.acme.com'] }, smtp: 'accepted', catchAll: true });
     expect(r.deliverable).toBe('unsure');
+    expect(r.acceptsMail).toBe(true);
     expect(r.verdict).toMatch(/will not bounce/);
+  });
+  it('flags full mailbox and IP policy blocks clearly', () => {
+    const full = buildVerifyResult({ parsed: parseEmail('x@acme.com')!, mail: { hasMail: true, hosts: ['mx.acme.com'] }, smtp: 'accepted', catchAll: false, mailboxFull: true });
+    expect(full.deliverable).toBe('likely');
+    expect(full.acceptsMail).toBe(true);
+    expect(full.mailboxFull).toBe(true);
+    const blocked = buildVerifyResult({
+      parsed: parseEmail('x@zoho-co.in')!,
+      mail: { hasMail: true, hosts: ['mx.zoho.in'] },
+      smtp: 'unknown',
+      catchAll: null,
+      smtpCode: 550,
+      smtpDiagnostic: '550 5.7.1 Sender IP blocked by Spamhaus (dynamic/residential IP policy)',
+      blockedReason: 'ip_policy',
+    });
+    expect(blocked.acceptsMail).toBeNull();
+    expect(blocked.blockedReason).toBe('ip_policy');
+    expect(blocked.verdict).toMatch(/REACHER|Reacher/);
   });
 });

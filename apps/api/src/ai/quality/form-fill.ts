@@ -29,7 +29,8 @@ export interface FormFillResult {
   usedLlm: boolean;
 }
 
-const MAX_LONG_PER_CALL = 6;
+const MAX_LONG_PER_CALL = 12;
+const LONG_CONCURRENCY = 4;
 const BATCH = 25;
 
 const fieldQ = (f: FormField) => ({
@@ -61,7 +62,6 @@ export async function mapFormFields(
       continue;
     }
     if (isLongType(type)) longFields.push({ f, type });
-    else if (type !== 'identity') shortFields.push({ f, type });
     else shortFields.push({ f, type });
   }
 
@@ -117,7 +117,9 @@ export async function mapFormFields(
               continue;
             }
           }
-          out.mappedValues[f.id] = checked.slice(0, 500);
+          const cap = (f as FormField & { maxLength?: number }).maxLength;
+          const maxLen = cap && cap > 0 ? Math.min(cap, 500) : 500;
+          out.mappedValues[f.id] = checked.slice(0, maxLen);
           out.details[f.id] = { type, source: 'llm-map', confidence: 'MEDIUM' };
         }
       } catch {
@@ -127,18 +129,23 @@ export async function mapFormFields(
     }
   }
 
-  // ---- long-form fields: Answer Engine, small concurrency ----------------------------------------------------
+  // ---- long-form fields: Answer Engine, bounded concurrency ----------------------------------------------------
   const longBatch = longFields.slice(0, MAX_LONG_PER_CALL);
   for (const { f } of longFields.slice(MAX_LONG_PER_CALL)) if (f.required) out.missingFields.push(f.label);
-  const results = await Promise.all(
-    longBatch.map(async ({ f }) => {
-      try {
-        return { f, r: await answerQuestion(fieldQ(f), ctx) };
-      } catch {
-        return { f, r: null };
-      }
-    }),
-  );
+  const results: Array<{ f: FormField; r: AnswerResult | null }> = [];
+  for (let i = 0; i < longBatch.length; i += LONG_CONCURRENCY) {
+    const chunk = longBatch.slice(i, i + LONG_CONCURRENCY);
+    const chunkRes = await Promise.all(
+      chunk.map(async ({ f }) => {
+        try {
+          return { f, r: await answerQuestion(fieldQ(f), ctx) };
+        } catch {
+          return { f, r: null };
+        }
+      }),
+    );
+    results.push(...chunkRes);
+  }
   for (const { f, r } of results) {
     if (r?.answer) {
       out.mappedValues[f.id] = r.answer;

@@ -121,6 +121,28 @@
         "dist/web-bridge.js"
       ],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.linkedin.com/jobs/*",
+        "https://*.naukri.com/*",
+        "https://*.indeed.com/*",
+        "https://in.indeed.com/*",
+        "https://*.indeed.co.in/*",
+        "https://internshala.com/*",
+        "https://*.foundit.in/*",
+        "https://*.shine.com/*",
+        "https://unstop.com/*",
+        "https://wellfound.com/*",
+        "https://cutshort.io/*",
+        "https://*.hirist.tech/*",
+        "https://*.instahyre.com/*",
+        "https://*.iimjobs.com/*"
+      ],
+      "js": [
+        "dist/job-overlay.js"
+      ],
+      "run_at": "document_idle"
     }
   ]
 }

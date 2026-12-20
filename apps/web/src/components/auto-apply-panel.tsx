@@ -624,6 +624,7 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
                     {item.errorMessage && (
                       <p className="text-xs text-red-600 dark:text-red-400">{item.errorMessage}</p>
                     )}
+                    {(item.status === 'FAILED' || item.status === 'NEEDS_USER') && <FailureHelp itemId={item.id} />}
                     {Array.isArray(item.missingFields) && item.missingFields.length > 0 && (
                       <p className="text-xs text-amber-600 dark:text-amber-400">
                         Needs manual input: {item.missingFields.join(', ')}
@@ -713,5 +714,42 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
         )}
       </Card>
     </div>
+  );
+}
+
+
+interface Diagnosis {
+  reason: string;
+  advice: string;
+  action: string;
+  retryable: boolean;
+  job?: { applicationUrl: string } | null;
+}
+
+/** Plain-language reason a queue item failed and what to do next. Loads only when opened. */
+function FailureHelp({ itemId }: { itemId: string }) {
+  const [open, setOpen] = useState(false);
+  const { data } = useQuery({
+    queryKey: ['queue-diagnosis', itemId],
+    enabled: open,
+    queryFn: () => apiFetch<Diagnosis>(`/career/queue/${itemId}/diagnosis`),
+  });
+  return (
+    <details onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)} className="text-xs">
+      <summary className="cursor-pointer font-medium text-muted-foreground">Why did this fail?</summary>
+      {data ? (
+        <div className="mt-1 space-y-1 rounded border border-border bg-muted/40 p-2">
+          <p className="font-medium">{data.reason}</p>
+          <p className="text-muted-foreground">{data.advice}</p>
+          {data.job?.applicationUrl && (
+            <a href={data.job.applicationUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+              Open the application page
+            </a>
+          )}
+        </div>
+      ) : (
+        <p className="mt-1 text-muted-foreground">Checking...</p>
+      )}
+    </details>
   );
 }

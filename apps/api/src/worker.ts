@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import { Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { QUEUE_NAMES } from '@applypilot/config';
+import { buildRedisOptions } from './common/redis-config';
 import { ResumeParserService } from './resumes/resume-parser.service';
 import { LocalStorageService } from './storage/storage.module';
 
@@ -13,11 +14,11 @@ const prisma = new PrismaClient();
 const storage = new LocalStorageService();
 const parser = new ResumeParserService();
 
-const connection = new IORedis({
-  host: process.env.REDIS_HOST || 'localhost',
-  port: Number(process.env.REDIS_PORT || 6379),
-  maxRetriesPerRequest: null,
-});
+const connection = new IORedis(
+  buildRedisOptions({
+    maxRetriesPerRequest: null,
+  }),
+);
 
 async function startWorker() {
   await prisma.$connect();

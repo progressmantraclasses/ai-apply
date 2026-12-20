@@ -257,11 +257,13 @@ export class AIService {
     if (isLongType(kind)) {
       const similar = await this.similarApproved(userId, question, kind, companyName);
       const recent = await this.prisma.answerBankEntry.findMany({ where: { userId }, orderBy: { updatedAt: 'desc' }, take: 5, select: { answer: true } });
+      const highStakes = kind === 'motivation' || kind === 'behavioral' || kind === 'cover_letter';
+      const useJudge = highStakes ? process.env.AI_JUDGE_ANSWERS !== '0' : process.env.AI_JUDGE_ANSWERS === '1';
       const res = await answerQuestion(q, {
         ...ctx,
         similarApproved: similar.map((e) => ({ question: e.question, answer: e.answer })),
         recentAnswers: recent.map((r) => r.answer),
-        useJudge: process.env.AI_JUDGE_ANSWERS === '1',
+        useJudge,
       });
       const data = {
         question: input.question,

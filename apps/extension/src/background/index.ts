@@ -837,6 +837,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === 'QUICK_MATCH') {
+    extensionApi<unknown>('/career/quick-match', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: String(message.job?.title ?? '').slice(0, 200),
+        company: String(message.job?.company ?? '').slice(0, 200),
+        description: String(message.job?.description ?? '').slice(0, 30000),
+        location: message.job?.location ? String(message.job.location).slice(0, 200) : undefined,
+      }),
+    })
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (message?.type === 'AI_SELECT_OPTION') {
     extensionApi<{ selectedOption: string | null }>('/ai/select-option', {
       method: 'POST',

@@ -1,5 +1,6 @@
 import { Global, Injectable, Logger, Module, OnModuleDestroy } from '@nestjs/common';
 import IORedis from 'ioredis';
+import { buildRedisOptions } from './redis-config';
 
 interface LocalEntry {
   value: unknown;
@@ -24,17 +25,16 @@ export class CacheService implements OnModuleDestroy {
   private lastErrorLogAt = 0;
 
   constructor() {
-    this.redis = new IORedis({
-      host: process.env.REDIS_HOST || 'localhost',
-      port: Number(process.env.REDIS_PORT || 6379),
-      password: process.env.REDIS_PASSWORD || undefined,
-      maxRetriesPerRequest: 1,
-      enableOfflineQueue: false,
-      connectTimeout: 1_000,
-      commandTimeout: 250,
-      lazyConnect: true,
-      retryStrategy: (times) => Math.min(times * 200, 3_000),
-    });
+    this.redis = new IORedis(
+      buildRedisOptions({
+        maxRetriesPerRequest: 1,
+        enableOfflineQueue: false,
+        connectTimeout: 1_500,
+        commandTimeout: 500,
+        lazyConnect: true,
+        retryStrategy: (times) => Math.min(times * 200, 3_000),
+      }),
+    );
     this.redis.on('error', (err) => {
       const now = Date.now();
       if (now - this.lastErrorLogAt > 30_000) {

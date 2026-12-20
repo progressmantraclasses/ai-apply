@@ -51,6 +51,7 @@ import {
 import {
   applyVerdict,
   buildVerifyResult,
+  checkGravatarExists,
   CONSUMER_PROVIDER_DOMAINS,
   emailApiConfigured,
   invalidSyntaxResult,
@@ -58,10 +59,15 @@ import {
   isRoleLocal,
   normalizeDomainInput,
   parseEmail,
+  pickDefaultHeloHost,
+  resolveDomainAuth,
   resolveMailHosts,
   smtpProbeDetailed,
+  summarizeSmtpDiagnostic,
   verifyWithApi,
+  type DomainAuthInfo,
   type MailHosts,
+  type SmtpBlockReason,
   type SmtpOutcome,
 } from './email-verify';
 
@@ -89,9 +95,20 @@ const USER_AGENT = 'ApplyJobsBot/1.0 (+email lookup; respects robots.txt)';
 
 interface ProbeResult {
   outcomes: Map<string, SmtpOutcome>;
+  diagnostics: Map<string, { code: number | null; diagnostic: string | null; mailboxFull: boolean; blockReason: SmtpBlockReason }>;
   catchAll: boolean | null;
   available: boolean;
   policyAfterUserCheck: boolean;
+  lastCode: number | null;
+  lastDiagnostic: string | null;
+  blockedReason: SmtpBlockReason;
+  mxHost: string | null;
+  controlProbe: {
+    email: string;
+    code: number | null;
+    result: SmtpOutcome;
+    diagnostic: string | null;
+  } | null;
 }
 
 @Injectable()
@@ -179,46 +196,113 @@ export class EmailToolsService {
     });
   }
 
-  /** RCPT-probes `emails` (all at `domain`) plus one random address to detect catch-all domains & policy behavior. */
+  private getDomainAuth(domain: string): Promise<DomainAuthInfo> {
+    return this.cache.getOrSet(`emailtools:auth:${domain}`, 3600, () => resolveDomainAuth(domain));
+  }
+
+  /** RCPT-probes `emails` (all at `domain`) plus one random address with multi-MX failover & policy diagnostics. */
   private async probeAddresses(domain: string, mail: MailHosts, emails: string[]): Promise<ProbeResult> {
     const outcomes = new Map<string, SmtpOutcome>(emails.map((e) => [e, 'unknown']));
-    const result: ProbeResult = { outcomes, catchAll: null, available: false, policyAfterUserCheck: false };
+    const diagnostics = new Map<string, { code: number | null; diagnostic: string | null; mailboxFull: boolean; blockReason: SmtpBlockReason }>();
+    const result: ProbeResult = {
+      outcomes,
+      diagnostics,
+      catchAll: null,
+      available: false,
+      policyAfterUserCheck: false,
+      lastCode: null,
+      lastDiagnostic: null,
+      blockedReason: null,
+      mxHost: null,
+      controlProbe: null,
+    };
     if (!this.probeEnabled() || !mail.hasMail || !emails.length) return result;
 
-    const candidateHosts = mail.hosts.slice(0, 2);
-    let chosenHost: string | null = null;
-    for (const h of candidateHosts) {
+    // Gather up to 3 public MX hosts in priority order for failover (skip private/loopback targets).
+    const publicHosts: string[] = [];
+    for (const h of mail.hosts.slice(0, 3)) {
       try {
         const addrs = await lookup(h, { all: true });
         if (addrs.length && !addrs.some((a) => isPrivateAddress(a.address))) {
-          chosenHost = h;
-          break;
+          publicHosts.push(h);
         }
       } catch {
         /* try next MX */
       }
     }
-    if (!chosenHost) return result;
+    if (!publicHosts.length) return result;
 
-    // Never put a user's/operator's personal address (e.g. SMTP_USER) in the envelope of probes sent to third-party
-    // mail servers. Set EMAIL_PROBE_HELO_HOST / EMAIL_PROBE_FROM to a domain you control for best acceptance.
-    const helo = process.env.EMAIL_PROBE_HELO_HOST || (hostname().includes('.') ? hostname() : 'localhost.localdomain');
-    const from = process.env.EMAIL_PROBE_FROM || `verify@${helo}`;
+    // Never emit bare localhost.localdomain or a personal SMTP_USER; use EMAIL_PROBE_HELO_HOST or a clean domain FQDN.
+    const helo = pickDefaultHeloHost(hostname(), process.env.EMAIL_PROBE_HELO_HOST);
+    const from = process.env.EMAIL_PROBE_FROM?.trim() || `verify@${helo}`;
     const random = `zz${randomBytes(6).toString('hex')}@${domain}`;
 
+    let chosenHost = publicHosts[0];
     for (let i = 0; i < emails.length; i += PROBE_CHUNK) {
       const chunk = emails.slice(i, i + PROBE_CHUNK);
-      const res = await smtpProbeDetailed({
+      let res = await smtpProbeDetailed({
         host: chosenHost,
         helo,
         from,
         rcpts: [...chunk, random],
         timeoutMs: 9000,
       });
+
+      // On the first chunk, fail over to backup MX hosts if primary timed out / greylisted (skip pointless retry on Spamhaus IP blocks).
+      if (i === 0 && res.every((o) => o.outcome === 'unknown')) {
+        const firstBlock = res.find((o) => o.blockReason)?.blockReason ?? null;
+        if (firstBlock !== 'ip_policy') {
+          for (const altHost of publicHosts.slice(1)) {
+            const altRes = await smtpProbeDetailed({
+              host: altHost,
+              helo,
+              from,
+              rcpts: [...chunk, random],
+              timeoutMs: 7500,
+            });
+            const altAnswered = altRes.some((o) => o.outcome !== 'unknown');
+            const altHasDiag = altRes.some((o) => o.code > 0);
+            if (altAnswered || (altHasDiag && !res.some((o) => o.code > 0))) {
+              res = altRes;
+              chosenHost = altHost;
+              if (altAnswered) break;
+            }
+          }
+        }
+      }
+
       const randomEntry = res[res.length - 1];
+      result.mxHost = chosenHost;
+      if (i === 0 && randomEntry) {
+        result.controlProbe = {
+          email: random,
+          code: randomEntry.code || null,
+          result: randomEntry.outcome,
+          diagnostic: summarizeSmtpDiagnostic(randomEntry.code, randomEntry.text),
+        };
+      }
       const serverCheckedUser =
         randomEntry.outcome === 'rejected' || randomEntry.outcome === 'accepted';
-      if (!serverCheckedUser && res.every((o) => o.outcome === 'unknown')) break;
+      const anyTargetDecided = chunk.some((_, idx) => res[idx].outcome === 'accepted' || res[idx].outcome === 'rejected');
+      const diagEntry = res.find((o) => o.code > 0) ?? null;
+      if (diagEntry) {
+        result.lastCode = diagEntry.code;
+        result.lastDiagnostic = summarizeSmtpDiagnostic(diagEntry.code, diagEntry.text);
+        result.blockedReason = diagEntry.blockReason ?? result.blockedReason;
+      }
+
+      if (!serverCheckedUser && !anyTargetDecided && res.every((o) => o.outcome === 'unknown')) {
+        chunk.forEach((e, idx) => {
+          const entry = res[idx];
+          diagnostics.set(e, {
+            code: entry.code || null,
+            diagnostic: summarizeSmtpDiagnostic(entry.code, entry.text),
+            mailboxFull: false,
+            blockReason: entry.blockReason ?? null,
+          });
+        });
+        break;
+      }
 
       result.available = true;
       if (randomEntry.outcome === 'accepted') result.catchAll = true;
@@ -226,6 +310,12 @@ export class EmailToolsService {
 
       chunk.forEach((e, idx) => {
         const entry = res[idx];
+        diagnostics.set(e, {
+          code: entry.code || null,
+          diagnostic: summarizeSmtpDiagnostic(entry.code, entry.text),
+          mailboxFull: Boolean(entry.mailboxFull),
+          blockReason: entry.blockReason ?? null,
+        });
         if (entry.outcome === 'accepted' || entry.outcome === 'rejected') {
           outcomes.set(e, entry.outcome);
         } else if (entry.policyRejected && randomEntry.outcome === 'rejected') {
@@ -246,17 +336,45 @@ export class EmailToolsService {
   async verifyEmail(raw: string): Promise<EmailVerifyResultDto> {
     const parsed = parseEmail(raw);
     if (!parsed) return invalidSyntaxResult(raw);
-    const mail = await this.getMailInfo(parsed.domain);
+    const [mail, auth] = await Promise.all([this.getMailInfo(parsed.domain), this.getDomainAuth(parsed.domain)]);
     let smtp: SmtpOutcome | 'skipped' = 'skipped';
     let catchAll: boolean | null = null;
     let policyAfterUserCheck = false;
+    let mailboxFull = false;
+    let smtpCode: number | null = null;
+    let smtpDiagnostic: string | null = null;
+    let blockedReason: SmtpBlockReason = null;
+    let mxHost: string | null = null;
+    let controlProbe: ProbeResult['controlProbe'] = null;
+
     if (mail.hasMail && this.probeEnabled()) {
       const probe = await this.probeAddresses(parsed.domain, mail, [parsed.email]);
       smtp = probe.outcomes.get(parsed.email) ?? 'unknown';
       catchAll = probe.catchAll;
       policyAfterUserCheck = probe.policyAfterUserCheck;
+      mxHost = probe.mxHost;
+      controlProbe = probe.controlProbe;
+      const diag = probe.diagnostics.get(parsed.email);
+      mailboxFull = Boolean(diag?.mailboxFull);
+      smtpCode = diag?.code ?? probe.lastCode;
+      smtpDiagnostic = diag?.diagnostic ?? probe.lastDiagnostic;
+      blockedReason = smtp === 'unknown' ? (diag?.blockReason ?? probe.blockedReason) : null;
     }
-    const result = buildVerifyResult({ parsed, mail, smtp, catchAll });
+
+    const result = buildVerifyResult({
+      parsed,
+      mail,
+      auth,
+      smtp,
+      catchAll,
+      mailboxFull,
+      smtpCode,
+      smtpDiagnostic,
+      blockedReason,
+    });
+    if (mxHost) result.mxHost = mxHost;
+    if (controlProbe) result.controlProbe = controlProbe;
+
     if (policyAfterUserCheck && result.status === 'valid') {
       result.reasons = [
         'Mail server confirmed this mailbox exists (non-existent addresses on this server return 5.1.1 User does not exist).',
@@ -264,8 +382,21 @@ export class EmailToolsService {
       ];
     }
 
-    // Catch-all domain: the server says yes to everything, so look for public evidence that this mailbox is real.
-    if (result.status === 'risky' && result.checks.catchAll && result.checks.smtp === 'accepted' && !result.checks.disposable && !result.suggestion) {
+    // Add concise SPF/DMARC domain-health signal to reasons when available.
+    if (mail.hasMail && auth.spf === true && auth.dmarc === true) {
+      result.reasons.push(`Domain mail authentication is configured (SPF + DMARC${auth.dmarcPolicy ? ` p=${auth.dmarcPolicy}` : ''}).`);
+    }
+
+    // Public company website evidence: check BOTH catch-all domains AND company domains where SMTP was blocked (e.g. Zoho/Outlook IP policy).
+    const shouldCheckSiteEvidence =
+      mail.hasMail &&
+      !result.checks.disposable &&
+      !result.suggestion &&
+      !result.checks.freeProvider &&
+      ((result.status === 'risky' && result.checks.catchAll && result.checks.smtp === 'accepted') ||
+        result.checks.smtp === 'unknown');
+
+    if (shouldCheckSiteEvidence) {
       try {
         const site = await this.siteSnapshot(parsed.domain);
         const ev = matchSiteEvidence(parsed.email, { emails: site.emails.map(([e]) => e), people: site.people });
@@ -273,26 +404,61 @@ export class EmailToolsService {
           result.deliverable = 'likely';
           result.verdict =
             ev.kind === 'listed'
-              ? 'Very likely delivered: this exact address is published by the company, and its mail server accepts it.'
-              : "Likely delivered: the mail server accepts it and the address matches a team member listed on the company's website. The domain accepts every address (catch-all), so the mailbox itself cannot be confirmed directly.";
+              ? result.checks.catchAll
+                ? 'Very likely delivered: this exact address is published by the company, and its mail server accepts it.'
+                : 'Very likely exists: this exact address is published on the company website and the domain has an active mail server.'
+              : result.checks.catchAll
+                ? "Likely delivered: the mail server accepts it and the address matches a team member listed on the company's website. The domain accepts every address (catch-all), so the mailbox itself cannot be confirmed directly."
+                : "Likely real: the address matches a team member listed on the company's website, though direct SMTP probing was blocked.";
           result.evidence = [ev.detail];
-          result.confidence = ev.kind === 'listed' ? 0.92 : 0.8;
+          result.confidence = Math.max(result.confidence ?? 0, ev.kind === 'listed' ? 0.92 : 0.8);
         }
       } catch (err) {
         this.logger.warn(`Site evidence lookup failed for ${parsed.domain}: ${(err as Error).message}`);
       }
     }
 
-    if (result.status === 'unknown' && mail.hasMail && emailApiConfigured()) {
+    // Optional third-party / self-hosted Reacher verification when direct SMTP could not confirm the mailbox.
+    const shouldCallApi =
+      mail.hasMail &&
+      emailApiConfigured() &&
+      (result.status === 'unknown' ||
+        (result.status === 'risky' && result.checks.smtp === 'unknown') ||
+        (result.status === 'risky' && result.checks.catchAll && !result.evidence?.length));
+
+    if (shouldCallApi) {
       const api = await verifyWithApi(parsed.email);
       if (api && api.status !== 'unknown') {
         result.status = api.status;
         result.verifiedBy = 'api';
+        result.blockedReason = null;
         if (api.catchAll !== null) result.checks.catchAll = api.catchAll;
-        result.reasons = [api.detail, ...result.reasons.filter((r) => !/could not be confirmed|cannot be confirmed/.test(r))];
+        result.confidence = api.status === 'valid' ? 0.98 : api.status === 'invalid' ? 0 : result.confidence;
+        result.reasons = [api.detail, ...result.reasons.filter((r) => !/could not be confirmed|cannot be confirmed|blocked probing/.test(r))];
         applyVerdict(result);
       }
     }
+
+    // Positive-only Gravatar check when still inconclusive (never treats a 404 as invalid).
+    if (
+      process.env.EMAIL_CHECK_GRAVATAR !== 'false' &&
+      mail.hasMail &&
+      !result.checks.disposable &&
+      !result.suggestion &&
+      result.verifiedBy === 'builtin' &&
+      result.deliverable === 'unsure' &&
+      result.checks.smtp === 'unknown'
+    ) {
+      const hasGravatar = await checkGravatarExists(parsed.email);
+      if (hasGravatar) {
+        result.deliverable = 'likely';
+        result.confidence = Math.max(result.confidence ?? 0, 0.75);
+        result.evidence = [...(result.evidence ?? []), 'A public Gravatar profile exists for this email address.'];
+        result.verdict =
+          'Likely real: a public Gravatar profile is linked to this address and its domain receives mail (direct SMTP probing was blocked).';
+      }
+    }
+
     return result;
   }
 
@@ -446,7 +612,9 @@ export class EmailToolsService {
     if (!probe.available) {
       notes.push(
         this.probeEnabled()
-          ? "Mailbox probing is unavailable (the mail server or this host's network blocks SMTP port 25), so addresses are shown unverified."
+          ? probe.blockedReason === 'ip_policy'
+            ? `Mailbox probing was blocked by the mail server's IP policy (${probe.lastDiagnostic || 'Spamhaus / dynamic IP'}), so addresses are shown unverified. Set REACHER_API_URL or a verification API key for exact mailbox checks.`
+            : "Mailbox probing is unavailable (the mail server or this host's network blocks SMTP port 25), so addresses are shown unverified."
           : 'Mailbox probing is disabled on this server, so addresses are shown unverified.',
       );
     }

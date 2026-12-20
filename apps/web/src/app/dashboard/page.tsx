@@ -1,5 +1,6 @@
 'use client';
 
+import { ProfileStrengthCard } from '@/components/career-widgets';
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -143,6 +144,8 @@ function OverviewContent() {
           </Link>
         </div>
       </div>
+
+      <ProfileStrengthCard />
 
       <OnboardingWizard
         dismissed={onboardingDismissed}

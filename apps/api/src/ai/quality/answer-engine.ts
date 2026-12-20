@@ -49,13 +49,23 @@ export function classifyQuestion(q: QuestionInput): QuestionType {
   if (/\b(cover letter|covering letter|cover note|letter of (interest|motivation)|motivation letter)\b/.test(label)) return 'cover_letter';
   if (/\b(gender|race|ethnic|veteran|disabilit|pronoun|sexual orientation|hispanic|latino|lgbt|transgender)\b/.test(label)) return 'eeo';
   if (opts.length >= 2 && opts.length <= 4 && opts.some((o) => YES_NO_OPTION.test(o))) return 'yes_no';
-  if (/\b(salary|ctc|compensation|pay expectation|notice period|start date|earliest|when can you (start|join)|availability|available to start)\b/.test(label)) return 'logistics';
-  if (/\bhow many years\b|\byears of (?:relevant |total |work |professional )?experience\b|^number of /.test(label) || type === 'number') return 'numeric';
+  if (/\b(salary|ctc|compensation|pay expectation|package|stipend|notice period|start date|earliest|when can you (start|join)|availability|available to start)\b/.test(label)) return 'logistics';
+  if (/\b(any|have|with)\b.*\b(active\s+)?(backlogs?|arrears?)\b/.test(label) && type !== 'number' && type !== 'textarea') return 'yes_no';
+  if (/\b(currently studying|currently enrolled|currently employed|currently working|night shift|rotational shift|work in shifts)\b/.test(label) && type !== 'textarea') return 'yes_no';
+  if (
+    /\bhow many years\b|\byears of (?:relevant |total |work |professional )?experience\b|^number of /.test(label) ||
+    type === 'number' ||
+    (/\b(c?gpa|cumulative gpa|10th|ssc|matric|class\s*x\b|12th|hsc|intermediate|class\s*xii\b|active\s+backlogs?|arrears?|graduation year|passing year|year of passing)\b/.test(label) &&
+      type !== 'textarea' &&
+      !/\b(degree|college|university|institution|branch|stream|specialization|board|school name)\b/.test(label))
+  ) {
+    return 'numeric';
+  }
   if (/^(are|do|will|have|can|would|is|did) (you|your)\b/.test(label) && opts.length === 0 && type !== 'textarea') return 'yes_no';
-  if (/\b(first name|last name|full name|your name|email|phone|mobile|linkedin|github|portfolio|website|city|address|pincode|zip|postal|country|location)\b/.test(label) && type !== 'textarea')
+  if (/\b(first name|last name|full name|your name|email|phone|mobile|linkedin|github|portfolio|website|city|address|pincode|zip|postal|country|location|date of birth|dob|birth date)\b/.test(label) && type !== 'textarea')
     return 'identity';
   if (/\bwhy\b.*\b(us|this (company|role|position|job|team)|want to (join|work)|interested|apply|our)\b|what (attracts|excites|interests|draws) you|why are you (a good )?fit/.test(label)) return 'motivation';
-  if (/\b(tell (us|me) about a time|describe a (time|situation|project|challenge)|give (us )?an example|biggest challenge|conflict|failure|mistake you|situation where|proudest)\b/.test(label)) return 'behavioral';
+  if (/\b(tell (us|me) about a time|describe (?:a |your )?(time|situation|project|challenge)|give (us )?an example|biggest challenge|conflict|failure|mistake you|situation where|proudest)\b/.test(label)) return 'behavioral';
   if (/\b(strengths?|weakness(es)?|greatest|areas? (of|for) improvement)\b/.test(label)) return 'strengths';
   if (/\b(experience (with|in)|proficien|familiar|tell us about your (experience|background|skills)|technical skills|tech stack)\b/.test(label)) return 'technical';
   if (type === 'textarea' || (q.maxLength ?? 0) > 200) return 'open_ended';
@@ -82,16 +92,106 @@ export interface StructuredAnswer {
   missing?: string;
 }
 
-/** Answers screening questions from structured profile data. Never guesses: missing data -> `missing`. */
+const formatCleanNumber = (n: number): string => String(Math.round(n * 100) / 100).replace(/\.00?$/, '');
+
+function parseCgpaFromEducationGrade(grade?: string | null): number | null {
+  if (!grade) return null;
+  const g = grade.trim();
+  if (!g || /%|\/\s*4(?:\.0)?\b/.test(g)) return null;
+  const m = g.match(/(\d+(?:\.\d{1,2})?)\s*(?:\/\s*10(?:\.0)?|cgpa|gpa)?/i);
+  if (!m) return null;
+  const v = Number(m[1]);
+  if (!Number.isFinite(v) || v <= 0 || v > 10) return null;
+  return /cgpa|gpa|\/\s*10/i.test(g) || v <= 10 ? v : null;
+}
+
+function parseYearFromDate(d?: string | null): number | null {
+  if (!d) return null;
+  const m = d.match(/\b(19\d{2}|20\d{2})\b/);
+  return m ? Number(m[1]) : null;
+}
+
+function parseSalaryRange(raw?: string | null): { min: number; max: number; unit: 'LPA' | 'INR' | 'UNKNOWN' } | null {
+  if (!raw) return null;
+  const s = raw.replace(/,/g, '').trim();
+  const isLpa = /\b(lpa|lakhs?|lacs?)\b/i.test(s);
+  const isInr = /\b(inr|rs\.?|rupees)\b|₹/i.test(s);
+  const nums = [...s.matchAll(/(\d+(?:\.\d+)?)/g)].map((m) => Number(m[1])).filter((n) => Number.isFinite(n) && n > 0);
+  if (!nums.length) return null;
+  const min = nums[0];
+  const max = nums.length >= 2 ? nums[1] : nums[0];
+  if (isLpa) return { min, max, unit: 'LPA' };
+  if (isInr || min >= 100000) return { min, max, unit: 'INR' };
+  return { min, max, unit: 'UNKNOWN' };
+}
+
+function formatSalaryForQuestion(
+  q: QuestionInput,
+  sc: NonNullable<CandidatePreferences['screening']>,
+  expectedSalary?: string | null,
+): string | null {
+  const label = (q.label || '').toLowerCase();
+  const wantsLpa = /\b(lpa|lakhs?|lacs?)\b/i.test(label);
+  const wantsInr = /\b(in\s*inr|inr|rupees|rs\.?|₹|annual\s*ctc\s*in\s*(?:inr|rupees))\b/i.test(label);
+  const isNumberField = (q.fieldType || '').toLowerCase() === 'number';
+  const hasOpts = Boolean(q.options?.length);
+
+  if (sc.salaryMin != null || sc.salaryMax != null) {
+    const cur = (sc.salaryCurrency || '').toUpperCase();
+    const isInrCur = cur === 'INR' || (!cur && (sc.salaryMin ?? sc.salaryMax ?? 0) >= 100000);
+    if (wantsLpa && isInrCur) {
+      const lo = sc.salaryMin != null ? sc.salaryMin / 100000 : null;
+      const hi = sc.salaryMax != null ? sc.salaryMax / 100000 : null;
+      if (isNumberField) return formatCleanNumber(lo ?? hi ?? 0);
+      const val = lo != null && hi != null && lo !== hi ? `${formatCleanNumber(lo)}-${formatCleanNumber(hi)} LPA` : `${formatCleanNumber(lo ?? hi ?? 0)} LPA`;
+      return hasOpts ? validateOption(val, q.options) ?? val : val;
+    }
+    if (isNumberField) return String(Math.round(sc.salaryMin ?? sc.salaryMax ?? 0));
+    const curPrefix = sc.salaryCurrency ? `${sc.salaryCurrency} ` : '';
+    const range = sc.salaryMin != null && sc.salaryMax != null ? `${curPrefix}${sc.salaryMin}-${sc.salaryMax}` : `${curPrefix}${sc.salaryMin ?? sc.salaryMax}`;
+    return hasOpts ? validateOption(range, q.options) ?? range : range;
+  }
+
+  if (!expectedSalary) return null;
+  const parsed = parseSalaryRange(expectedSalary);
+  if (parsed && wantsInr && !wantsLpa && parsed.unit === 'LPA') {
+    const lo = Math.round(parsed.min * 100000);
+    const hi = Math.round(parsed.max * 100000);
+    if (isNumberField) return String(lo);
+    const val = lo !== hi ? `${lo}-${hi}` : String(lo);
+    return hasOpts ? validateOption(val, q.options) ?? val : val;
+  }
+  if (parsed && wantsLpa && parsed.unit === 'INR') {
+    const lo = parsed.min / 100000;
+    const hi = parsed.max / 100000;
+    if (isNumberField) return formatCleanNumber(lo);
+    const val = lo !== hi ? `${formatCleanNumber(lo)}-${formatCleanNumber(hi)} LPA` : `${formatCleanNumber(lo)} LPA`;
+    return hasOpts ? validateOption(val, q.options) ?? val : val;
+  }
+  if (isNumberField && parsed) return formatCleanNumber(parsed.min);
+  return hasOpts ? validateOption(expectedSalary, q.options) ?? expectedSalary : expectedSalary;
+}
+
+/** Answers screening, logistics, and India academic questions from structured profile data. Never guesses: missing data -> `missing`. */
 export function resolveStructured(
   type: QuestionType,
   q: QuestionInput,
-  profile: Pick<CandidateProfileDto, 'expectedSalary' | 'noticePeriod' | 'experienceYears' | 'preferences'>,
+  profile: Pick<CandidateProfileDto, 'expectedSalary' | 'noticePeriod' | 'experienceYears' | 'preferences'> & {
+    educations?: CandidateProfileDto['educations'];
+    experiences?: CandidateProfileDto['experiences'];
+  },
 ): StructuredAnswer | null {
   const label = (q.label || '').toLowerCase();
   const prefs: CandidatePreferences = profile.preferences ?? {};
   const sc = prefs.screening ?? {};
+  const academics = prefs.academics ?? {};
+  const edu = profile.educations?.[0];
   const opts = q.options ?? [];
+  const finishOption = (raw: string, missingLabel: string): StructuredAnswer => {
+    if (!opts.length) return { answer: raw, source: 'structured' };
+    const matched = validateOption(raw, opts);
+    return matched ? { answer: matched, source: 'structured' } : { answer: null, source: 'missing', missing: missingLabel };
+  };
   const yn = (val: 'yes' | 'no' | undefined, what: string): StructuredAnswer => {
     if (!val) return { answer: null, source: 'missing', missing: what };
     if (opts.length) {
@@ -107,6 +207,14 @@ export function resolveStructured(
     return decline ? { answer: decline, source: 'structured' } : { answer: null, source: 'missing', missing: 'EEO question: answer it yourself' };
   }
 
+  // Never guess personal DOB or shift willingness.
+  if (/\b(date of birth|dob|birth date)\b/.test(label)) {
+    return { answer: null, source: 'missing', missing: 'date of birth' };
+  }
+  if (/\b(night shift|rotational shift|work in shifts|shift preference)\b/.test(label)) {
+    return { answer: null, source: 'missing', missing: 'shift preference' };
+  }
+
   if (type === 'yes_no' || type === 'identity') {
     if (/sponsor/.test(label)) return yn(sc.requiresSponsorship, 'visa sponsorship requirement');
     if (/(authori[sz]ed|legally (eligible|allowed)|right to work|eligible to work|work authori)/.test(label)) return yn(sc.authorizedToWork, 'work authorization');
@@ -120,28 +228,97 @@ export function resolveStructured(
         (wantsRemote && (sc.remotePreference === 'remote' || sc.remotePreference === 'hybrid'));
       return yn(ok ? 'yes' : 'no', 'work mode preference');
     }
+    if (/\b(currently studying|currently enrolled)\b/.test(label)) {
+      const batchYear = academics.batchYear ?? parseYearFromDate(edu?.endDate);
+      const currentYear = new Date().getFullYear();
+      if (batchYear != null && batchYear > currentYear) return yn('yes', 'currently studying status');
+      if (batchYear != null && batchYear < currentYear) return yn('no', 'currently studying status');
+      return { answer: null, source: 'missing', missing: 'currently studying status' };
+    }
+    if (/\b(currently employed|currently working)\b/.test(label)) {
+      if (profile.experiences?.length) {
+        const current = profile.experiences.some((e) => e.isCurrent || /\b(present|current|till\s*date)\b/i.test(e.endDate || ''));
+        return yn(current ? 'yes' : 'no', 'current employment status');
+      }
+      return { answer: null, source: 'missing', missing: 'current employment status' };
+    }
+    if (/\b(backlogs?|arrears?)\b/.test(label)) {
+      if (academics.activeBacklogs == null) return { answer: null, source: 'missing', missing: 'active backlogs' };
+      return yn(academics.activeBacklogs > 0 ? 'yes' : 'no', 'active backlogs');
+    }
+  }
+
+  // India academic fields (profile.preferences.academics with safe fallback to educations[0]).
+  if (/\b(backlogs?|arrears?)\b/.test(label)) {
+    if (academics.activeBacklogs == null) return { answer: null, source: 'missing', missing: 'active backlogs' };
+    const n = academics.activeBacklogs;
+    if (opts.length && n === 0) {
+      const noneOpt = pick(opts, /^\s*(0|none|nil|no(\s+active)?\s*(backlogs?|arrears?)?|zero)\s*$/i, /^\s*no\b/i);
+      if (noneOpt) return { answer: noneOpt, source: 'structured' };
+    }
+    return finishOption(String(n), 'active backlogs');
+  }
+  if (/\b(c?gpa|cumulative gpa)\b/.test(label) && !/\bsgpa\b/.test(label)) {
+    const cgpa = academics.cgpa ?? parseCgpaFromEducationGrade(edu?.grade);
+    return cgpa != null ? finishOption(formatCleanNumber(cgpa), 'CGPA') : { answer: null, source: 'missing', missing: 'CGPA' };
+  }
+  if (/\b(10th|ssc|matric|class\s*x\b)\b/.test(label) && !/\b(board|school|year|passing)\b/.test(label)) {
+    return academics.tenthPercent != null ? finishOption(formatCleanNumber(academics.tenthPercent), '10th percentage') : { answer: null, source: 'missing', missing: '10th percentage' };
+  }
+  if (/\b(12th|hsc|intermediate|class\s*xii\b)\b/.test(label) && !/\b(board|school|year|passing)\b/.test(label)) {
+    return academics.twelfthPercent != null ? finishOption(formatCleanNumber(academics.twelfthPercent), '12th percentage') : { answer: null, source: 'missing', missing: '12th percentage' };
+  }
+  if (/\b(graduation year|passing year|year of passing|batch year|batch)\b/.test(label)) {
+    const yr = academics.batchYear ?? parseYearFromDate(edu?.endDate);
+    return yr != null ? finishOption(String(yr), 'graduation year') : { answer: null, source: 'missing', missing: 'graduation year' };
+  }
+  if (type === 'identity' || type === 'numeric') {
+    if (/\b(highest\s+)?(degree|qualification)\b/.test(label) && !/\b(college|university|institution|branch|stream|year|cgpa|gpa|%)\b/.test(label)) {
+      const deg = academics.degree?.trim() || edu?.degree?.trim();
+      if (deg) return finishOption(deg, 'degree');
+    }
+    if (/\b(branch|stream|specialization|specialisation|field of study|major)\b/.test(label)) {
+      const branch = academics.branch?.trim() || edu?.fieldOfStudy?.trim();
+      if (branch) return finishOption(branch, 'branch / field of study');
+    }
+    if (/\b(college|university|institution)\b/.test(label) && !/\b(degree|branch|stream|batch|year|cgpa|gpa|%)\b/.test(label)) {
+      const inst = edu?.institution?.trim();
+      if (inst) return finishOption(inst, 'college / university');
+    }
   }
 
   if (type === 'logistics') {
-    if (/notice/.test(label)) return profile.noticePeriod ? { answer: profile.noticePeriod, source: 'structured' } : { answer: null, source: 'missing', missing: 'notice period' };
-    if (/(start date|earliest|when can you (start|join)|available to start|availability)/.test(label))
-      return sc.earliestStartDate
-        ? { answer: sc.earliestStartDate, source: 'structured' }
-        : profile.noticePeriod
-          ? { answer: `After my notice period (${profile.noticePeriod})`, source: 'structured' }
-          : { answer: null, source: 'missing', missing: 'earliest start date' };
-    if (/(salary|ctc|compensation|pay)/.test(label)) {
-      if (sc.salaryMin != null || sc.salaryMax != null) {
-        const cur = sc.salaryCurrency ? `${sc.salaryCurrency} ` : '';
-        const range = sc.salaryMin != null && sc.salaryMax != null ? `${cur}${sc.salaryMin}-${sc.salaryMax}` : `${cur}${sc.salaryMin ?? sc.salaryMax}`;
-        return { answer: range, source: 'structured' };
+    if (/notice/.test(label)) {
+      return profile.noticePeriod ? finishOption(profile.noticePeriod, 'notice period') : { answer: null, source: 'missing', missing: 'notice period' };
+    }
+    if (/(start date|earliest|when can you (start|join)|available to start|availability)/.test(label)) {
+      if (sc.earliestStartDate) return finishOption(sc.earliestStartDate, 'earliest start date');
+      if (profile.noticePeriod) {
+        if (opts.length) {
+          const matched = validateOption(profile.noticePeriod, opts);
+          if (matched) return { answer: matched, source: 'structured' };
+        }
+        return { answer: `After my notice period (${profile.noticePeriod})`, source: 'structured' };
       }
-      return profile.expectedSalary ? { answer: profile.expectedSalary, source: 'structured' } : { answer: null, source: 'missing', missing: 'expected salary' };
+      return { answer: null, source: 'missing', missing: 'earliest start date' };
+    }
+    if (/\b(current|present|existing|last\s*drawn)\b.*\b(salary|ctc|compensation|package|pay)\b/.test(label) && !/\bexpected\b/.test(label)) {
+      return { answer: null, source: 'missing', missing: 'current salary / CTC' };
+    }
+    if (/(salary|ctc|compensation|pay|package)/.test(label)) {
+      const formatted = formatSalaryForQuestion(q, sc, profile.expectedSalary);
+      return formatted ? { answer: formatted, source: 'structured' } : { answer: null, source: 'missing', missing: 'expected salary' };
     }
   }
 
   if (type === 'numeric' && /years/.test(label) && !/(internship)/.test(label)) {
-    return profile.experienceYears != null ? { answer: String(Math.round(profile.experienceYears * 10) / 10).replace(/\.0$/, ''), source: 'structured' } : { answer: null, source: 'missing', missing: 'years of experience' };
+    if (profile.experienceYears == null) return { answer: null, source: 'missing', missing: 'years of experience' };
+    const yrs = formatCleanNumber(profile.experienceYears);
+    if (opts.length) {
+      const matched = validateOption(yrs, opts);
+      return matched ? { answer: matched, source: 'structured' } : { answer: null, source: 'missing', missing: 'years of experience' };
+    }
+    return { answer: yrs, source: 'structured' };
   }
   return null;
 }
@@ -374,12 +551,121 @@ export async function answerQuestion(q: QuestionInput, ctx: AnswerContext): Prom
   };
 }
 
-/** Validates a value chosen for a field with options: must be one of the options (case-insensitive) or null. */
+function parseNoticeDays(raw: string): number | null {
+  const s = raw.trim().toLowerCase();
+  if (!s) return null;
+  if (/\b(immediate|immediately|now|asap|available\s+now|zero)\b/.test(s)) return 0;
+  const monthMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b/);
+  if (monthMatch) return Number(monthMatch[1]) * 30;
+  const weekMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:weeks?|wks?)\b/);
+  if (weekMatch) return Number(weekMatch[1]) * 7;
+  const dayMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:days?|d\b)/);
+  if (dayMatch) return Number(dayMatch[1]);
+  return null;
+}
+
+function optionMatchesNumber(option: string, n: number, unitScale: 'raw' | 'days' = 'raw'): boolean {
+  const s = option.replace(/,/g, '').trim().toLowerCase();
+  if (!s) return false;
+  const scale = (v: number, ctx: string): number => {
+    if (unitScale !== 'days') return v;
+    if (/\b(months?|mos?)\b/.test(ctx)) return v * 30;
+    if (/\b(weeks?|wks?)\b/.test(ctx)) return v * 7;
+    return v;
+  };
+  // Range: "0-1", "0 to 1", "2–4 years", "15 - 30 days", "8.0 - 9.0"
+  const range = s.match(/(\d+(?:\.\d+)?)\s*(%|months?|mos?|weeks?|wks?|days?|years?|yrs?|lpa)?\s*(?:-|–|—|\bto\b)\s*(\d+(?:\.\d+)?)\s*(%|months?|mos?|weeks?|wks?|days?|years?|yrs?|lpa)?/i);
+  if (range) {
+    const rightUnit = range[4] || s;
+    const leftUnit = range[2] || rightUnit;
+    const lo = scale(Number(range[1]), leftUnit);
+    const hi = scale(Number(range[3]), rightUnit);
+    if (Number.isFinite(lo) && Number.isFinite(hi)) return n >= lo && n <= hi;
+  }
+  // Upper bound: "< 1", "<= 15 days", "less than 1 year", "below 6.0", "under 2", "15 days or less", "up to 15 days"
+  const upper = s.match(/(?:<=?|less\s+than|below|under|up\s*to)\s*(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?|%|lpa)?/i);
+  if (upper) {
+    const bound = scale(Number(upper[1]), upper[2] || s);
+    return /^<(?!=)|less\s+than|below|under/i.test(upper[0]) ? n < bound : n <= bound;
+  }
+  const orLess = s.match(/(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?)?\s*or\s*(?:less|fewer|under)/i);
+  if (orLess) return n <= scale(Number(orLess[1]), orLess[2] || s);
+
+  // Lower bound: "5+", ">= 7.5", "> 7", "above 7", "more than 3", "at least 2"
+  const lower = s.match(/(?:>=?|above|more\s+than|over|at\s+least)\s*(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?|%|lpa)?/i);
+  if (lower) {
+    const bound = scale(Number(lower[1]), lower[2] || s);
+    return /^>(?!=)|above|more\s+than|over/i.test(lower[0]) ? n > bound : n >= bound;
+  }
+  const plus = s.match(/(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?|%|lpa)?\s*(?:\+|and\s+above|or\s+more)/i);
+  if (plus) return n >= scale(Number(plus[1]), plus[2] || s);
+
+  // Exact single value with matching unit or percent (e.g. "92%" matches 92, "1 month" matches 30 days)
+  const exact = s.match(/^\s*(\d+(?:\.\d+)?)\s*(%|months?|mos?|weeks?|wks?|days?|years?|yrs?|lpa)?\s*$/i);
+  if (exact) {
+    const target = scale(Number(exact[1]), exact[2] || '');
+    return Math.abs(n - target) < 1e-6;
+  }
+  return false;
+}
+
+const DEGREE_EQUIV: Array<[RegExp, RegExp]> = [
+  [/^(b\.?\s*tech|b\.?\s*e\.?|bachelor of technology|bachelor of engineering)\b/i, /\b(b\.?\s*tech|b\.?\s*e\.?|bachelor of technology|bachelor of engineering)\b/i],
+  [/^(m\.?\s*tech|m\.?\s*e\.?|master of technology|master of engineering)\b/i, /\b(m\.?\s*tech|m\.?\s*e\.?|master of technology|master of engineering)\b/i],
+  [/^(mca|master of computer applications?)\b/i, /\b(mca|master of computer applications?)\b/i],
+  [/^(bca|bachelor of computer applications?)\b/i, /\b(bca|bachelor of computer applications?)\b/i],
+  [/^(b\.?\s*sc|bachelor of science)\b/i, /\b(b\.?\s*sc|bachelor of science)\b/i],
+  [/^(m\.?\s*sc|master of science)\b/i, /\b(m\.?\s*sc|master of science)\b/i],
+  [/^(mba|master of business administration)\b/i, /\b(mba|master of business administration)\b/i],
+];
+
+/** Validates a value chosen for a field with options: exact, case-insensitive, or safe numeric/notice/fresher/degree equivalence; else null. */
 export function validateOption(value: string | null | undefined, options?: string[]): string | null {
   if (value == null || value === '') return null;
   if (!options?.length) return value;
   const exact = options.find((o) => o === value);
   if (exact) return exact;
-  const ci = options.find((o) => o.trim().toLowerCase() === String(value).trim().toLowerCase());
-  return ci ?? null;
+  const norm = String(value).trim().toLowerCase();
+  const ci = options.find((o) => o.trim().toLowerCase() === norm);
+  if (ci) return ci;
+
+  // Notice period equivalence ("Immediate", "0 days", "30 days" <-> "1 month" / "15-30 days" / "0-15 days").
+  const noticeDays = parseNoticeDays(norm);
+  const looksLikeNoticeList = options.some((o) => /\b(immediate|immediately|day|days|week|weeks|month|months|serving)\b/i.test(o));
+  if (noticeDays != null && looksLikeNoticeList) {
+    if (noticeDays === 0) {
+      const imm = options.find((o) => /\b(immediate|immediately|available\s+now|zero\s+days?|0\s*days?)\b/i.test(o));
+      if (imm) return imm;
+    }
+    const dayHit = options.find((o) => optionMatchesNumber(o, noticeDays, 'days'));
+    if (dayHit) return dayHit;
+  }
+
+  // Degree equivalence ("B.Tech" <-> "B.Tech / B.E." / "Bachelor of Technology").
+  for (const [valRe, optRe] of DEGREE_EQUIV) {
+    if (valRe.test(norm)) {
+      const degHit = options.find((o) => optRe.test(o));
+      if (degHit) return degHit;
+    }
+  }
+
+  // Plain numeric or "<n> years" / "<n> LPA" matching against bands ("0" -> "Fresher" / "0-1 years", "8.5" -> "7.5 - 9.0", "92" -> "90%+").
+  const isFresherWord = /\b(fresher|entry[- ]level|no\s+experience)\b/i.test(norm);
+  const numMatch = isFresherWord ? ['0', '0'] : norm.match(/^(\d+(?:\.\d+)?)(?:\s*(?:years?|yrs?|%|lpa|lakhs?|lacs?))?$/i);
+  if (numMatch) {
+    const n = Number(numMatch[1]);
+    if (Number.isFinite(n)) {
+      const looksLikeExpList = options.some((o) => /\b(fresher|entry[- ]level|year|years|yr|yrs|exp|experience)\b/i.test(o));
+      if (n === 0 && (looksLikeExpList || isFresherWord)) {
+        const fresh = options.find((o) => /\b(fresher|entry[- ]level|no\s+experience|less\s+than\s*1|under\s*1|<\s*1)\b/i.test(o));
+        if (fresh) return fresh;
+      }
+      if (!looksLikeNoticeList) {
+        const rangeHit = options.find((o) => optionMatchesNumber(o, n, 'raw'));
+        if (rangeHit) return rangeHit;
+      }
+    }
+  }
+
+  return null;
 }

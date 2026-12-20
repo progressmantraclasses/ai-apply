@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { I18nProvider } from '@/lib/i18n';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { UserSettingsDto, UserSummary } from '@applypilot/shared-types';
 import { apiFetch, clearStoredTokens, getStoredTokens, setStoredTokens } from '@/lib/api';
@@ -101,7 +102,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <QueryClientProvider client={queryClient}>
       <ThemeContext.Provider value={{ theme, toggleTheme }}>
         <AuthContext.Provider value={{ user, settings, isLoading, setSession, logout, refreshUser }}>
-          {children}
+          <I18nProvider>{children}</I18nProvider>
         </AuthContext.Provider>
       </ThemeContext.Provider>
     </QueryClientProvider>

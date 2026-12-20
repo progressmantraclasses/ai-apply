@@ -11,10 +11,15 @@ import { HttpExceptionFilter } from './common/http-exception.filter';
  * Shared NestJS bootstrap called by `src/main.ts` (local HTTP server and Vercel native NestJS).
  */
 export async function createNestApp(expressInstance?: Express): Promise<NestExpressApplication> {
-  const logger = new Logger('Bootstrap');
   const app = expressInstance
     ? await NestFactory.create<NestExpressApplication>(AppModule, new ExpressAdapter(expressInstance), { bufferLogs: false })
     : await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: false });
+  return configureNestApp(app);
+}
+
+/** Applies all middleware, CORS, prefix and Swagger setup to an already-created Nest app. */
+export function configureNestApp(app: NestExpressApplication): NestExpressApplication {
+  const logger = new Logger('Bootstrap');
 
   // Behind Vercel / nginx / cloud LB: real client IP (rate limiting) + graceful shutdown.
   app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 1));

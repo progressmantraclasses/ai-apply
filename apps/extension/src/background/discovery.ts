@@ -306,7 +306,17 @@ export async function runDiscovery(
   for (const raw of (req.customUrls ?? []).slice(0, 10)) {
     try {
       const u = new URL(raw);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') continue;
+      if (u.protocol !== 'https:' && (process.env.NODE_ENV === 'production' || u.protocol !== 'http:')) continue;
+      const host = u.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^127\.|^10\.|^192\.168\.|^169\.254\.|^0\.|^172\.(1[6-9]|2\d|3[0-1])\.|^\[::1\]$|^\[fc|^\[fd|^\[fe80:/i.test(host)
+      ) {
+        continue;
+      }
       // Generic board: accept any same-origin link that looks like a job/career/position URL.
       targets.push({
         id: `custom:${u.hostname}`,

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   ATSPlatform,
   AuthTokensResponse,
+  AutofillQuotaDto,
   AutomationMode,
   CandidateProfileDto,
   FillResult,
@@ -15,7 +16,15 @@ import type {
   UserSettingsDto,
   UserSummary,
 } from '@applypilot/shared-types';
-import { clearTokens, extensionApi, getTokens, saveTokens } from '../lib/api';
+import {
+  API_BASE,
+  clearTokens,
+  extensionApi,
+  extensionFetchRaw,
+  getTokens,
+  logoutSession,
+  saveTokens,
+} from '../lib/api';
 import { linkedInCall, linkedInTabId } from './linkedin-bridge';
 import { OutreachScreen, type ChatInfo, type ComposeOutcome } from './OutreachScreen';
 
@@ -67,6 +76,8 @@ export function App() {
   const [tailoring, setTailoring] = useState(false);
   const [tailorQuota, setTailorQuota] = useState<TailorQuotaDto | null>(null);
   const [tailorLimitHit, setTailorLimitHit] = useState(false);
+  const [autofillQuota, setAutofillQuota] = useState<AutofillQuotaDto | null>(null);
+  const [autofillLimitHit, setAutofillLimitHit] = useState(false);
   const [tailoredResult, setTailoredResult] = useState<{
     resume: ResumeDto;
     changes: Array<{ section: string; label: string; before: string; after: string }>;
@@ -94,18 +105,35 @@ export function App() {
   >([]);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+  const intentionalLogoutRef = useRef(false);
+
+  const tryPullWebSession = async (): Promise<boolean> => {
+    try {
+      const res = (await chrome.runtime.sendMessage({ type: 'TRY_PULL_WEB_SESSION' })) as
+        | { synced?: boolean }
+        | undefined;
+      return Boolean(res?.synced);
+    } catch {
+      return false;
+    }
+  };
 
   const loadWorkspace = async () => {
-    const [me, profs, resList, quota] = await Promise.all([
+    const [me, profs, resList, quota, afQuota] = await Promise.all([
       extensionApi<UserSummary & { settings?: UserSettingsDto }>('/auth/me'),
       extensionApi<CandidateProfileDto[]>('/profiles'),
       extensionApi<ResumeDto[]>('/resumes'),
       extensionApi<TailorQuotaDto>('/resumes/tailor-quota').catch(() => null),
+      extensionApi<AutofillQuotaDto>('/ai/autofill-quota').catch(() => null),
     ]);
     setUser(me);
     if (me.settings) setSettings(me.settings);
     if (quota) setTailorQuota(quota);
+    if (afQuota) setAutofillQuota(afQuota);
     setProfiles(profs);
     setResumes(resList);
     const defProfile = profs.find((p) => p.isDefault) ?? profs[0];
@@ -116,27 +144,134 @@ export function App() {
   };
 
   useEffect(() => {
+    let mounted = true;
     (async () => {
-      const { accessToken } = await getTokens();
-      if (!accessToken) {
+      try {
+        let { accessToken } = await getTokens();
+        if (!accessToken) {
+          const synced = await tryPullWebSession();
+          if (synced) accessToken = (await getTokens()).accessToken;
+        }
+        if (!accessToken) {
+          if (mounted) setScreen('LOGIN');
+          return;
+        }
+        try {
+          await loadWorkspace();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (/failed to fetch|networkerror|err_connection/i.test(msg)) {
+            setError(`Cannot connect to ApplyJobs API (${API_BASE}). Please check your connection and try again.`);
+            if (mounted) setScreen('LOGIN');
+            return;
+          }
+          await clearTokens().catch(() => undefined);
+          const recoveredFromWeb = await tryPullWebSession();
+          if (recoveredFromWeb) {
+            try {
+              await loadWorkspace();
+              return;
+            } catch {
+              await clearTokens().catch(() => undefined);
+            }
+          }
+          if (mounted) setScreen('LOGIN');
+        }
+      } finally {
+        if (mounted) setCheckingAuth(false);
+      }
+    })();
+
+    const jwtSub = (token?: unknown): string | null => {
+      if (typeof token !== 'string' || !token.includes('.')) return null;
+      try {
+        return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))?.sub ?? null;
+      } catch {
+        return null;
+      }
+    };
+
+    const onStorageChange = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ) => {
+      if (!mounted || areaName !== 'local' || !changes.accessToken) return;
+      const next = changes.accessToken.newValue as string | undefined;
+      const prev = changes.accessToken.oldValue as string | undefined;
+      if (!next) {
+        setUser(null);
         setScreen('LOGIN');
         return;
       }
-      try {
-        await loadWorkspace();
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (/failed to fetch|networkerror|err_connection/i.test(msg)) {
-          const apiBase = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
-          setError(`Cannot connect to ApplyJobs API (${apiBase}). Ensure the API server is reachable.`);
-        }
-        setScreen('LOGIN');
+      // Auto-sign in (or switch account) when Web Google Sign-In writes fresh tokens;
+      // ignore routine 15-minute accessToken refreshes for the same user.
+      if (!prev || jwtSub(next) !== jwtSub(prev)) {
+        setError(null);
+        setStatusLog('');
+        void loadWorkspace().catch(() => undefined);
       }
-    })();
+    };
+
+    chrome.storage?.onChanged?.addListener(onStorageChange);
+    return () => {
+      mounted = false;
+      chrome.storage?.onChanged?.removeListener(onStorageChange);
+    };
   }, []);
+
+  useEffect(() => {
+    if (screen !== 'LOGIN' || checkingAuth) return;
+    const syncOnFocus = () => {
+      if (intentionalLogoutRef.current) return;
+      void tryPullWebSession().then(async (synced) => {
+        if (!synced) return;
+        setError(null);
+        setStatusLog('');
+        await loadWorkspace().catch(() => undefined);
+      });
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncOnFocus();
+    };
+    window.addEventListener('focus', syncOnFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', syncOnFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [screen, checkingAuth]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onPointerDown = (event: MouseEvent | TouchEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setProfileMenuOpen(false);
+    };
+    const onWindowBlur = () => setProfileMenuOpen(false);
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [profileMenuOpen]);
+
+  const openWebFeature = (path: string) => {
+    setProfileMenuOpen(false);
+    void chrome.tabs.create({ url: `${WEB_URL}${path}` });
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    intentionalLogoutRef.current = false;
     setError(null);
     setBusy(true);
     try {
@@ -177,9 +312,9 @@ export function App() {
         skipAuth: true,
       });
       setOtpSent(true);
-      setOtpDevHint(res.devOtp ?? null);
+      setOtpDevHint(process.env.NODE_ENV !== 'production' ? (res.devOtp ?? null) : null);
       setStatusLog(
-        res.delivery === 'CONSOLE_DEV'
+        res.delivery !== 'SMTP' && res.delivery !== 'RESEND'
           ? `6-digit OTP generated for ${res.email}`
           : `6-digit OTP sent to ${res.email}. Check inbox, Promotions, or Spam.`,
       );
@@ -459,19 +594,16 @@ export function App() {
   const fetchResumePayload = async (selectedResume: ResumeDto | null): Promise<ResumeDto | null> => {
     if (!selectedResume) return null;
     try {
-      const { accessToken } = await getTokens();
-      const apiBase = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
-      const fileRes = await fetch(`${apiBase}/resumes/${selectedResume.id}/file`, {
-        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-      });
+      const fileRes = await extensionFetchRaw(`/resumes/${selectedResume.id}/file`);
       if (fileRes.ok) {
         const buf = await fileRes.arrayBuffer();
         const bytes = new Uint8Array(buf);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) {
-          binary += String.fromCharCode(bytes[i]);
+        const parts: string[] = [];
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+          parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
         }
-        return { ...selectedResume, fileBase64: btoa(binary) };
+        return { ...selectedResume, fileBase64: btoa(parts.join('')) };
       }
     } catch {
       // Fallback gracefully
@@ -609,6 +741,28 @@ export function App() {
     setBusy(true);
     setError(null);
     try {
+      // Gate free autofills server-side before opening/filling a new job (Pro/Max or BYOK = unlimited).
+      if (savedJob?.id) {
+        try {
+          const authz = await extensionApi<AutofillQuotaDto>('/ai/autofill/authorize', {
+            method: 'POST',
+            body: JSON.stringify({ jobId: savedJob.id }),
+          });
+          setAutofillQuota(authz);
+          setAutofillLimitHit(false);
+        } catch (qErr) {
+          const msg = qErr instanceof Error ? qErr.message : 'Free autofill limit reached.';
+          setAutofillLimitHit(true);
+          extensionApi<AutofillQuotaDto>(`/ai/autofill-quota?jobId=${encodeURIComponent(savedJob.id)}`)
+            .then((q) => setAutofillQuota(q))
+            .catch(() => undefined);
+          setError(msg);
+          setStatusLog('');
+          setBusy(false);
+          return;
+        }
+      }
+
       const resumePayload = await fetchResumePayload(selectedResume);
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) throw new Error('No active tab');
@@ -624,6 +778,23 @@ export function App() {
           selectedResume?.id,
         );
         rollingAnswers = mappedAnswers;
+
+        if (schema.hasCaptcha) {
+          if (!combinedFill) {
+            combinedFill = {
+              platform: inspected?.platform ?? 'UNKNOWN',
+              filledCount: 0,
+              totalFields: schema.fields.length,
+              details: [],
+              missingFields: [],
+              warnings: [],
+            };
+          }
+          combinedFill.warnings.push(
+            'CAPTCHA / verification detected — please complete it yourself in the tab before continuing.',
+          );
+          break;
+        }
 
         if (schema.fields.length === 0 && step === 1) {
           throw new Error('No active form or Easy Apply modal found on this page. Click Apply/Easy Apply first.');
@@ -729,6 +900,18 @@ export function App() {
       }
 
       if (combinedFill && combinedFill.filledCount > 0) {
+        if (savedJob?.id) {
+          void extensionApi<AutofillQuotaDto>('/ai/autofill/record', {
+            method: 'POST',
+            body: JSON.stringify({
+              jobId: savedJob.id,
+              platform: inspected?.platform ?? 'UNKNOWN',
+              filledCount: combinedFill.filledCount,
+            }),
+          })
+            .then((q) => setAutofillQuota(q))
+            .catch(() => undefined);
+        }
         void extensionApi('/jobs/record-extension-fill', {
           method: 'POST',
           body: JSON.stringify({
@@ -760,21 +943,24 @@ export function App() {
 
   const downloadResumeById = async (resumeId: string, fileName: string) => {
     try {
-      const { accessToken } = await getTokens();
-      const apiBase = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
-      const res = await fetch(`${apiBase}/resumes/${resumeId}/file?download=1`, {
-        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-      });
+      const res = await extensionFetchRaw(`/resumes/${encodeURIComponent(resumeId)}/file?download=1`);
       if (!res.ok) throw new Error('Could not download resume PDF');
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('pdf') && !ct.includes('wordprocessingml') && !ct.includes('octet-stream')) {
+        throw new Error('Unexpected file type returned for resume download');
+      }
+      const len = Number(res.headers.get('content-length') || 0);
+      if (len > 10 * 1024 * 1024) throw new Error('Resume file exceeds 10MB safety limit');
       const blob = await res.blob();
+      if (blob.size > 10 * 1024 * 1024) throw new Error('Resume file exceeds 10MB safety limit');
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = fileName;
+      a.download = fileName.replace(/^.*[\\/]/, '').replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_') || 'resume.pdf';
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Resume download failed');
     }
@@ -819,7 +1005,7 @@ export function App() {
         provider: string;
         model: string;
         quota?: TailorQuotaDto;
-      }>(`/resumes/${activeSource.id}/tailor`, {
+      }>(`/resumes/${encodeURIComponent(activeSource.id)}/tailor`, {
         method: 'POST',
         body: JSON.stringify({ jobId: savedJob.id }),
       });
@@ -833,9 +1019,9 @@ export function App() {
       readyToApply = res.resume;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate customized resume';
-      if (/daily limit|5 customized resumes/i.test(msg)) {
+      if (/daily free limit|daily limit|regenerations for this job|customized resumes/i.test(msg)) {
         setTailorLimitHit(true);
-        extensionApi<TailorQuotaDto>('/resumes/tailor-quota')
+        extensionApi<TailorQuotaDto>(`/resumes/tailor-quota?jobId=${encodeURIComponent(savedJob.id)}`)
           .then((q) => setTailorQuota(q))
           .catch(() => undefined);
       }
@@ -928,11 +1114,15 @@ export function App() {
         const mode: AutomationMode = settings?.automationMode ?? 'APPROVAL';
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab?.id && mode === 'RESTRICTED_AUTOMATION' && inspected?.supportsAutoSubmit) {
-          await sendTabMessage(tab.id, {
+          const sub = await sendTabMessage<{ submission?: { submitted?: boolean; reason?: string } }>(tab.id, {
             type: 'SUBMIT_PAGE',
             mode,
             explicitUserApproval: true,
           });
+          if (sub && sub.submission && sub.submission.submitted === false) {
+            setError(sub.submission.reason || 'Submission was not completed in the page. Please review and submit manually.');
+            return;
+          }
         }
         await extensionApi('/ats/submit', {
           method: 'POST',
@@ -1062,38 +1252,250 @@ export function App() {
               </button>
             </>
           )}
-          <button
-            className="icon-btn"
-            type="button"
-            title="Open in Chrome Side Panel (stays open while you work)"
-            aria-label="Open side panel"
-            onClick={() => {
-              if (windowId && chrome.sidePanel?.open) {
-                chrome.sidePanel
-                  .open({ windowId })
-                  .then(() => window.close())
-                  .catch((err) => setError(err instanceof Error ? err.message : 'Side panel unavailable'));
-              } else {
-                setError('Right-click the ApplyJobs icon and choose "Open side panel".');
-              }
-            }}
-          >
-            <Icon name="panel" />
-          </button>
-          {user && (
+          {typeof chrome !== 'undefined' && chrome.extension?.getViews?.({ type: 'popup' })?.includes(window) ? (
             <button
               className="icon-btn"
               type="button"
-              title="Log out"
-              aria-label="Log out"
-              onClick={async () => {
-                await clearTokens();
-                setUser(null);
-                setScreen('LOGIN');
+              title="Open in Chrome Side Panel (stays open while you work)"
+              aria-label="Open side panel"
+              onClick={() => {
+                if (windowId && chrome.sidePanel?.open) {
+                  chrome.sidePanel
+                    .open({ windowId })
+                    .then(() => window.close())
+                    .catch((err) => setError(err instanceof Error ? err.message : 'Side panel unavailable'));
+                } else {
+                  setError('Right-click the ApplyJobs icon and choose "Open side panel".');
+                }
               }}
             >
-              <Icon name="logout" />
+              <Icon name="panel" />
             </button>
+          ) : (
+            <button
+              className="icon-btn"
+              type="button"
+              title="Open ApplyJobs Web App"
+              aria-label="Open web dashboard"
+              onClick={() => chrome.tabs.create({ url: `${WEB_URL}/dashboard` })}
+            >
+              <Icon name="external" />
+            </button>
+          )}
+          {user && (
+            <div className="profile-menu-wrap" ref={profileMenuRef}>
+              <button
+                className="profile-trigger"
+                type="button"
+                title={user.email}
+                aria-label="Profile & features menu"
+                aria-haspopup="menu"
+                aria-expanded={profileMenuOpen}
+                onClick={() => setProfileMenuOpen((v) => !v)}
+              >
+                <span className="profile-avatar-dot">{initial}</span>
+                <Icon name="chevron-down" size={12} />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="profile-dropdown" role="menu" aria-label="Features menu">
+                  <div className="profile-dd-head">
+                    <strong>
+                      {user.displayName ||
+                        profiles.find((p) => p.id === selectedProfileId)?.fullName ||
+                        'ApplyJobs Account'}
+                    </strong>
+                    <span>{user.email}</span>
+                  </div>
+
+                  <div className="profile-dd-section">In Side Panel</div>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setError(null);
+                      setScreen('DASHBOARD');
+                    }}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="list" size={14} />
+                      <span>Dashboard</span>
+                    </span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      void startNewApplication();
+                    }}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="scan" size={14} />
+                      <span>Detect &amp; Autofill Job</span>
+                    </span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      void openAiQuestionHelper();
+                    }}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="sparkles" size={14} />
+                      <span>Ask AI (Tab Q&amp;A)</span>
+                    </span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setError(null);
+                      setScreen('OUTREACH');
+                    }}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="message" size={14} />
+                      <span>LinkedIn DM &amp; Email</span>
+                    </span>
+                  </button>
+
+                  <div className="profile-dd-sep" />
+                  <div className="profile-dd-section">Web Workspace</div>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/auto-apply')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="bolt" size={14} />
+                      <span>Auto-Apply Queue</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/discover')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="target" size={14} />
+                      <span>Discover Jobs</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/email-finder')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="mail" size={14} />
+                      <span>Email Finder &amp; Validator</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/resumes')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="file" size={14} />
+                      <span>Resumes &amp; Tailoring</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/applications')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="check-circle" size={14} />
+                      <span>Applications &amp; Cover Letters</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/profile')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="user" size={14} />
+                      <span>My Profile</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+                  <button
+                    className="profile-dd-item"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => openWebFeature('/settings')}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="key" size={14} />
+                      <span>AI Keys &amp; Settings</span>
+                    </span>
+                    <span className="profile-dd-tag">↗</span>
+                  </button>
+
+                  <div className="profile-dd-sep" />
+                  <button
+                    className="profile-dd-item danger"
+                    type="button"
+                    role="menuitem"
+                    onClick={async () => {
+                      setProfileMenuOpen(false);
+                      intentionalLogoutRef.current = true;
+                      await logoutSession();
+                      setUser(null);
+                      setSettings(null);
+                      setProfiles([]);
+                      setResumes([]);
+                      setSelectedProfileId('');
+                      setSelectedResumeId('');
+                      setInspected(null);
+                      setSavedJob(null);
+                      setMatchResult(null);
+                      setTailoredResult(null);
+                      setTailorQuota(null);
+                      setAutofillQuota(null);
+                      setTailorLimitHit(false);
+                      setAutofillLimitHit(false);
+                      setAnswers({});
+                      setFillResult(null);
+                      setChatMessages([]);
+                      setAiAnswerResult(null);
+                      setAiQuestion('');
+                      setError(null);
+                      setStatusLog('');
+                      setScreen('LOGIN');
+                    }}
+                  >
+                    <span className="profile-dd-item-left">
+                      <Icon name="logout" size={14} />
+                      <span>Log out</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </header>
@@ -1116,7 +1518,15 @@ export function App() {
         </nav>
       )}
 
-      <main className={`content${screen === 'AI_QA' ? ' chat-mode' : ''}`}>
+      <main
+        className={`content${
+          screen === 'AI_QA' || screen === 'OUTREACH'
+            ? ' chat-mode'
+            : screen === 'LOGIN'
+              ? ' login-mode'
+              : ''
+        }`}
+      >
         {error && (
           <div className="banner error" role="alert">
             <Icon name="alert" size={16} />
@@ -1144,9 +1554,18 @@ export function App() {
           </div>
         )}
 
-        {screen === 'LOGIN' && (
+        {checkingAuth ? (
+          <div className="login-card" style={{ alignItems: 'center', padding: '36px 20px' }}>
+            <span className="logo" style={{ width: 42, height: 42, borderRadius: 11, fontSize: 15, fontWeight: 800 }}>
+              AJ
+            </span>
+            <div className="row" style={{ gap: 8, color: 'var(--text-2)', fontSize: 13 }}>
+              <span className="spinner" /> Connecting your ApplyJobs workspace…
+            </div>
+          </div>
+        ) : screen === 'LOGIN' && (
           <form
-            className="card"
+            className="login-card"
             onSubmit={
               loginMethod === 'password'
                 ? handleLogin
@@ -1156,7 +1575,7 @@ export function App() {
             }
           >
             <div className="hero">
-              <span className="logo">AP</span>
+              <span className="logo">AJ</span>
               <h1>{authMode === 'login' ? 'Welcome back' : 'Create account'}</h1>
               <p className="muted">
                 {authMode === 'login'
@@ -1180,6 +1599,7 @@ export function App() {
                   setStatusLog('');
                 }}
               >
+                <Icon name="lock" size={14} />
                 Password
               </button>
               <button
@@ -1193,6 +1613,7 @@ export function App() {
                   setStatusLog('');
                 }}
               >
+                <Icon name="mail" size={14} />
                 Email OTP
               </button>
             </div>
@@ -1200,14 +1621,19 @@ export function App() {
             {authMode === 'register' && (
               <div className="field-group">
                 <label htmlFor="ap-name">Full Name</label>
-                <input
-                  id="ap-name"
-                  className="input"
-                  type="text"
-                  placeholder="Your full name"
-                  value={otpFullName}
-                  onChange={(e) => setOtpFullName(e.target.value)}
-                />
+                <div className="input-icon-wrap">
+                  <span className="input-icon">
+                    <Icon name="user" size={15} />
+                  </span>
+                  <input
+                    id="ap-name"
+                    className="input with-icon"
+                    type="text"
+                    placeholder="Your full name"
+                    value={otpFullName}
+                    onChange={(e) => setOtpFullName(e.target.value)}
+                  />
+                </div>
               </div>
             )}
 
@@ -1230,36 +1656,46 @@ export function App() {
                   </button>
                 )}
               </div>
-              <input
-                id="ap-email"
-                className="input"
-                type="email"
-                autoComplete="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                disabled={loginMethod === 'otp' && otpSent}
-                required
-              />
+              <div className="input-icon-wrap">
+                <span className="input-icon">
+                  <Icon name="mail" size={15} />
+                </span>
+                <input
+                  id="ap-email"
+                  className="input with-icon"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={loginMethod === 'otp' && otpSent}
+                  required
+                />
+              </div>
             </div>
 
             {loginMethod === 'password' ? (
               <>
                 <div className="field-group">
                   <label htmlFor="ap-pass">Password</label>
-                  <input
-                    id="ap-pass"
-                    className="input"
-                    type="password"
-                    autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-                    placeholder="••••••••"
-                    minLength={authMode === 'register' ? 8 : 1}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                  />
+                  <div className="input-icon-wrap">
+                    <span className="input-icon">
+                      <Icon name="lock" size={15} />
+                    </span>
+                    <input
+                      id="ap-pass"
+                      className="input with-icon"
+                      type="password"
+                      autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                      placeholder="••••••••"
+                      minLength={authMode === 'register' ? 8 : 1}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                    />
+                  </div>
                 </div>
-                <button className="btn block" type="submit" disabled={busy}>
+                <button className="btn block login-cta" type="submit" disabled={busy}>
                   {busy && <span className="spinner" />}
                   {busy
                     ? authMode === 'register'
@@ -1274,7 +1710,7 @@ export function App() {
               <>
                 {otpSent && (
                   <>
-                    {otpDevHint && (
+                    {process.env.NODE_ENV !== 'production' && otpDevHint && (
                       <div className="banner info">
                         <Icon name="info" size={14} />
                         <span className="grow">
@@ -1301,7 +1737,7 @@ export function App() {
                 )}
 
                 <button
-                  className="btn block"
+                  className="btn block login-cta"
                   type="submit"
                   disabled={busy || (otpSent && otpCode.trim().length !== 6)}
                 >
@@ -1330,25 +1766,70 @@ export function App() {
               </>
             )}
 
+            <div className="login-switch">
+              <span>New here?</span>
+              <button
+                className="login-switch-btn"
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  intentionalLogoutRef.current = false;
+                  setError(null);
+                  await chrome.tabs.create({ url: `${WEB_URL}/login?mode=signup` });
+                }}
+              >
+                Create an account
+                <Icon name="arrow-right" size={13} />
+              </button>
+            </div>
+
+            <div className="login-divider">Or continue with</div>
+
             <button
-              className="btn ghost block"
+              className="google-btn"
               type="button"
-              onClick={() => {
-                setAuthMode(authMode === 'login' ? 'register' : 'login');
-                setOtpSent(false);
-                setOtpCode('');
-                setOtpDevHint(null);
+              disabled={busy}
+              onClick={async () => {
+                intentionalLogoutRef.current = false;
                 setError(null);
-                setStatusLog('');
+                const synced = await tryPullWebSession();
+                if (synced) {
+                  try {
+                    await loadWorkspace();
+                    return;
+                  } catch {
+                    await clearTokens().catch(() => undefined);
+                  }
+                }
+                await chrome.tabs.create({ url: `${WEB_URL}/login` });
               }}
             >
-              {authMode === 'login' ? 'New here? Create an account' : 'Already have an account? Sign in'}
+              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.05 21.18 7.21 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.03 14.04A7.18 7.18 0 0 1 4.65 12c0-.71.13-1.4.38-2.04V6.82H1.03A11.96 11.96 0 0 0 0 12c0 1.94.46 3.77 1.03 5.18l4-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.83c1.8 0 3.41.62 4.68 1.83l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.82 1.03 6.82l4 3.14C6.01 7.02 8.76 4.83 12 4.83Z"
+                />
+              </svg>
+              Sign in with Google on web
             </button>
           </form>
         )}
 
         {screen === 'DASHBOARD' && (
           <>
+            {/* Card 1: Status & Mode */}
             <div className="card">
               <div className="user-chip">
                 <span className="avatar">{initial}</span>
@@ -1356,23 +1837,72 @@ export function App() {
                   <strong>Assistant ready</strong>
                   <span>{user?.email}</span>
                 </div>
-                <span className="badge green">● Online</span>
-              </div>
-              <div className="mode-hint">
-                <Icon name="shield" size={15} />
-                <span>
-                  <strong>{modeLabel[modeKey] ?? modeKey}</strong> — you always review before submit.
+                <span className="status-pill">
+                  <span className="status-pill-dot" aria-hidden="true" />
+                  Online
                 </span>
               </div>
+
+              {user?.scheduledDeletionAt && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    background: 'rgba(245, 158, 11, 0.12)',
+                    fontSize: 12,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <strong>
+                    Deletion scheduled (
+                    {Math.max(
+                      0,
+                      Math.ceil((new Date(user.scheduledDeletionAt).getTime() - Date.now()) / 86_400_000),
+                    )}
+                    d left)
+                  </strong>
+                  <div style={{ marginTop: 4, opacity: 0.9 }}>
+                    Recover your account before permanent erasure on{' '}
+                    {new Date(user.scheduledDeletionAt).toLocaleDateString()}.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    style={{ marginTop: 8 }}
+                    onClick={() => chrome.tabs.create({ url: `${WEB_URL}/dashboard` })}
+                  >
+                    Recover Account on Web
+                  </button>
+                </div>
+              )}
+
+              <div className="mode-hint">
+                <Icon name="shield" size={14} />
+                <span>
+                  <strong style={{ color: 'var(--text)' }}>{modeLabel[modeKey] ?? modeKey}</strong> — you
+                  always review before submit.
+                </span>
+              </div>
+            </div>
+
+            {/* Card 2: Profile, Resume & AI */}
+            <div className="card">
               <div className="field-group">
-                <label htmlFor="ap-profile">Candidate profile</label>
+                <label htmlFor="ap-profile" className="dash-label-icon">
+                  <Icon name="user" size={13} />
+                  <span>Candidate Profile</span>
+                </label>
                 <select
                   id="ap-profile"
                   className="select"
+                  style={{ height: 40 }}
                   value={selectedProfileId}
                   onChange={(e) => setSelectedProfileId(e.target.value)}
                 >
-                  {profiles.length === 0 && <option value="">No profile — create one on the web app</option>}
+                  {profiles.length === 0 && (
+                    <option value="">No profile — create one on the web app</option>
+                  )}
                   {profiles.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.fullName}
@@ -1380,11 +1910,16 @@ export function App() {
                   ))}
                 </select>
               </div>
+
               <div className="field-group">
-                <label htmlFor="ap-resume">Resume</label>
+                <label htmlFor="ap-resume" className="dash-label-icon">
+                  <Icon name="file" size={13} />
+                  <span>Resume</span>
+                </label>
                 <select
                   id="ap-resume"
                   className="select"
+                  style={{ height: 40 }}
                   value={selectedResumeId}
                   onChange={(e) => setSelectedResumeId(e.target.value)}
                 >
@@ -1396,10 +1931,14 @@ export function App() {
                   ))}
                 </select>
               </div>
-              <div className="row between">
-                <span className="muted">
-                  AI: <strong>{settings?.aiProvider ?? 'auto'}</strong>
-                  {settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? ' · personal key ✓' : ''}
+
+              <div className="row between" style={{ paddingTop: 2 }}>
+                <span className="row muted" style={{ gap: 6, fontSize: 12.5 }}>
+                  <Icon name="sparkles" size={13} />
+                  <span>
+                    AI: <strong style={{ color: 'var(--text)' }}>{settings?.aiProvider ?? 'auto'}</strong>
+                    {settings?.preferences?.aiKeySummary?.hasAnyCustomKey ? ' · personal key' : ''}
+                  </span>
                 </span>
                 <button
                   className="btn secondary sm"
@@ -1410,193 +1949,309 @@ export function App() {
                 </button>
               </div>
             </div>
-            <button className="btn block" onClick={inspectActiveTab} disabled={busy || !selectedProfileId}>
-              {busy ? <span className="spinner" /> : <Icon name="scan" />}
-              {busy ? 'Scanning page…' : 'Detect job on this tab'}
+
+            {/* Action Buttons (Monochrome Black & White Hierarchy) */}
+            <button
+              className="btn block dash-cta"
+              onClick={inspectActiveTab}
+              disabled={busy || !selectedProfileId}
+            >
+              {busy ? <span className="spinner" /> : <Icon name="scan" size={15} />}
+              {busy ? 'Scanning page…' : 'Detect job on this tab & Auto Fill'}
             </button>
-            <button className="btn secondary block" type="button" onClick={openAiQuestionHelper} disabled={busy}>
-              <Icon name="sparkles" /> Ask AI to answer a question
-            </button>
-            <button className="btn secondary block" type="button" onClick={() => setScreen('OUTREACH')} disabled={busy}>
-              <Icon name="arrow-up" /> Message a recruiter (LinkedIn / Email)
-            </button>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 12 }}>
+              <button
+                className="btn secondary block dash-cta"
+                type="button"
+                onClick={openAiQuestionHelper}
+                disabled={busy}
+              >
+                <Icon name="sparkles" size={14} /> Ask AI to answer a question
+              </button>
+              <button
+                className="btn secondary block dash-cta"
+                type="button"
+                onClick={() => setScreen('OUTREACH')}
+                disabled={busy}
+              >
+                <Icon name="message" size={14} /> Message a recruiter (LinkedIn / Email)
+              </button>
+            </div>
           </>
         )}
 
         {screen === 'JOB_DETECTED' && inspected?.jobDetails && (
-          <div className="card">
-            <div className="job-head">
-              <span className="company-mark">{(inspected.jobDetails.companyName || '?').charAt(0).toUpperCase()}</span>
-              <div style={{ minWidth: 0 }}>
-                <h2 className="card-title">{inspected.jobDetails.title}</h2>
-                <p className="muted">
-                  {inspected.jobDetails.companyName}
-                  {inspected.jobDetails.location ? ` · ${inspected.jobDetails.location}` : ''}
-                </p>
-              </div>
-            </div>
-            <div className="badge-wrap">
-              <span className="badge green">
-                <Icon name="check" size={11} /> {inspected.displayName || inspected.platform}
-              </span>
-              {inspected.jobDetails.workMode && <span className="badge">{inspected.jobDetails.workMode}</span>}
-              {inspected.jobDetails.employmentType && (
-                <span className="badge">{inspected.jobDetails.employmentType}</span>
-              )}
-            </div>
-            <div className="stats">
-              <div className="stat">
-                <b>{inspected.formSchema?.fields.length ?? 0}</b>
-                <span>Fields detected</span>
-              </div>
-              <div className="stat">
-                <b>{inspected.formSchema?.customQuestions.length ?? 0}</b>
-                <span>Custom questions</span>
-              </div>
-            </div>
-            {inspected.formSchema?.hasCaptcha && (
-              <div className="banner" style={{ background: 'var(--warn-soft)', color: 'var(--warn)', borderColor: 'transparent' }}>
-                <Icon name="alert" size={16} />
-                <span className="grow">CAPTCHA detected — you'll need to verify manually.</span>
-              </div>
-            )}
-            {resumes.length > 0 ? (
-              <div className="field-group">
-                <div className="row between">
-                  <label htmlFor="ap-job-resume">Resume for this job</label>
-                  {tailoredResult?.resume.id === selectedResumeId && (
-                    <span className="badge green">Tailored v{tailoredResult.resume.version ?? 1}</span>
-                  )}
+          <>
+            {/* 1. Detected Role Summary */}
+            <div className="card">
+              <div className="job-card-head">
+                <div className="job-head" style={{ minWidth: 0, flex: 1 }}>
+                  <span className="company-mark">
+                    {(inspected.jobDetails.companyName || '?').charAt(0).toUpperCase()}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <h2 className="card-title">{inspected.jobDetails.title}</h2>
+                    <p className="muted">
+                      {inspected.jobDetails.companyName}
+                      {inspected.jobDetails.location ? ` · ${inspected.jobDetails.location}` : ''}
+                    </p>
+                  </div>
                 </div>
-                <select
-                  id="ap-job-resume"
-                  className="select"
-                  value={selectedResumeId}
-                  onChange={(e) => setSelectedResumeId(e.target.value)}
+                <button
+                  className="outreach-mini-btn"
+                  type="button"
+                  onClick={startNewApplication}
+                  disabled={busy}
+                  title="Rescan active tab"
                 >
-                  {resumes.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.fileName}
-                      {r.kind === 'TAILORED' ? ` (Tailored v${r.version ?? 1})` : r.isDefault ? ' (Default)' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <div className="banner info">
-                <Icon name="info" size={14} />
-                <span className="grow">No base resume uploaded yet. Upload one in Web to customize & attach.</span>
-                <button type="button" onClick={() => chrome.tabs.create({ url: `${WEB_URL}/resumes` })}>
-                  Upload
+                  <Icon name="refresh" size={12} />
+                  Rescan
                 </button>
               </div>
-            )}
-            {tailoredResult && (
-              <div
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 8,
-                  padding: '8px 10px',
-                  background: 'var(--surface-2)',
-                  fontSize: 12,
-                }}
-              >
-                <div className="row between" style={{ marginBottom: 4 }}>
-                  <span style={{ fontWeight: 600, color: 'var(--success)' }}>
-                    Customized PDF ready ({tailoredResult.changes.length} updates)
-                  </span>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() =>
-                      void downloadResumeById(tailoredResult.resume.id, tailoredResult.resume.fileName)
-                    }
-                  >
-                    Download PDF
-                  </button>
-                </div>
-                <p className="muted" style={{ fontSize: 11, margin: 0 }}>
-                  {tailoredResult.changes.length > 0
-                    ? `Updated: ${tailoredResult.changes.map((c) => c.label).join(', ')}`
-                    : 'Kept verified wording ordered for this role.'}
-                </p>
-              </div>
-            )}
-            <button className="btn block" onClick={() => void runEndToEndAutoFill()} disabled={busy}>
-              {busy && !tailoring ? <span className="spinner" /> : <Icon name="bolt" />}
-              {busy && !tailoring
-                ? 'Reading & filling…'
-                : tailoredResult?.resume.id === selectedResumeId
-                  ? 'Auto-fill with tailored resume'
-                  : 'Auto-fill end to end'}
-            </button>
-            <button
-              className="btn secondary block"
-              type="button"
-              onClick={() => void tailorResumeAndApply(true)}
-              disabled={busy || !resumes.length}
-            >
-              {tailoring ? <span className="spinner" /> : <Icon name="sparkles" size={15} />}
-              {tailoring
-                ? 'Generating tailored resume…'
-                : tailorQuota && !tailorQuota.isUnlimited
-                  ? `Generate tailored resume & apply (${tailorQuota.remaining ?? 0}/5 left)`
-                  : 'Generate tailored resume & apply'}
-            </button>
-            {(tailorLimitHit || tailorQuota?.upgradeRequired) && (
-              <div
-                className="banner"
-                style={{
-                  background: 'var(--warn-soft)',
-                  color: 'var(--warn)',
-                  borderColor: 'transparent',
-                  flexDirection: 'column',
-                  alignItems: 'stretch',
-                  gap: 6,
-                }}
-              >
-                <span>
-                  Daily 5/5 tailored limit reached ({tailorQuota?.planCode ?? 'FREE'}). Continue with normal resume or upgrade to Pro.
+
+              <div className="badge-wrap">
+                <span className="badge" style={{ borderColor: 'var(--border-strong)', color: 'var(--text)' }}>
+                  <Icon name="check" size={11} /> {inspected.displayName || inspected.platform}
                 </span>
-                <div className="action-row">
-                  <button
-                    type="button"
-                    className="btn secondary sm"
-                    onClick={() => void runEndToEndAutoFill()}
-                    disabled={busy}
+                <span className="badge">{inspected.formSchema?.fields.length ?? 0} fields</span>
+                <span className="badge">
+                  {inspected.formSchema?.customQuestions.length ?? 0} custom Qs
+                </span>
+                {inspected.jobDetails.workMode && (
+                  <span className="badge">{inspected.jobDetails.workMode}</span>
+                )}
+                {inspected.jobDetails.employmentType && (
+                  <span className="badge">{inspected.jobDetails.employmentType}</span>
+                )}
+              </div>
+
+              {inspected.platform === 'GENERIC' && (
+                <p className="job-meta-note">
+                  Generic web form detected
+                  {(() => {
+                    try {
+                      return inspected.url ? ` on ${new URL(inspected.url).hostname}` : '';
+                    } catch {
+                      return '';
+                    }
+                  })()}
+                  {' — verify this is your target application before autofilling.'}
+                </p>
+              )}
+
+              {inspected.formSchema?.hasCaptcha && (
+                <div
+                  className="banner"
+                  style={{
+                    background: 'var(--warn-soft)',
+                    color: 'var(--warn)',
+                    borderColor: 'transparent',
+                  }}
+                >
+                  <Icon name="alert" size={16} />
+                  <span className="grow">CAPTCHA detected — verify it manually before submitting.</span>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Resume & Primary Application Actions */}
+            <div className="card">
+              <p className="section-label">Apply with resume</p>
+              {resumes.length > 0 ? (
+                <div className="field-group">
+                  <div className="row between">
+                    <label htmlFor="ap-job-resume">Selected file</label>
+                    {tailoredResult?.resume.id === selectedResumeId && (
+                      <span className="badge green">Tailored v{tailoredResult.resume.version ?? 1}</span>
+                    )}
+                  </div>
+                  <select
+                    id="ap-job-resume"
+                    className="select"
+                    value={selectedResumeId}
+                    onChange={(e) => setSelectedResumeId(e.target.value)}
                   >
-                    Use Normal Resume
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
-                  >
-                    Upgrade to Pro
+                    {resumes.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.fileName}
+                        {r.kind === 'TAILORED' ? ` (Tailored v${r.version ?? 1})` : r.isDefault ? ' (Default)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="banner info">
+                  <Icon name="info" size={14} />
+                  <span className="grow">Upload a base resume on Web to customize &amp; attach.</span>
+                  <button type="button" onClick={() => chrome.tabs.create({ url: `${WEB_URL}/resumes` })}>
+                    Upload
                   </button>
                 </div>
+              )}
+
+              {tailoredResult && (
+                <div
+                  style={{
+                    border: '1px solid var(--border)',
+                    borderRadius: 8,
+                    padding: '8px 10px',
+                    background: 'var(--surface-2)',
+                    fontSize: 12,
+                  }}
+                >
+                  <div className="row between" style={{ marginBottom: 4 }}>
+                    <span style={{ fontWeight: 600, color: 'var(--success)' }}>
+                      Customized PDF ready ({tailoredResult.changes.length} updates)
+                    </span>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() =>
+                        void downloadResumeById(tailoredResult.resume.id, tailoredResult.resume.fileName)
+                      }
+                    >
+                      Download PDF
+                    </button>
+                  </div>
+                  <p className="muted" style={{ fontSize: 11, margin: 0 }}>
+                    {tailoredResult.changes.length > 0
+                      ? `Updated: ${tailoredResult.changes.map((c) => c.label).join(', ')}`
+                      : 'Kept verified wording ordered for this role.'}
+                  </p>
+                </div>
+              )}
+
+              <button className="btn block" onClick={() => void runEndToEndAutoFill()} disabled={busy}>
+                {busy && !tailoring ? <span className="spinner" /> : <Icon name="bolt" />}
+                {busy && !tailoring
+                  ? 'Reading & filling…'
+                  : tailoredResult?.resume.id === selectedResumeId
+                    ? 'Auto-fill with tailored resume'
+                    : autofillQuota && !autofillQuota.isUnlimited
+                      ? `Auto-fill application (${autofillQuota.remaining ?? 0}/${autofillQuota.limit ?? 5} free left)`
+                      : 'Auto-fill application'}
+              </button>
+
+              {(autofillLimitHit || autofillQuota?.upgradeRequired) && (
+                <div
+                  className="banner"
+                  style={{
+                    background: 'var(--warn-soft)',
+                    color: 'var(--warn)',
+                    borderColor: 'transparent',
+                    flexDirection: 'column',
+                    alignItems: 'stretch',
+                    gap: 6,
+                  }}
+                >
+                  <span>
+                    All 5 free autofills used. Buy <strong>Pro / Max</strong> or connect your own API key for unlimited autofills.
+                  </span>
+                  <div className="action-row">
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
+                    >
+                      Buy Pro / Max
+                    </button>
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      onClick={() => chrome.tabs.create({ url: `${WEB_URL}/settings` })}
+                    >
+                      Setup API Key
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <button
+                className="btn secondary block btn-split"
+                type="button"
+                onClick={() => void tailorResumeAndApply(true)}
+                disabled={busy || !resumes.length}
+              >
+                <span className="btn-split-left">
+                  {tailoring ? <span className="spinner" /> : <Icon name="sparkles" size={14} />}
+                  <span>
+                    {tailoring
+                      ? 'Generating tailored resume…'
+                      : tailorQuota && !tailorQuota.isUnlimited && (tailorQuota.jobTailorCount ?? 0) > 0
+                        ? 'Regenerate tailored resume'
+                        : 'Tailor resume & apply'}
+                  </span>
+                </span>
+                {!tailoring && tailorQuota && !tailorQuota.isUnlimited && (
+                  <span className="btn-quota-pill">
+                    {(tailorQuota.jobTailorCount ?? 0) > 0
+                      ? `${tailorQuota.jobRegenerationsRemaining ?? 0}/${tailorQuota.jobRegenerationsLimit ?? 3} regens`
+                      : `${tailorQuota.remaining ?? 0}/${tailorQuota.dailyLimit ?? 1} job/day`}
+                  </span>
+                )}
+              </button>
+
+              {(tailorLimitHit || tailorQuota?.upgradeRequired) && (
+                <div
+                  className="banner"
+                  style={{
+                    background: 'var(--warn-soft)',
+                    color: 'var(--warn)',
+                    borderColor: 'transparent',
+                    flexDirection: 'column',
+                    alignItems: 'stretch',
+                    gap: 6,
+                  }}
+                >
+                  <span>
+                    {tailorQuota?.jobRegenLimitReached
+                      ? `Used all ${tailorQuota.jobRegenerationsLimit ?? 3} free regenerations for this job.`
+                      : `Daily free limit of ${tailorQuota?.dailyLimit ?? 1} tailored job reached (${tailorQuota?.planCode ?? 'FREE'}).`}{' '}
+                    Use your normal resume or upgrade to Pro / Max.
+                  </span>
+                  <div className="action-row">
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      onClick={() => void runEndToEndAutoFill()}
+                      disabled={busy}
+                    >
+                      Use Normal Resume
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
+                    >
+                      Buy Pro / Max
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 3. Tools & Outreach */}
+            <div className="card" style={{ gap: 8 }}>
+              <p className="section-label">Review &amp; outreach</p>
+              <div className="action-row">
+                <button className="btn secondary" onClick={analyzeMatch} disabled={busy}>
+                  <Icon name="target" size={14} /> Match score
+                </button>
+                <button className="btn secondary" onClick={generateSuggestedAnswers} disabled={busy}>
+                  <Icon name="list" size={14} /> Review fields
+                </button>
               </div>
-            )}
-            <div className="action-row">
-              <button className="btn secondary" onClick={analyzeMatch} disabled={busy}>
-                <Icon name="target" size={14} /> Match score
-              </button>
-              <button className="btn secondary" onClick={generateSuggestedAnswers} disabled={busy}>
-                <Icon name="list" size={14} /> Review fields
-              </button>
-            </div>
-            <div className="action-row">
-              <button className="btn ghost" type="button" onClick={openAiQuestionHelper} disabled={busy}>
-                <Icon name="sparkles" size={14} /> Ask AI
-              </button>
-              <button className="btn ghost" type="button" onClick={startNewApplication} disabled={busy}>
-                <Icon name="plus" size={14} /> New
+              <button
+                className="btn secondary block"
+                type="button"
+                onClick={() => setScreen('OUTREACH')}
+                disabled={busy}
+              >
+                <Icon name="message" size={14} /> Message recruiter
               </button>
             </div>
-            <button className="btn secondary block" type="button" onClick={() => setScreen('OUTREACH')} disabled={busy}>
-              <Icon name="arrow-up" size={14} /> Message the recruiter for this job
-            </button>
-          </div>
+          </>
         )}
 
         {screen === 'MATCH_DETAILS' && matchResult && (
@@ -1649,7 +2304,9 @@ export function App() {
               {tailoring
                 ? 'Generating tailored resume…'
                 : tailorQuota && !tailorQuota.isUnlimited
-                  ? `Generate tailored resume & apply (${tailorQuota.remaining ?? 0}/5 left)`
+                  ? (tailorQuota.jobTailorCount ?? 0) > 0
+                    ? `Regenerate tailored resume (${tailorQuota.jobRegenerationsRemaining ?? 0}/${tailorQuota.jobRegenerationsLimit ?? 3} left)`
+                    : `Generate tailored resume & apply (${tailorQuota.remaining ?? 0}/${tailorQuota.dailyLimit ?? 1} job left)`
                   : 'Generate tailored resume & apply'}
             </button>
             {(tailorLimitHit || tailorQuota?.upgradeRequired) && (
@@ -1665,7 +2322,10 @@ export function App() {
                 }}
               >
                 <span>
-                  Daily 5/5 tailored limit reached ({tailorQuota?.planCode ?? 'FREE'}). Continue with normal resume or upgrade to Pro.
+                  {tailorQuota?.jobRegenLimitReached
+                    ? `Used all ${tailorQuota.jobRegenerationsLimit ?? 3} free regenerations for this job.`
+                    : `Daily free limit of ${tailorQuota?.dailyLimit ?? 1} tailored job reached (${tailorQuota?.planCode ?? 'FREE'}).`}{' '}
+                  Continue with normal resume or upgrade to Pro / Max.
                 </span>
                 <div className="action-row">
                   <button
@@ -1681,7 +2341,7 @@ export function App() {
                     className="btn sm"
                     onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
                   >
-                    Upgrade to Pro
+                    Buy Pro / Max
                   </button>
                 </div>
               </div>
@@ -1923,9 +2583,13 @@ export function App() {
                             className="btn secondary sm"
                             type="button"
                             onClick={async () => {
-                              await navigator.clipboard?.writeText(msg.content);
-                              setCopiedMsgId(msg.id);
-                              setTimeout(() => setCopiedMsgId(null), 1800);
+                              try {
+                                await navigator.clipboard?.writeText(msg.content);
+                                setCopiedMsgId(msg.id);
+                                setTimeout(() => setCopiedMsgId(null), 1800);
+                              } catch {
+                                setError('Clipboard unavailable — select and copy text manually.');
+                              }
                             }}
                           >
                             <Icon name={copiedMsgId === msg.id ? 'check' : 'copy'} size={12} />
@@ -2064,22 +2728,28 @@ export function App() {
           </div>
         )}
       </main>
-      {user && screen !== 'AI_QA' && (
-        <footer className="footer-bar">You review every application before it&apos;s submitted.</footer>
+      {user && screen !== 'AI_QA' && screen !== 'OUTREACH' && (
+        <footer className="footer-bar">
+          <span className="row" style={{ justifyContent: 'center', gap: 6 }}>
+            <Icon name="info" size={12} />
+            <span>Review every application before submitting.</span>
+          </span>
+        </footer>
       )}
     </div>
   );
 }
 
 type IconName =
-  | 'sparkles' | 'plus' | 'panel' | 'logout' | 'check' | 'check-circle' | 'alert' | 'info'
+  | 'sparkles' | 'plus' | 'panel' | 'external' | 'logout' | 'check' | 'check-circle' | 'alert' | 'info'
   | 'shield' | 'key' | 'scan' | 'bolt' | 'target' | 'list' | 'refresh' | 'copy' | 'file'
-  | 'arrow-left' | 'arrow-up';
+  | 'arrow-left' | 'arrow-right' | 'arrow-up' | 'lock' | 'mail' | 'user' | 'message' | 'chevron-down';
 
 const ICON_PATHS: Record<IconName, string> = {
   sparkles: 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z',
   plus: 'M12 5v14M5 12h14',
   panel: 'M4 5h16v14H4zM15 5v14',
+  external: 'M14 4h6v6M10 14L20 4M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6',
   logout: 'M15 17l5-5-5-5M20 12H9M9 4H5v16h4',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   'check-circle': 'M12 21a9 9 0 100-18 9 9 0 000 18zM8 12.5l3 3 5-6',
@@ -2095,7 +2765,13 @@ const ICON_PATHS: Record<IconName, string> = {
   copy: 'M9 9h11v11H9zM5 15V4h11',
   file: 'M14 3H6a1 1 0 00-1 1v16a1 1 0 001 1h12a1 1 0 001-1V8l-5-5zM14 3v5h5',
   'arrow-left': 'M19 12H5M12 19l-7-7 7-7',
+  'arrow-right': 'M5 12h14M12 5l7 7-7 7',
   'arrow-up': 'M12 19V5M5 12l7-7 7 7',
+  lock: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z',
+  mail: 'M4 6h16a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2zm0 2l8 5 8-5',
+  user: 'M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z',
+  message: 'M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z',
+  'chevron-down': 'M6 9l6 6 6-6',
 };
 
 function Icon({ name, size = 16 }: { name: IconName; size?: number }) {

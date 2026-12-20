@@ -111,7 +111,7 @@ function setBody(el: HTMLElement, text: string): boolean {
     done = false;
   }
   if (!done || !norm(el.innerText)) {
-    el.innerHTML = '';
+    el.replaceChildren();
     for (const line of text.split(/\r?\n/)) {
       const d = doc.createElement('div');
       if (line) d.textContent = line;

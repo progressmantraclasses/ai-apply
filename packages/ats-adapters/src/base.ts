@@ -626,7 +626,11 @@ export abstract class BaseATSAdapter implements ATSAdapter {
       html.includes('g-recaptcha') ||
       html.includes('h-captcha') ||
       html.includes('cf-turnstile') ||
-      Boolean(doc.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"]'));
+      Boolean(
+        doc.querySelector(
+          'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], img[src*="captcha" i], canvas[id*="captcha" i], input[name*="captcha" i], input[id*="captcha" i]',
+        ),
+      );
     const requiresAuth =
       Boolean(doc.querySelector('input[type="password"]')) &&
       !Boolean(doc.querySelector('input[type="file"], textarea'));
@@ -826,29 +830,39 @@ export abstract class BaseATSAdapter implements ATSAdapter {
           continue;
         }
         if (doc && resume?.fileBase64 && field.selectorHint && typeof DataTransfer !== 'undefined') {
-          const fileInput = querySelectorDeep(doc, field.selectorHint) as HTMLInputElement | null;
-          if (fileInput) {
-            const binary = atob(resume.fileBase64);
-            const bytes = new Uint8Array(binary.length);
-            for (let i = 0; i < binary.length; i++) {
-              bytes[i] = binary.charCodeAt(i);
+          const el = querySelectorDeep(doc, field.selectorHint);
+          if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'file') {
+            try {
+              const binary = atob(resume.fileBase64);
+              const bytes = new Uint8Array(binary.length);
+              for (let i = 0; i < binary.length; i++) {
+                bytes[i] = binary.charCodeAt(i);
+              }
+              const rawType = (resume.fileType || '').toLowerCase();
+              const isDocx = rawType.includes('docx') || rawType.includes('wordprocessingml');
+              const mimeType = isDocx
+                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                : 'application/pdf';
+              const safeName = (resume.fileName || (isDocx ? 'resume.docx' : 'resume.pdf'))
+                .replace(/^.*[\\/]/, '')
+                .replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_')
+                .slice(0, 120) || (isDocx ? 'resume.docx' : 'resume.pdf');
+              const dt = new DataTransfer();
+              dt.items.add(new File([bytes], safeName, { type: mimeType }));
+              el.files = dt.files;
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              filledCount += 1;
+              details.push({
+                fieldId: field.id,
+                label: field.label,
+                value: safeName,
+                status: 'FILLED',
+              });
+              continue;
+            } catch {
+              // Fall through to manual attachment guidance if base64 payload is malformed
             }
-            const mimeType = resume.fileType.toLowerCase().includes('docx')
-              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-              : 'application/pdf';
-            const dt = new DataTransfer();
-            dt.items.add(new File([bytes], resume.fileName, { type: mimeType }));
-            fileInput.files = dt.files;
-            fileInput.dispatchEvent(new Event('input', { bubbles: true }));
-            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-            filledCount += 1;
-            details.push({
-              fieldId: field.id,
-              label: field.label,
-              value: resume.fileName,
-              status: 'FILLED',
-            });
-            continue;
           }
         }
         details.push({
@@ -858,7 +872,7 @@ export abstract class BaseATSAdapter implements ATSAdapter {
           status: resume ? 'NEEDS_REVIEW' : 'MISSING_DATA',
           reason: resume
             ? `Resume "${resume.fileName}" ready — attach manually if portal blocks scripted upload.`
-            : 'No resume selected. Upload or select a resume in ApplyPilot.',
+            : 'No resume selected. Upload or select a resume in ApplyJobs.',
         });
         if (!resume && field.required) missingFields.push(field.label);
         continue;

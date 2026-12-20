@@ -268,8 +268,8 @@ export function ApplyResumePicker({
   const queryClient = useQueryClient();
   const { data: resumes = [] } = useQuery({ queryKey: ['resumes'], queryFn: () => apiFetch<ResumeDto[]>('/resumes') });
   const { data: quota } = useQuery({
-    queryKey: ['tailor-quota'],
-    queryFn: () => apiFetch<TailorQuotaDto>('/resumes/tailor-quota'),
+    queryKey: ['tailor-quota', jobId],
+    queryFn: () => apiFetch<TailorQuotaDto>(`/resumes/tailor-quota?jobId=${encodeURIComponent(jobId)}`),
   });
   const selected = value || resumes.find((r) => r.isDefault)?.id || resumes[0]?.id || '';
   const [last, setLast] = useState<TailorResponse | null>(null);
@@ -280,10 +280,10 @@ export function ApplyResumePicker({
       setLast(res);
       onChange(res.resume.id);
       void queryClient.invalidateQueries({ queryKey: ['resumes'] });
-      void queryClient.invalidateQueries({ queryKey: ['tailor-quota'] });
+      void queryClient.invalidateQueries({ queryKey: ['tailor-quota', jobId] });
     },
     onError: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tailor-quota'] });
+      void queryClient.invalidateQueries({ queryKey: ['tailor-quota', jobId] });
     },
   });
 
@@ -317,11 +317,15 @@ export function ApplyResumePicker({
         >
           {tailor.isPending
             ? 'Tailoring...'
-            : quota?.upgradeRequired
-              ? 'Daily limit reached (5/5)'
-              : quota && !quota.isUnlimited
-                ? `Tailor resume (${quota.remaining ?? 0}/5 left today)`
-                : 'Tailor resume for this job'}
+            : quota?.jobRegenLimitReached
+              ? 'Max 3 regenerations reached'
+              : quota?.upgradeRequired
+                ? `Daily limit reached (${quota.dailyLimit ?? 1}/${quota.dailyLimit ?? 1})`
+                : quota && !quota.isUnlimited
+                  ? (quota.jobTailorCount ?? 0) > 0
+                    ? `Regenerate tailored resume (${quota.jobRegenerationsRemaining ?? 0}/${quota.jobRegenerationsLimit ?? 3} left)`
+                    : `Tailor resume (${quota.remaining ?? 0}/${quota.dailyLimit ?? 1} job left today)`
+                  : 'Tailor resume for this job'}
         </Button>
         {quota?.upgradeRequired && (
           <Link href="/pricing" className="text-xs font-medium text-primary hover:underline">

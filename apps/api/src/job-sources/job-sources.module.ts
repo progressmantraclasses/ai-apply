@@ -201,8 +201,15 @@ function extractJsonLdJobPostings(
         description: stripHtml(String(obj.description || obj.title)),
         location: locText || undefined,
         employmentType: typeof obj.employmentType === 'string' ? obj.employmentType : undefined,
-        applicationUrl:
-          typeof obj.url === 'string' && obj.url.startsWith('http') ? obj.url : baseUrl,
+        applicationUrl: (() => {
+          if (typeof obj.url !== 'string') return baseUrl;
+          try {
+            const p = new URL(obj.url).protocol;
+            return p === 'http:' || p === 'https:' ? obj.url : baseUrl;
+          } catch {
+            return baseUrl;
+          }
+        })(),
         sourcePlatform: mapPlatformToJobSourceType(platform),
         atsPlatform: platform.toUpperCase(),
         postedAt: typeof obj.datePosted === 'string' ? obj.datePosted : undefined,
@@ -610,7 +617,9 @@ export class JobSourcesService {
       }
       let fullUrl: string;
       try {
-        fullUrl = new URL(rawHref, baseUrl).toString();
+        const parsedLink = new URL(rawHref, baseUrl);
+        if (parsedLink.protocol !== 'http:' && parsedLink.protocol !== 'https:') continue;
+        fullUrl = parsedLink.toString();
       } catch {
         continue;
       }

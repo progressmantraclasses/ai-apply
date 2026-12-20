@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useMutation } from '@tanstack/react-query';
-import { CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Eye, EyeOff, KeyRound, ShieldCheck, Trash2, XCircle } from 'lucide-react';
+import { ACCOUNT_DELETION_GRACE_DAYS } from '@applypilot/config';
 import type { AiKeySummaryDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { useAuth, useTheme } from '@/components/providers';
-import { Badge, Button, Card } from '@/components/ui';
+import { Badge, Button, Card, Input } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
 
 type ProviderId = 'gemini' | 'groq' | 'nvidia' | 'openai';
@@ -96,6 +98,28 @@ function SettingsContent() {
   >({});
   const [testingId, setTestingId] = useState<ProviderId | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const deleteAccountMutation = useMutation({
+    mutationFn: () =>
+      apiFetch('/settings/account/delete', {
+        method: 'POST',
+        body: JSON.stringify({
+          confirm: 'DELETE',
+          reason: deleteReason.trim() || undefined,
+        }),
+      }),
+    onSuccess: async () => {
+      setDeleteError(null);
+      setDeleteConfirmText('');
+      await refreshUser();
+    },
+    onError: (err) => {
+      setDeleteError(err instanceof Error ? err.message : 'Could not schedule account deletion.');
+    },
+  });
 
   useEffect(() => {
     if (settings) {
@@ -391,6 +415,109 @@ function SettingsContent() {
           {mutation.isPending ? 'Saving...' : 'Save AI Keys & Settings'}
         </Button>
       </div>
+
+      <Card
+        id="account-deletion"
+        className="space-y-4 border-red-200 bg-red-50/40 p-6 dark:border-red-900/60 dark:bg-red-950/20"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-red-700 dark:text-red-300">
+              <AlertTriangle className="h-4 w-4" />
+              <h2 className="text-base font-semibold">Danger Zone: Delete Account &amp; Profile</h2>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Schedule permanent deletion of your ApplyJobs account, candidate profiles, uploaded and tailored resumes, applications, outreach logs, saved jobs, and encrypted AI keys.
+            </p>
+          </div>
+          <Badge tone="red">{ACCOUNT_DELETION_GRACE_DAYS}-day recovery window</Badge>
+        </div>
+
+        <ul className="list-disc space-y-1.5 pl-5 text-xs text-slate-600 dark:text-slate-300">
+          <li>
+            Active refresh sessions are revoked immediately and any recurring subscription renewal is switched off.
+          </li>
+          <li>
+            You have <strong>{ACCOUNT_DELETION_GRACE_DAYS} calendar days</strong> to sign back in and click{' '}
+            <strong>Cancel Deletion &amp; Recover Account</strong> to restore all of your data intact.
+          </li>
+          <li>
+            If you do not recover within {ACCOUNT_DELETION_GRACE_DAYS} days, your database records, stored resume files, and any hosted recruiter boards are permanently erased.
+          </li>
+        </ul>
+
+        {user?.role === 'ADMIN' ? (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            Administrator accounts cannot be self-deleted from Settings to safeguard platform administration.
+          </div>
+        ) : (
+          <div className="space-y-3 border-t border-red-200/70 pt-4 dark:border-red-900/50">
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="delete-confirm-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-200"
+                >
+                  Type <code>DELETE</code> to confirm
+                </label>
+                <Input
+                  id="delete-confirm-input"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  autoComplete="off"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="delete-reason-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-200"
+                >
+                  Reason (optional)
+                </label>
+                <Input
+                  id="delete-reason-input"
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  maxLength={400}
+                  placeholder="Got a job offer, privacy preference, etc."
+                />
+              </div>
+            </div>
+
+            {deleteError && (
+              <div className="rounded-lg border border-red-300 bg-red-100/70 px-3 py-2 text-xs text-red-800 dark:border-red-800 dark:bg-red-950/50 dark:text-red-200">
+                {deleteError}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                See our{' '}
+                <Link href="/privacy" className="underline hover:text-slate-900 dark:hover:text-white">
+                  Privacy Policy
+                </Link>{' '}
+                and{' '}
+                <Link href="/terms" className="underline hover:text-slate-900 dark:hover:text-white">
+                  Terms &amp; Conditions
+                </Link>
+                .
+              </span>
+              <Button
+                type="button"
+                variant="danger"
+                disabled={deleteConfirmText.trim() !== 'DELETE' || deleteAccountMutation.isPending}
+                onClick={() => deleteAccountMutation.mutate()}
+              >
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                {deleteAccountMutation.isPending
+                  ? 'Scheduling deletion...'
+                  : `Delete Account (${ACCOUNT_DELETION_GRACE_DAYS}-Day Recovery)`}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

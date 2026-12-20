@@ -118,7 +118,7 @@ function Hero() {
             </a>
           </div>
           <p className="lp-fine">
-            The free plan includes every feature, with {FREE_DAILY_TAILOR_LIMIT} tailored resumes and {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day.
+            Start free with 5 autofills (unlimited with your own API key), {FREE_DAILY_TAILOR_LIMIT} tailored resume job/day (3 regenerations/job), and {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks/day.
           </p>
         </div>
         <HeroDemo />
@@ -418,6 +418,8 @@ function Footer() {
             </a>
           ))}
           <Link href="/login">Sign in</Link>
+          <Link href="/privacy">Privacy</Link>
+          <Link href="/terms">Terms</Link>
           <a href="/llms.txt">AI guide</a>
         </nav>
       </div>

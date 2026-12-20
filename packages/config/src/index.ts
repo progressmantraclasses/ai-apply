@@ -205,9 +205,9 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     yearlyInr: 490,
     threeMonthPassInr: 129,
     features: [
-      'Chrome Extension Autofill across 44+ Indian & global ATS platforms',
+      'Chrome Extension Autofill across 44+ Indian & global ATS platforms (unlimited with BYOK key)',
       '1 Candidate Profile & Resume storage',
-      'Basic AI form mapping (with BYOK support)',
+      '1 tailored resume job/day (up to 3 regenerations for that job)',
       'Application status tracker',
     ],
   },
@@ -220,10 +220,10 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     yearlyInr: 1990,
     threeMonthPassInr: 499,
     features: [
-      'Everything in Starter + Unlimited Profiles & Resume Versions',
+      'Unlimited Chrome Extension Autofills without needing your own API key',
+      'Unlimited AI Resume Tailoring & Regenerations across jobs',
       'Multi-step LinkedIn Easy Apply & Workday Save & Continue engine',
-      'Priority AI Dropdown & Custom Question Answers (Gemini / Groq / BYOK)',
-      'Transparent Job Match Scoring & Skill Gap Insights',
+      'Priority AI Dropdown & Custom Question Answers + Match Insights',
     ],
   },
   {
@@ -234,7 +234,7 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     yearlyInr: 2990,
     threeMonthPassInr: 749,
     features: [
-      'Everything in Pro + Unlimited AI Job Tailoring & Q&A',
+      'Everything in Pro + Unlimited Profiles, Resumes & Email Checks',
       'Auto-sync Greenhouse, Lever & Ashby job boards',
       'Dedicated priority worker queue & exportable application analytics',
       'Early access to new Indian & enterprise ATS adapters',
@@ -270,6 +270,8 @@ export const FREE_PERSONAL_EMAIL_DOMAINS = new Set<string>([
   'yahoo.com',
   'yahoo.co.in',
   'yahoo.in',
+  'ymail.com',
+  'rocketmail.com',
   'outlook.com',
   'hotmail.com',
   'live.com',
@@ -282,13 +284,70 @@ export const FREE_PERSONAL_EMAIL_DOMAINS = new Set<string>([
   'pm.me',
   'aol.com',
   'rediffmail.com',
+  'rediff.com',
+  'sify.com',
   'yandex.com',
+  'yandex.ru',
+  'yandex.in',
   'gmx.com',
+  'gmx.net',
+  'gmx.de',
   'mail.com',
+  'mail.ru',
   'tutanota.com',
+  'tuta.io',
+  'tuta.com',
+  'zoho.com',
   'zoho.in',
+  'zohomail.com',
+  'zohomail.in',
   'fastmail.com',
   'hey.com',
+  'duck.com',
+  'inbox.com',
+  'lycos.com',
+  'qq.com',
+  '163.com',
+  '126.com',
+  'naver.com',
+  'daum.net',
+  'web.de',
+  'freenet.de',
+  'btinternet.com',
+  'comcast.net',
+  'verizon.net',
+  'att.net',
+  'bellsouth.net',
+  'sbcglobal.net',
+  'earthlink.net',
+  'cox.net',
+  'optonline.net',
+  'sky.com',
+  'virginmedia.com',
+  'talktalk.net',
+  'orange.fr',
+  'wanadoo.fr',
+  'free.fr',
+  'laposte.net',
+  'libero.it',
+  'virgilio.it',
+  'tiscali.it',
+  'terra.com.br',
+  'uol.com.br',
+  'bol.com.br',
+  'mailinator.com',
+  'yopmail.com',
+  'guerrillamail.com',
+  '10minutemail.com',
+  'tempmail.com',
+  'temp-mail.org',
+  'trashmail.com',
+  'sharklasers.com',
+  'dispostable.com',
+  'fakeinbox.com',
+  'maildrop.cc',
+  'getnada.com',
+  'mohmal.com',
 ]);
 
 export function extractEmailDomain(email: string): string {
@@ -518,9 +577,16 @@ export function inferSyncGroup(
   return 'General';
 }
 
-export const FREE_DAILY_TAILOR_LIMIT = 5;
+export const FREE_DAILY_TAILOR_LIMIT = 1;
+export const FREE_PER_JOB_TAILOR_REGEN_LIMIT = 3;
 
 export function hasUnlimitedTailorPlan(planCode?: string | null): boolean {
+  return planCode === 'PRO' || planCode === 'MAX';
+}
+
+export const FREE_AUTOFILL_LIMIT = 5;
+
+export function hasUnlimitedAutofillPlan(planCode?: string | null): boolean {
   return planCode === 'PRO' || planCode === 'MAX';
 }
 
@@ -531,6 +597,8 @@ export const EMAIL_DOMAIN_SEARCH_UNITS = 3;
 export function hasUnlimitedEmailToolsPlan(planCode?: string | null): boolean {
   return planCode === 'PRO' || planCode === 'MAX';
 }
+
+export const ACCOUNT_DELETION_GRACE_DAYS = 30;
 
 export * from './job-level';
 export * from './india-mnc-careers';

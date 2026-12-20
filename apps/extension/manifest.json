@@ -1,8 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "ApplyJobs — Free Auto Apply & AI Job Assistant",
+  "name": "ApplyJobs — AI Job Application Assistant",
+  "short_name": "ApplyJobs",
   "version": "0.1.0",
-  "description": "Free auto apply & AI job application assistant: detect supported ATS pages, view match scores, generate grounded answers, and autofill forms.",
+  "minimum_chrome_version": "116",
+  "description": "Detect job applications on ATS sites, check match scores, draft grounded answers, and autofill forms with your review.",
   "icons": {
     "16": "dist/icon-16.png",
     "48": "dist/icon-48.png",
@@ -12,11 +14,9 @@
     "storage",
     "activeTab",
     "scripting",
-    "sidePanel",
-    "tabs"
+    "sidePanel"
   ],
   "host_permissions": [
-    "http://*/*",
     "https://*/*"
   ],
   "action": {
@@ -24,7 +24,8 @@
     "default_title": "ApplyJobs Assistant",
     "default_icon": {
       "16": "dist/icon-16.png",
-      "48": "dist/icon-48.png"
+      "48": "dist/icon-48.png",
+      "128": "dist/icon-128.png"
     }
   },
   "side_panel": {
@@ -114,6 +115,9 @@
     },
     {
       "matches": [
+        "https://applyjobs.shivamtiwari.me/*",
+        "https://applyjobs.in/*",
+        "https://www.applyjobs.in/*",
         "http://localhost:3000/*",
         "http://127.0.0.1:3000/*"
       ],

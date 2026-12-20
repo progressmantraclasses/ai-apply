@@ -29,6 +29,7 @@ import type {
 } from '@applypilot/shared-types';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
+import { safeHref } from '@/lib/safe-url';
 import {
   getExtensionBatchStatus,
   pingExtension,
@@ -329,7 +330,7 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
               <p className="text-xs text-muted-foreground">
                 {quota?.isUnlimited
                   ? `Unlimited custom resumes/day (${quota.usedToday} generated today)`
-                  : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 5} tailored today (${quota?.remaining ?? 5} left) · Pro unlocks unlimited`}
+                  : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 1} job tailored today (${quota?.remaining ?? 1} left, +3 regens/job) · Pro unlocks unlimited`}
               </p>
             </div>
           </div>
@@ -351,8 +352,8 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              <strong>5/5 customized resume limit reached today.</strong> Remaining jobs will either use your{' '}
-              <strong>Normal Resume</strong> or you can upgrade to <strong>Pro / Max</strong> for unlimited tailoring.
+              <strong>Daily free tailored resume limit reached ({quota.dailyLimit ?? 1}/day).</strong> You can still regenerate that job up to 3 times, use your{' '}
+              <strong>Normal Resume</strong>, or upgrade to <strong>Pro / Max</strong> for unlimited tailoring.
             </span>
           </div>
           <Link href="/pricing">
@@ -680,9 +681,9 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
 
                     {item.job?.applicationUrl && (
                       <a
-                        href={item.tabUrl || item.job.applicationUrl}
+                        href={safeHref(item.tabUrl || item.job.applicationUrl) ?? '#'}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs hover:bg-muted"
                         title="Open job tab"
                       >
@@ -741,8 +742,8 @@ function FailureHelp({ itemId }: { itemId: string }) {
         <div className="mt-1 space-y-1 rounded border border-border bg-muted/40 p-2">
           <p className="font-medium">{data.reason}</p>
           <p className="text-muted-foreground">{data.advice}</p>
-          {data.job?.applicationUrl && (
-            <a href={data.job.applicationUrl} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+          {safeHref(data.job?.applicationUrl) && (
+            <a href={safeHref(data.job?.applicationUrl)} target="_blank" rel="noopener noreferrer" className="text-primary underline">
               Open the application page
             </a>
           )}

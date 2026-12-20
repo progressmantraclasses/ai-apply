@@ -70,7 +70,10 @@ export class LocalStorageService implements StorageProvider {
     const privateKey = (process.env.IMAGEKIT_PRIVATE_KEY || '').trim();
     const urlEndpoint = (process.env.IMAGEKIT_URL_ENDPOINT || '').trim().replace(/\/+$/, '');
     const baseFolder = ('/' + (process.env.IMAGEKIT_FOLDER || '/applyjobs').trim()).replace(/\/+/g, '/').replace(/\/$/, '');
-    const isPrivateFile = (process.env.IMAGEKIT_PRIVATE_FILES || 'true').trim().toLowerCase() !== 'false';
+    const isProd = process.env.NODE_ENV === 'production';
+    const isPrivateFile = isProd
+      ? true
+      : (process.env.IMAGEKIT_PRIVATE_FILES || 'true').trim().toLowerCase() !== 'false';
     if (!privateKey || !urlEndpoint) {
       throw new Error('STORAGE_DRIVER=imagekit requires IMAGEKIT_PRIVATE_KEY and IMAGEKIT_URL_ENDPOINT to be set.');
     }
@@ -138,11 +141,28 @@ export class LocalStorageService implements StorageProvider {
     if (this.driver === 's3') {
       const { client, sdk, bucket } = this.getS3();
       const key = `${folder}/${fileName}`;
-      await client.send(new sdk.PutObjectCommand({ Bucket: bucket, Key: key, Body: buffer }));
+      const contentType =
+        safeExt === '.docx'
+          ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+          : safeExt === '.pdf'
+            ? 'application/pdf'
+            : 'application/octet-stream';
+      await client.send(
+        new sdk.PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: buffer,
+          ContentType: contentType,
+          ServerSideEncryption: 'AES256',
+        }),
+      );
       return { storagePath: key, size: buffer.length };
     }
 
-    const dirPath = path.join(this.baseDir, folder);
+    const dirPath = path.resolve(this.baseDir, folder);
+    if (dirPath !== this.baseDir && !dirPath.startsWith(this.baseDir + path.sep)) {
+      throw new Error('Invalid storage folder');
+    }
     await fs.mkdir(dirPath, { recursive: true });
     const fullPath = path.join(dirPath, fileName);
     await fs.writeFile(fullPath, buffer);

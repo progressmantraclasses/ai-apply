@@ -168,12 +168,12 @@ function PricingContent() {
         return;
       }
 
-      if (order.testMode) {
+      if (order.testMode && process.env.NODE_ENV !== 'production') {
         setSandboxOrder(order);
       } else {
         setBanner({
           tone: 'red',
-          text: 'Razorpay checkout script unavailable. Refresh the page and retry.',
+          text: 'Payment checkout is temporarily unavailable. Please refresh the page and retry.',
         });
       }
     } catch (err) {
@@ -271,7 +271,7 @@ function PricingContent() {
         />
       </div>
 
-      {sandboxOrder && (
+      {sandboxOrder && process.env.NODE_ENV !== 'production' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <Card className="w-full max-w-md p-6 space-y-4">
             <div className="flex items-center justify-between">
@@ -279,7 +279,7 @@ function PricingContent() {
               <Badge tone="amber">SANDBOX MODE</Badge>
             </div>
             <p className="text-sm text-muted-foreground">
-              Razorpay live keys are not configured in `.env`, so sandbox test mode is enabled for immediate end-to-end verification.
+              Sandbox test checkout is active in local development mode only.
             </p>
             <div className="rounded-lg border border-border bg-muted/40 p-4 space-y-1.5 text-sm">
               <div className="flex justify-between">

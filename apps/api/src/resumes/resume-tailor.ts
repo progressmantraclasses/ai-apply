@@ -73,7 +73,7 @@ export function buildTailorPrompt(
     `JD-matched skills the candidate HAS: ${JSON.stringify(matchedSkills)}`,
     `JD skills the candidate LACKS (do not claim): ${JSON.stringify(missingSkills)}`,
     `JobDescription: ${wrapUntrusted('job_description', job.description, 6000)}`,
-    `Resume: ${compactJson(slim, 9000)}`,
+    `Resume: ${wrapUntrusted('resume_data', compactJson(slim, 9000), 9200)}`,
   ]
     .filter(Boolean)
     .join('\n');

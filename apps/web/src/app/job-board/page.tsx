@@ -26,6 +26,7 @@ import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
 import { apiFetch } from '@/lib/api';
+import { safeHref } from '@/lib/safe-url';
 
 interface BoardJobItem extends JobDto {
   source?: { name: string; sourceType: string };
@@ -666,9 +667,9 @@ function JobBoardContent() {
                       </Button>
                     ) : (
                       <a
-                        href={job.applicationUrl}
+                        href={safeHref(job.applicationUrl) ?? '#'}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:opacity-90"
                       >
                         Apply on Portal

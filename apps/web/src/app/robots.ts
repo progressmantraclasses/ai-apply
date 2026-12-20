@@ -5,6 +5,8 @@ const ALLOW_PUBLIC = [
   '/',
   '/pricing',
   '/login',
+  '/privacy',
+  '/terms',
   '/llms.txt',
   '/llms-full.txt',
   '/favicon.ico',

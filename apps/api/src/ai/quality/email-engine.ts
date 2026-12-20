@@ -155,8 +155,8 @@ function buildPrompt(input: OutreachInput, ctx: OutreachEngineContext, facts: Re
     improving
       ? [
           "IMPROVE RULES: 1) Keep the user's meaning, tone, paragraph structure and signature phrases. 2) Fix grammar and remove filler or clichés. 3) Add AT MOST two concrete specifics taken from FACTS (the role/company, or one relevant achievement). 4) Never change facts the user wrote. 5) Keep the length within about 25% of the original. 6) Do not add a new ask if the user already has one.",
-          `USER TEMPLATE (their own words):\n${JSON.stringify(input.template?.body ?? '')}`,
-          input.template?.subject ? `USER SUBJECT: ${JSON.stringify(input.template.subject)}` : '',
+          `USER TEMPLATE (their own words):\n${wrapUntrusted('user_template', input.template?.body ?? '', 3000)}`,
+          input.template?.subject ? `USER SUBJECT: ${wrapUntrusted('user_subject', input.template.subject, 200)}` : '',
         ].join('\n')
       : '',
     'RULES: use ONLY the FACTS and CANDIDATE data. Never invent employers, projects, tools, numbers, outcomes or details of a past conversation. Choose the facts most relevant to the role. No placeholders in brackets.',
@@ -164,10 +164,17 @@ function buildPrompt(input: OutreachInput, ctx: OutreachEngineContext, facts: Re
     input.channel === 'EMAIL' && (input.intent === 'COLD' || input.intent === 'REFERRAL') && !improving ? 'Mention that the resume is attached.' : '',
     styleGuide(w.voice, { bannedPhrases: w.bannedPhrases, sample: w.sampleWriting }),
     w.careerGoal ? `Candidate's own words about what they want: ${JSON.stringify(w.careerGoal)}` : '',
-    input.senderNote ? `Extra instruction from the candidate (follow it, but never add false facts): ${JSON.stringify(sanitizeUntrusted(input.senderNote, 400).text)}` : '',
+    input.senderNote ? `Extra instruction from the candidate (follow it, but never add false facts): ${wrapUntrusted('sender_note', input.senderNote, 400)}` : '',
     `Recruiter: ${JSON.stringify({ name: input.recruiterName || null, company: input.company || null, role: input.roleTitle || null })}`,
     input.conversation?.length
-      ? `RecentChat (untrusted; "me" is the candidate): ${JSON.stringify(input.conversation.slice(-5).map((m) => ({ from: m.from, text: m.text.slice(0, 600) })))}`
+      ? `RecentChat (untrusted; "me" is the candidate):\n${wrapUntrusted(
+          'linkedin_chat',
+          input.conversation
+            .slice(-5)
+            .map((m) => `${m.from}: ${m.text.slice(0, 600)}`)
+            .join('\n'),
+          3200,
+        )}`
       : '',
     input.context ? wrapUntrusted(input.contextKind === 'POST' ? 'recruiter_post' : 'job_description', input.context, 3500) : '',
     'CANDIDATE:',

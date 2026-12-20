@@ -20,7 +20,7 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import type { CandidateProfileDto } from '@applypilot/shared-types';
 import { z } from 'zod';
 import { AIModule, AIService } from '../ai/ai.module';
@@ -51,12 +51,15 @@ export function isValidEmail(value: string): boolean {
 }
 
 function stateSecret(): string {
-  return jwtAccessSecret();
+  return createHash('sha256').update(`${jwtAccessSecret()}:gmail-oauth-state-v1`).digest('hex');
 }
 
-/** Signed, short-lived OAuth `state` so the public callback can trust which user is connecting. */
+const usedOAuthStateNonces = new Map<string, number>();
+
+/** Signed, short-lived, single-use OAuth `state` so the public callback prevents CSRF and replay. */
 export function signOAuthState(userId: string, now = Date.now()): string {
-  const payload = Buffer.from(JSON.stringify({ u: userId, e: now + STATE_TTL_MS })).toString('base64url');
+  const jti = randomBytes(16).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ u: userId, e: now + STATE_TTL_MS, j: jti })).toString('base64url');
   const sig = createHmac('sha256', stateSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
@@ -69,8 +72,21 @@ export function verifyOAuthState(state: string, now = Date.now()): string | null
   const b = Buffer.from(expected);
   if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
   try {
-    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { u?: string; e?: number };
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      u?: string;
+      e?: number;
+      j?: string;
+    };
     if (!data.u || !data.e || data.e < now) return null;
+    if (data.j) {
+      if (usedOAuthStateNonces.has(data.j)) return null;
+      if (usedOAuthStateNonces.size > 5000) {
+        for (const [k, exp] of usedOAuthStateNonces.entries()) {
+          if (exp < now) usedOAuthStateNonces.delete(k);
+        }
+      }
+      usedOAuthStateNonces.set(data.j, data.e);
+    }
     return data.u;
   } catch {
     return null;
@@ -603,7 +619,17 @@ export class OutreachService {
       }
     }
 
-    const { attachment, warning } = await this.loadAttachment(userId, input.attachResume, input.resumeId);
+    let validResumeId: string | null = null;
+    if (input.resumeId) {
+      const owned = await this.prisma.resume.findFirst({
+        where: { id: input.resumeId, userId },
+        select: { id: true },
+      });
+      if (!owned) throw new BadRequestException('Invalid resumeId');
+      validResumeId = owned.id;
+    }
+
+    const { attachment, warning } = await this.loadAttachment(userId, input.attachResume, validResumeId ?? undefined);
     const fromName = await this.displayName(userId);
     const base = {
       userId,
@@ -617,7 +643,7 @@ export class OutreachService {
       subject: input.subject,
       body: input.body,
       attachResume: Boolean(attachment),
-      resumeId: input.resumeId ?? null,
+      resumeId: validResumeId,
     };
     try {
       const sent = await this.gmail.send(userId, {

@@ -6,6 +6,7 @@ import { QUEUE_NAMES } from '@applypilot/config';
 import { buildRedisOptions } from './common/redis-config';
 import { ResumeParserService } from './resumes/resume-parser.service';
 import { LocalStorageService } from './storage/storage.module';
+import { purgeExpiredScheduledDeletions } from './users/account-deletion.util';
 
 const BATCH = 5_000;
 
@@ -116,8 +117,12 @@ async function startWorker() {
       await purge('password_reset_tokens', 'password_reset_tokens', `expires_at < now() - interval '1 day'`);
       await purge('notifications(read)', 'notifications', `is_read = true AND created_at < now() - interval '60 days'`);
       await purge('notifications(all)', 'notifications', `created_at < now() - interval '180 days'`);
-      await purge('ai_generations', 'ai_generations', `created_at < now() - interval '${Number(process.env.RETAIN_AI_DAYS || 90)} days'`);
-      await purge('automation_sessions', 'automation_sessions', `started_at < now() - interval '${Number(process.env.RETAIN_SESSIONS_DAYS || 180)} days'`);
+      const retainAiDays = Math.min(Math.max(Math.trunc(Number(process.env.RETAIN_AI_DAYS) || 90), 1), 3650);
+      const retainSessionsDays = Math.min(Math.max(Math.trunc(Number(process.env.RETAIN_SESSIONS_DAYS) || 180), 1), 3650);
+      await purge('ai_generations', 'ai_generations', `created_at < now() - interval '${retainAiDays} days'`);
+      await purge('automation_sessions', 'automation_sessions', `started_at < now() - interval '${retainSessionsDays} days'`);
+      const { purgedCount } = await purgeExpiredScheduledDeletions(prisma, storage, 50);
+      if (purgedCount > 0) logger.log(`Retention: permanently deleted ${purgedCount} expired scheduled-deletion user account(s)`);
     } catch (err) {
       logger.warn(`Retention error: ${err instanceof Error ? err.message : String(err)}`);
     }

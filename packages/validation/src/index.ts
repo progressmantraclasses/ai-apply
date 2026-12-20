@@ -1,5 +1,37 @@
 import { z } from 'zod';
 
+/** Allows only http:// and https:// URLs (blocks javascript:, data:, vbscript:, file:, etc.). */
+export const httpUrlSchema = z
+  .string()
+  .url('Valid http(s) URL is required')
+  .refine(
+    (val) => {
+      try {
+        const p = new URL(val).protocol;
+        return p === 'http:' || p === 'https:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Only http:// and https:// URLs are allowed' },
+  );
+
+export const jobSearchSchema = z.object({
+  q: z.string().max(200).optional(),
+  location: z.string().max(150).optional(),
+  sourceType: z.string().max(60).optional(),
+  atsPlatform: z.string().max(60).optional(),
+  workMode: z.string().max(60).optional(),
+  employmentType: z.string().max(60).optional(),
+  jobTypes: z.string().max(120).optional(),
+  experience: z.number().finite().min(0).max(50).optional(),
+  closingWindow: z.string().max(40).optional(),
+  feed: z.string().max(40).optional(),
+  sort: z.string().max(40).optional(),
+  page: z.number().int().min(1).max(1000).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
 export const registerSchema = z.object({
   email: z.string().email('Valid email is required'),
   password: z
@@ -131,7 +163,7 @@ export const projectInputSchema = z.object({
   title: z.string().min(1),
   description: z.string().optional().nullable(),
   technologies: z.array(z.string()).optional(),
-  projectUrl: z.string().url().optional().nullable().or(z.literal('')),
+  projectUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
 });
 
 export const certificationInputSchema = z.object({
@@ -139,7 +171,7 @@ export const certificationInputSchema = z.object({
   issuer: z.string().optional().nullable(),
   issueDate: z.string().optional().nullable(),
   expiryDate: z.string().optional().nullable(),
-  credentialUrl: z.string().url().optional().nullable().or(z.literal('')),
+  credentialUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
 });
 
 export const achievementInputSchema = z.object({
@@ -153,9 +185,9 @@ export const createProfileSchema = z.object({
   email: z.string().email().optional().nullable().or(z.literal('')),
   phone: z.string().max(40).optional().nullable(),
   location: z.string().max(150).optional().nullable(),
-  linkedinUrl: z.string().url().optional().nullable().or(z.literal('')),
-  githubUrl: z.string().url().optional().nullable().or(z.literal('')),
-  portfolioUrl: z.string().url().optional().nullable().or(z.literal('')),
+  linkedinUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
+  githubUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
+  portfolioUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
   currentDesignation: z.string().max(150).optional().nullable(),
   experienceYears: z.number().min(0).max(60).optional().nullable(),
   expectedSalary: z.string().max(100).optional().nullable(),
@@ -182,7 +214,7 @@ export const createJobSchema = z.object({
   salaryMin: z.number().int().nonnegative().optional(),
   salaryMax: z.number().int().nonnegative().optional(),
   currency: z.string().max(10).optional(),
-  applicationUrl: z.string().url(),
+  applicationUrl: httpUrlSchema,
   sourcePlatform: z
     .enum(['GREENHOUSE', 'LEVER', 'ASHBY', 'WORKDAY', 'LINKEDIN', 'MANUAL'])
     .optional(),
@@ -197,7 +229,7 @@ export const createJobSchema = z.object({
 
 export const recordExtensionFillSchema = z.object({
   jobId: z.string().uuid().optional(),
-  url: z.string().url(),
+  url: httpUrlSchema,
   title: z.string().min(1).max(250).optional(),
   companyName: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
@@ -210,7 +242,7 @@ export const recordExtensionFillSchema = z.object({
 });
 
 export const importJobUrlSchema = z.object({
-  url: z.string().url(),
+  url: httpUrlSchema,
 });
 
 export const syncJobsSchema = z.object({
@@ -288,7 +320,7 @@ export const generateAnswerSchema = z.object({
 export const googleAuthSchema = z.object({
   credential: z.string().min(20).optional(),
   code: z.string().min(5).optional(),
-  redirectUri: z.string().url().optional(),
+  redirectUri: httpUrlSchema.optional(),
 });
 
 export const adminLoginSchema = z.object({
@@ -409,7 +441,7 @@ export const recruiterPostJobSchema = z
     salaryMax: z.number().int().min(20000).optional().nullable(),
     currency: z.string().max(10).default('INR'),
     applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).default('OUR_PLATFORM'),
-    applicationUrl: z.string().url().optional().nullable().or(z.literal('')),
+    applicationUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
     expiresAt: z.string().optional().nullable(),
     customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
   })
@@ -429,7 +461,7 @@ export const recruiterUpdateJobSchema = z.object({
   salaryMax: z.number().int().min(20000).optional().nullable(),
   isBoardActive: z.boolean().optional(),
   applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
-  applicationUrl: z.string().url().optional().nullable().or(z.literal('')),
+  applicationUrl: httpUrlSchema.optional().nullable().or(z.literal('')),
   expiresAt: z.string().optional().nullable(),
   customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
 });
@@ -450,7 +482,7 @@ export const adminUpdateJobSchema = z.object({
   approvalStatus: z.enum(['APPROVED', 'PENDING_APPROVAL', 'REJECTED']).optional(),
   approvalNotes: z.string().max(1000).optional().nullable(),
   applicationMode: z.enum(['OUR_PLATFORM', 'EXTERNAL_PORTAL']).optional(),
-  applicationUrl: z.string().url().optional(),
+  applicationUrl: httpUrlSchema.optional(),
   expiresAt: z.string().optional().nullable(),
   customQuestions: z.array(customQuestionFieldSchema).max(30).optional().nullable(),
 });
@@ -478,7 +510,7 @@ export const adminBulkDeleteJobsSchema = z.object({
 export const adminSyncAtsSchema = z.object({
   platform: z.string().min(2).max(60),
   boardToken: z.string().max(150).optional(),
-  careerUrl: z.string().url().optional().or(z.literal('')),
+  careerUrl: httpUrlSchema.optional().or(z.literal('')),
   companyName: z.string().max(150).optional(),
   syncGroup: z.string().max(120).optional(),
 });
@@ -486,7 +518,7 @@ export const adminSyncAtsSchema = z.object({
 export const adminBulkSyncAtsSchema = z.object({
   platform: z.string().min(2).max(60),
   boardTokens: z.array(z.string().min(1).max(120)).max(50).optional(),
-  careerUrl: z.string().url().optional().or(z.literal('')),
+  careerUrl: httpUrlSchema.optional().or(z.literal('')),
   keyword: z.string().max(180).optional(),
   categories: z.array(z.string().min(1).max(60)).max(20).optional(),
   syncGroup: z.string().max(120).optional(),
@@ -506,7 +538,7 @@ export const adminSyncScrapedJobsSchema = z.object({
 });
 
 export const careerPageInputSchema = z.object({
-  url: z.string().url('Valid https/http career page URL is required'),
+  url: httpUrlSchema,
   companyName: z.string().max(180).optional().nullable(),
   platform: z.string().max(60).optional().nullable(),
   syncGroup: z.string().max(120).optional().nullable(),
@@ -520,7 +552,7 @@ export const testCareerPagesSchema = z.object({
   pages: z
     .array(
       z.object({
-        url: z.string().url('Valid career URL is required'),
+        url: httpUrlSchema,
         companyName: z.string().max(180).optional().nullable(),
         platform: z.string().max(60).optional().nullable(),
       }),
@@ -538,7 +570,7 @@ export const testCareerPagesSchema = z.object({
 });
 
 export const createCareerPagesBulkSchema = z.object({
-  pages: z.array(careerPageInputSchema).min(1).max(1000),
+  pages: z.array(careerPageInputSchema).min(1).max(200),
 });
 
 export const updateCareerPageSchema = careerPageInputSchema.partial().extend({
@@ -562,7 +594,7 @@ export const syncCareerPagesBatchSchema = z.object({
 
 export const enqueueAutoApplySchema = z.object({
   jobIds: z.array(z.string().uuid()).max(50).optional(),
-  urls: z.array(z.string().url().max(1500)).max(30).optional(),
+  urls: z.array(httpUrlSchema.refine((u) => u.length <= 1500, 'URL too long')).max(30).optional(),
   profileId: z.string().uuid().optional().nullable(),
   resumeMode: z.enum(['DEFAULT', 'SELECTED', 'TAILORED']).default('DEFAULT'),
   resumeId: z.string().uuid().optional().nullable(),
@@ -582,13 +614,20 @@ export const prepareAutoApplySchema = z.object({
 
 export const recordAutoApplyResultSchema = z.object({
   status: z.enum(['FILLED', 'NEEDS_USER', 'APPLIED', 'FAILED', 'SKIPPED']),
-  filledCount: z.number().int().min(0).default(0),
-  totalFields: z.number().int().min(0).default(0),
-  missingFields: z.array(z.string()).max(100).optional(),
-  warnings: z.array(z.string()).max(50).optional(),
-  tabUrl: z.string().max(2000).optional().nullable(),
+  filledCount: z.number().int().min(0).max(500).default(0),
+  totalFields: z.number().int().min(0).max(500).default(0),
+  missingFields: z.array(z.string().max(300)).max(100).optional(),
+  warnings: z.array(z.string().max(500)).max(50).optional(),
+  tabUrl: httpUrlSchema.refine((u) => u.length <= 2000, 'URL too long').optional().nullable().or(z.literal('/job-board')),
   errorMessage: z.string().max(1000).optional().nullable(),
   tailoredResumeId: z.string().uuid().optional().nullable(),
   usedNormalFallback: z.boolean().optional(),
   upgradeSuggested: z.boolean().optional(),
+});
+
+export const requestAccountDeletionSchema = z.object({
+  confirm: z.literal('DELETE', {
+    errorMap: () => ({ message: 'Type DELETE to confirm account deletion.' }),
+  }),
+  reason: z.string().max(400).optional(),
 });

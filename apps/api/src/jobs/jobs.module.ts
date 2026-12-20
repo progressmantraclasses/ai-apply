@@ -24,6 +24,9 @@ import {
   syncJobsSchema,
 } from '@applypilot/validation';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { jobSearchSchema } from '@applypilot/validation';
+import { canUserAccessJob, clampPage } from '../common/job-access';
+import { AdminGuard } from '../auth/admin.guard';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { inferSyncGroup } from '@applypilot/config';
@@ -280,16 +283,23 @@ export class JobsService {
     return null;
   }
 
-  async upsertNormalizedJob(details: JobDetails) {
-    const res = await this.upsertNormalizedJobWithStatus(details);
+  async upsertNormalizedJob(
+    details: JobDetails,
+    opts?: { actorUserId?: string; actorRole?: string },
+  ) {
+    const res = await this.upsertNormalizedJobWithStatus(details, opts);
     return res.job;
   }
 
-  async upsertNormalizedJobWithStatus(details: JobDetails): Promise<{
+  async upsertNormalizedJobWithStatus(
+    details: JobDetails,
+    opts?: { actorUserId?: string; actorRole?: string },
+  ): Promise<{
     job: Awaited<ReturnType<PrismaService['job']['create']>>;
     inserted: boolean;
     duplicateSkipped: boolean;
   }> {
+    const isAdminActor = !opts?.actorRole || opts.actorRole === 'ADMIN';
     const source = await this.ensureSource(details.sourcePlatform as JobSourceType);
     const now = new Date();
 
@@ -303,7 +313,11 @@ export class JobsService {
       extractDeadlineFromText(details.description) ??
       (details.capturedViaExtension ? defaultExtensionExpiry(now) : null);
 
-    const isBoardActive = parsedExpiresAt ? parsedExpiresAt.getTime() > now.getTime() : true;
+    const isBoardActive = isAdminActor
+      ? parsedExpiresAt
+        ? parsedExpiresAt.getTime() > now.getTime()
+        : true
+      : false;
     const resolvedAts =
       details.atsPlatform || inferAtsPlatformFromUrl(details.applicationUrl) || details.sourcePlatform;
     const canonicalKey = this.buildCanonicalKey(details);
@@ -315,35 +329,44 @@ export class JobsService {
 
     const existing = await this.findExistingDuplicateJob(source.id, details, canonicalKey);
     if (existing) {
-      const nextExpiry = parsedExpiresAt ?? existing.expiresAt;
+      // Non-admin users must never overwrite recruiter-owned or unapproved jobs or flip board visibility.
+      if (!isAdminActor && (existing.recruiterUserId || existing.approvalStatus !== 'APPROVED')) {
+        if (!canUserAccessJob(existing, opts?.actorUserId, opts?.actorRole)) {
+          throw new NotFoundException('Job not found');
+        }
+        return { job: existing, inserted: false, duplicateSkipped: true };
+      }
+      const nextExpiry = isAdminActor ? (parsedExpiresAt ?? existing.expiresAt) : existing.expiresAt;
       const nextActive =
-        existing.approvalStatus === 'APPROVED'
+        isAdminActor && existing.approvalStatus === 'APPROVED'
           ? nextExpiry
             ? nextExpiry.getTime() > now.getTime()
             : true
-          : false;
+          : existing.isBoardActive;
       const updated = await this.prisma.job.update({
         where: { id: existing.id },
         data: {
-          ...(details.title && details.title !== 'Application Form' ? { title: details.title } : {}),
-          ...(details.companyName && details.companyName !== 'Company'
+          ...(isAdminActor && details.title && details.title !== 'Application Form' ? { title: details.title } : {}),
+          ...(isAdminActor && details.companyName && details.companyName !== 'Company'
             ? { companyName: details.companyName }
             : {}),
-          ...(details.location ? { location: details.location } : {}),
-          ...(details.employmentType ? { employmentType: details.employmentType } : {}),
-          ...jobLevelData({
-            title: details.title && details.title !== 'Application Form' ? details.title : existing.title,
-            description: details.description || existing.description,
-            employmentType: details.employmentType || existing.employmentType,
-          }),
-          ...(details.workMode ? { workMode: details.workMode } : {}),
-          ...(details.salaryMin !== undefined ? { salaryMin: details.salaryMin } : {}),
-          ...(details.salaryMax !== undefined ? { salaryMax: details.salaryMax } : {}),
+          ...(isAdminActor && details.location ? { location: details.location } : {}),
+          ...(isAdminActor && details.employmentType ? { employmentType: details.employmentType } : {}),
+          ...(isAdminActor
+            ? jobLevelData({
+                title: details.title && details.title !== 'Application Form' ? details.title : existing.title,
+                description: details.description || existing.description,
+                employmentType: details.employmentType || existing.employmentType,
+              })
+            : {}),
+          ...(isAdminActor && details.workMode ? { workMode: details.workMode } : {}),
+          ...(isAdminActor && details.salaryMin !== undefined ? { salaryMin: details.salaryMin } : {}),
+          ...(isAdminActor && details.salaryMax !== undefined ? { salaryMax: details.salaryMax } : {}),
           atsPlatform: existing.atsPlatform || resolvedAts,
           ...(!existing.syncGroup && resolvedSyncGroup ? { syncGroup: resolvedSyncGroup } : {}),
           ...(!existing.canonicalKey && canonicalKey ? { canonicalKey } : {}),
-          ...(parsedExpiresAt ? { expiresAt: parsedExpiresAt } : {}),
-          isBoardActive: nextActive,
+          ...(isAdminActor && parsedExpiresAt ? { expiresAt: parsedExpiresAt } : {}),
+          ...(isAdminActor ? { isBoardActive: nextActive } : {}),
           ...(details.capturedViaExtension
             ? {
                 communityFillCount: { increment: 1 },
@@ -354,6 +377,14 @@ export class JobsService {
         include: { source: true },
       });
       return { job: updated, inserted: false, duplicateSkipped: true };
+    }
+
+    const baseMetadata =
+      details.metadata && typeof details.metadata === 'object' && !Array.isArray(details.metadata)
+        ? { ...details.metadata }
+        : {};
+    if (!isAdminActor && opts?.actorUserId) {
+      baseMetadata.capturedByUserId = opts.actorUserId;
     }
 
     const created = await this.prisma.job.create({
@@ -374,13 +405,13 @@ export class JobsService {
         atsPlatform: resolvedAts,
         syncGroup: resolvedSyncGroup,
         canonicalKey,
-        approvalStatus: 'APPROVED',
+        approvalStatus: isAdminActor ? 'APPROVED' : 'PENDING_APPROVAL',
         postedAt: details.postedAt ? new Date(details.postedAt) : now,
         expiresAt: parsedExpiresAt,
         isBoardActive,
         communityFillCount: details.capturedViaExtension ? 1 : 0,
         lastFilledAt: details.capturedViaExtension ? now : null,
-        metadata: (details.metadata ?? {}) as Prisma.InputJsonValue,
+        metadata: baseMetadata as Prisma.InputJsonValue,
       },
       include: { source: true },
     });
@@ -403,6 +434,8 @@ export class JobsService {
     atsPlatform?: string | null;
     expiresAt?: string | null;
     filledCount?: number;
+    actorUserId?: string;
+    actorRole?: string;
   }) {
     const now = new Date();
     const explicitDeadline =
@@ -417,8 +450,23 @@ export class JobsService {
     }
 
     if (existing) {
+      // Never flip approval/visibility or mutate unapproved or recruiter-owned postings from an extension fill.
+      if (existing.recruiterUserId || existing.approvalStatus !== 'APPROVED') {
+        if (!canUserAccessJob(existing, input.actorUserId, input.actorRole)) {
+          return existing;
+        }
+        return this.prisma.job.update({
+          where: { id: existing.id },
+          data: {
+            communityFillCount: { increment: 1 },
+            lastFilledAt: now,
+          },
+          include: { source: true },
+        });
+      }
       const nextExpiresAt = explicitDeadline ?? existing.expiresAt ?? defaultExtensionExpiry(now);
-      const nextActive = nextExpiresAt.getTime() > now.getTime();
+      const nextActive =
+        existing.approvalStatus === 'APPROVED' && nextExpiresAt.getTime() > now.getTime();
       return this.prisma.job.update({
         where: { id: existing.id },
         data: {
@@ -446,19 +494,22 @@ export class JobsService {
         ? (resolvedAts as JobSourceType)
         : 'MANUAL';
 
-    return this.upsertNormalizedJob({
-      title: input.title || 'Application Form',
-      companyName: input.companyName || 'Company',
-      description: input.description || `Job filled via ApplyJobs Extension on ${input.url}`,
-      location: input.location ?? undefined,
-      employmentType: input.employmentType ?? undefined,
-      workMode: input.workMode ?? undefined,
-      applicationUrl: input.url,
-      sourcePlatform: mappedSource,
-      atsPlatform: resolvedAts,
-      expiresAt: explicitDeadline ? explicitDeadline.toISOString() : defaultExtensionExpiry(now).toISOString(),
-      capturedViaExtension: true,
-    });
+    return this.upsertNormalizedJob(
+      {
+        title: input.title || 'Application Form',
+        companyName: input.companyName || 'Company',
+        description: input.description || `Job filled via ApplyJobs Extension on ${input.url}`,
+        location: input.location ?? undefined,
+        employmentType: input.employmentType ?? undefined,
+        workMode: input.workMode ?? undefined,
+        applicationUrl: input.url,
+        sourcePlatform: mappedSource,
+        atsPlatform: resolvedAts,
+        expiresAt: explicitDeadline ? explicitDeadline.toISOString() : defaultExtensionExpiry(now).toISOString(),
+        capturedViaExtension: true,
+      },
+      { actorUserId: input.actorUserId, actorRole: input.actorRole },
+    );
   }
 
   private buildActiveBoardWhere(params: {
@@ -547,7 +598,7 @@ export class JobsService {
     limit?: number;
   }) {
     // NOTE: expiry pruning runs in the worker (see worker.ts); reads must never write.
-    const page = Math.min(MAX_BOARD_PAGE, Math.max(1, Number(params.page || 1)));
+    const page = clampPage(params.page, 1, MAX_BOARD_PAGE);
     const limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
     const where = this.buildActiveBoardWhere(params);
 
@@ -636,18 +687,20 @@ export class JobsService {
     };
   }
 
-  async getById(id: string) {
+  async getById(id: string, actorUserId?: string, actorRole?: string) {
     const job = await this.prisma.job.findUnique({
       where: { id },
       include: { source: true },
     });
-    if (!job) throw new NotFoundException('Job not found');
+    if (!job || !canUserAccessJob(job, actorUserId, actorRole)) {
+      throw new NotFoundException('Job not found');
+    }
     return job;
   }
 
-  async importUrl(url: string) {
+  async importUrl(url: string, opts?: { actorUserId?: string; actorRole?: string }) {
     const normalized = await this.jobSources.importFromUrl(url);
-    return this.upsertNormalizedJob(normalized);
+    return this.upsertNormalizedJob(normalized, opts);
   }
 
   async syncBoard(
@@ -1084,6 +1137,7 @@ export class JobsController {
 
   @Post('record-extension-fill')
   recordExtensionFill(
+    @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(recordExtensionFillSchema))
     body: {
       jobId?: string;
@@ -1099,28 +1153,36 @@ export class JobsController {
       filledCount?: number;
     },
   ) {
-    return this.jobsService.recordExtensionFill(body);
+    return this.jobsService.recordExtensionFill({
+      ...body,
+      actorUserId: user.userId,
+      actorRole: user.role,
+    });
   }
 
   @Post()
   create(
+    @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(createJobSchema))
     body: Omit<JobDetails, 'sourcePlatform'> & { sourcePlatform?: JobSourceType },
   ) {
-    return this.jobsService.upsertNormalizedJob({
-      ...body,
-      sourcePlatform: (body.sourcePlatform ?? 'MANUAL') as JobDetails['sourcePlatform'],
-    });
+    return this.jobsService.upsertNormalizedJob(
+      {
+        ...body,
+        sourcePlatform: (body.sourcePlatform ?? 'MANUAL') as JobDetails['sourcePlatform'],
+      },
+      { actorUserId: user.userId, actorRole: user.role },
+    );
   }
 
   @Get(':id')
-  getOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.jobsService.getById(id);
+  getOne(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.jobsService.getById(id, user.userId, user.role);
   }
 
   @Post('search')
   search(
-    @Body()
+    @Body(new ZodValidationPipe(jobSearchSchema))
     body: {
       q?: string;
       location?: string;
@@ -1141,8 +1203,11 @@ export class JobsController {
   }
 
   @Post('import-url')
-  importUrl(@Body(new ZodValidationPipe(importJobUrlSchema)) body: { url: string }) {
-    return this.jobsService.importUrl(body.url);
+  importUrl(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(importJobUrlSchema)) body: { url: string },
+  ) {
+    return this.jobsService.importUrl(body.url, { actorUserId: user.userId, actorRole: user.role });
   }
 
   @Post(':id/apply-on-platform')
@@ -1163,6 +1228,7 @@ export class JobsController {
     return this.jobsService.applyOnPlatform(user.userId, id, body);
   }
 
+  @UseGuards(AdminGuard)
   @Post('sync')
   sync(
     @Body(new ZodValidationPipe(syncJobsSchema))

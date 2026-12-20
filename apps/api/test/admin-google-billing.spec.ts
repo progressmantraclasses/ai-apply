@@ -248,6 +248,12 @@ describe('Admin God View, Google Auth & Billing INR Flows', () => {
           if (t) Object.assign(t, data);
           return t;
         }),
+        updateMany: jest.fn(async ({ where, data }: { where: { id: string; status?: string }; data: Record<string, unknown> }) => {
+          const t = txs.find((x) => x.id === where.id && (!where.status || x.status === where.status));
+          if (!t) return { count: 0 };
+          Object.assign(t, data);
+          return { count: 1 };
+        }),
       },
       subscription: {
         updateMany: jest.fn(async () => ({ count: 0 })),
@@ -296,6 +302,7 @@ describe('Admin God View, Google Auth & Billing INR Flows', () => {
       planCode: 'STARTER',
       billingCycle: 'MONTHLY',
       amountInr: 49,
+      currency: 'INR',
       status: 'PENDING',
       gatewayOrderId: 'order_rzp_001',
     });
@@ -304,11 +311,23 @@ describe('Admin God View, Google Auth & Billing INR Flows', () => {
       .update('order_rzp_001|pay_rzp_001')
       .digest('hex');
 
+    const origFetch = global.fetch;
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        order_id: 'order_rzp_001',
+        amount: 4900,
+        currency: 'INR',
+        status: 'captured',
+      }),
+    })) as unknown as typeof fetch;
+
     const rzpVerified = await billing.verifyOrder('u-1', {
       orderId: 'order_rzp_001',
       paymentId: 'pay_rzp_001',
       signature: sig,
     });
+    global.fetch = origFetch;
     expect(rzpVerified.verified).toBe(true);
     expect(rzpVerified.subscription?.amountInr).toBe(49);
 

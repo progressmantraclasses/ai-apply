@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { AcademicProfile, CandidatePreferences } from '@applypilot/shared-types';
 import { AutoApplyService } from '../auto-apply/auto-apply.module';
+import { canUserAccessJob } from '../common/job-access';
 import { CacheService } from '../common/cache.module';
 import { CoverLettersService } from '../cover-letters/cover-letters.module';
 import { MatchingService } from '../matching/matching.module';
@@ -38,9 +39,9 @@ export class CareerService {
     private readonly cache: CacheService,
   ) {}
 
-  private async requireJob(jobId: string) {
+  private async requireJob(jobId: string, userId?: string) {
     const job = await this.prisma.job.findUnique({ where: { id: jobId }, include: { source: true } });
-    if (!job) throw new NotFoundException('Job not found');
+    if (!job || !canUserAccessJob(job, userId)) throw new NotFoundException('Job not found');
     return job;
   }
 
@@ -78,7 +79,7 @@ export class CareerService {
   }
 
   async eligibility(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId);
+    const job = await this.requireJob(jobId, userId);
     const candidate = await this.matching.loadCandidate(userId);
     const academics = (candidate?.profile.preferences as CandidatePreferences | null)?.academics as AcademicProfile | undefined;
     return { jobId, ...checkEligibility(`${job.title}\n${job.description}`, academics) };
@@ -86,7 +87,7 @@ export class CareerService {
 
   /** Warns before applying twice to the same posting (listed by another source) or hammering one company. */
   async duplicateCheck(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId);
+    const job = await this.requireJob(jobId, userId);
     const mine = await this.prisma.application.findMany({
       where: { userId, status: { not: 'SAVED' } },
       include: { job: { select: { id: true, title: true, companyName: true, location: true } } },
@@ -122,13 +123,13 @@ export class CareerService {
   }
 
   async chooseResume(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId);
+    const job = await this.requireJob(jobId, userId);
     return pickBestResume(await this.userResumes(userId), job);
   }
 
   /** Everything needed to apply to one job in one place. Nothing is submitted. */
   async applyPack(userId: string, jobId: string, opts: { profileId?: string; coverLetter: boolean; queue: boolean }) {
-    const job = await this.requireJob(jobId);
+    const job = await this.requireJob(jobId, userId);
     const candidate = await this.matching.loadCandidate(userId, opts.profileId);
     if (!candidate) throw new BadRequestException('Create your profile first.');
     const prefs = candidate.profile.preferences as CandidatePreferences | null;
@@ -214,7 +215,7 @@ export class CareerService {
   }
 
   async interviewPrep(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId);
+    const job = await this.requireJob(jobId, userId);
     const candidate = await this.matching.loadCandidate(userId);
     const projects = candidate ? await this.prisma.project.findMany({ where: { profileId: candidate.profile.id }, take: 3, select: { title: true } }) : [];
     return {
@@ -283,7 +284,7 @@ export class CareerService {
   }
 
   async referralHints(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId);
+    const job = await this.requireJob(jobId, userId);
     const candidate = await this.matching.loadCandidate(userId);
     const edu = candidate ? await this.prisma.education.findFirst({ where: { profileId: candidate.profile.id }, orderBy: { endDate: 'desc' } }) : null;
     const computed = candidate ? this.matching.scoreForCandidate(candidate, job) : null;

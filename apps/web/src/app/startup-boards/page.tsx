@@ -9,6 +9,7 @@ import { Badge, Button, Card, Input } from '@/components/ui';
 import { matchesJobFilter, type JobLevelInfo } from '@applypilot/config';
 import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { apiFetch } from '@/lib/api';
+import { safeHref } from '@/lib/safe-url';
 import { useJobFilter } from '@/lib/job-filter';
 import {
   type DiscoveredJobDto,
@@ -290,7 +291,7 @@ function StartupBoardsContent() {
             {visibleJobs.map((j) => (
               <li key={j.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div className="min-w-0">
-                  <a href={j.url} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">
+                  <a href={safeHref(j.url) ?? '#'} target="_blank" rel="noopener noreferrer" className="font-medium hover:underline">
                     {j.title}
                   </a>
                   <p className="text-xs text-muted-foreground">

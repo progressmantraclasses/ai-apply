@@ -108,7 +108,7 @@ export function WaitlistPricingAndForm({
           <div className="lp-tier-mini">
             <div>
               <strong>Free Daily</strong>
-              <span>{FREE_DAILY_TAILOR_LIMIT} tailored resumes &amp; {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks/day</span>
+              <span>5 free autofills, {FREE_DAILY_TAILOR_LIMIT} tailored job/day (3 regens) &amp; {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks/day</span>
             </div>
             <b>₹0</b>
           </div>

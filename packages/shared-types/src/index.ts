@@ -94,6 +94,8 @@ export interface UserSummary {
   companyName?: string | null;
   activePlanCode?: PlanCode;
   subscriptionEndsAt?: string | null;
+  deletionRequestedAt?: string | null;
+  scheduledDeletionAt?: string | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -669,9 +671,28 @@ export interface TailorQuotaDto {
   dailyLimit: number | null;
   remaining: number | null;
   upgradeRequired: boolean;
+  jobId?: string | null;
+  jobTailorCount?: number;
+  jobRegenerationsUsed?: number;
+  jobRegenerationsLimit?: number | null;
+  jobRegenerationsRemaining?: number | null;
+  canTailorForThisJob?: boolean;
+  jobRegenLimitReached?: boolean;
 }
 
 export type EmailToolsQuotaDto = TailorQuotaDto;
+
+export interface AutofillQuotaDto {
+  planCode: PlanCode;
+  isUnlimited: boolean;
+  hasCustomKey: boolean;
+  unlimitedReason: 'PRO_OR_MAX' | 'BYOK_KEY' | null;
+  usedCount: number;
+  limit: number | null;
+  remaining: number | null;
+  upgradeRequired: boolean;
+  alreadyFilledJob?: boolean;
+}
 
 export type EmailVerifyStatus = 'valid' | 'invalid' | 'risky' | 'unknown';
 

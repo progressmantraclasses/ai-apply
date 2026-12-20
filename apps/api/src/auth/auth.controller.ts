@@ -1,6 +1,7 @@
 import { Throttle } from '@nestjs/throttler';
 import { Body, Controller, Get, Headers, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { z } from 'zod';
 import {
   adminLoginSchema,
   candidateOtpRequestSchema,
@@ -38,7 +39,6 @@ export class AuthController {
   }
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('otp/request')
   requestCandidateOtp(
     @Body(new ZodValidationPipe(candidateOtpRequestSchema))
@@ -65,6 +65,7 @@ export class AuthController {
     });
   }
 
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('admin/login')
   adminLogin(@Body(new ZodValidationPipe(adminLoginSchema)) body: { email: string; password: string }) {
     return this.authService.adminLogin(body);
@@ -144,6 +145,7 @@ export class AuthController {
     return this.authService.googleSignIn(body);
   }
 
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Post('refresh')
   refresh(@Body(new ZodValidationPipe(refreshSchema)) body: { refreshToken: string }) {
     return this.authService.refresh(body.refreshToken);
@@ -152,7 +154,15 @@ export class AuthController {
   @Post('logout')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  logout(@CurrentUser() user: AuthenticatedUser, @Body() body: { refreshToken?: string }) {
+  logout(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(
+      new ZodValidationPipe(
+        z.object({ refreshToken: z.string().min(10).max(500).optional() }).optional(),
+      ),
+    )
+    body?: { refreshToken?: string },
+  ) {
     return this.authService.logout(user.userId, body?.refreshToken);
   }
 

@@ -113,7 +113,8 @@ export function PricingShowcase({
               {FREE_FEATURES.map((f) => (
                 <li key={f.text}>{f.text}</li>
               ))}
-              <li className="is-limit">{FREE_DAILY_TAILOR_LIMIT} tailored resumes a day</li>
+              <li className="is-limit">5 free autofills (unlimited with BYOK API key)</li>
+              <li className="is-limit">{FREE_DAILY_TAILOR_LIMIT} tailored resume job a day (3 regens/job)</li>
               <li className="is-limit">{FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day</li>
             </ul>
           </div>

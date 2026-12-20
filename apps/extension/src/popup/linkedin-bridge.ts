@@ -36,7 +36,7 @@ export async function linkedInCall<T>(tabId: number, method: Method, args: unkno
   try {
     // Injection is best-effort: LinkedIn pages already get the bridge from the manifest content script, so a
     // failure here (wrong path, build layout) must not block the call. Only a missing bridge afterwards is fatal.
-    const candidates = [bridgeFile(), chrome.runtime.getManifest().content_scripts?.[0]?.js?.[0] || 'content.js'];
+    const candidates = [bridgeFile()];
     for (const file of candidates) {
       try {
         await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
@@ -101,7 +101,7 @@ async function gmailTabId(): Promise<number> {
 export async function gmailCompose(input: { to?: string; subject: string; body: string }): Promise<GmailComposeOutcome> {
   const tabId = await gmailTabId();
   const file = bridgeFile();
-  const candidates = [file, chrome.runtime.getManifest().content_scripts?.[0]?.js?.[0] || 'content.js'];
+  const candidates = [file];
   for (const f of candidates) {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: [f] });

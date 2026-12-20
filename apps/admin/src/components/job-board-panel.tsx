@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { safeHref } from '@/lib/safe-url';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -838,9 +839,9 @@ export function AdminJobBoardPanel({ refreshSignal }: { refreshSignal: number })
 
             <div className="flex items-center justify-between text-xs">
               <a
-                href={viewingJob.applicationUrl}
+                href={safeHref(viewingJob.applicationUrl) ?? '#'}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-sky-400 hover:underline"
               >
                 Open Application URL <ExternalLink className="h-3 w-3" />

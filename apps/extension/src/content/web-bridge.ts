@@ -1,6 +1,12 @@
 const WEB_SOURCE = 'APPLYPILOT_WEB';
 const EXT_SOURCE = 'APPLYPILOT_EXTENSION';
 
+try {
+  window.postMessage({ source: EXT_SOURCE, type: 'BRIDGE_READY' }, window.location.origin);
+} catch {
+  // Ignore if window origin cannot be messaged during initial document parse
+}
+
 const ALLOWED_ACTIONS = new Set([
   'PING',
   'SYNC_AUTH_TOKENS',
@@ -93,15 +99,32 @@ window.addEventListener('message', (event: MessageEvent) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message: { type?: string; status?: unknown }) => {
-  if (message?.type === 'BATCH_PROGRESS' && message.status) {
-    window.postMessage(
-      {
-        source: EXT_SOURCE,
-        type: 'BATCH_PROGRESS',
-        status: message.status,
-      },
-      window.location.origin,
-    );
-  }
-});
+chrome.runtime.onMessage.addListener(
+  (message: { type?: string; status?: unknown }, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || sender.tab) {
+      return false;
+    }
+    if (message?.type === 'PULL_WEB_TOKENS') {
+      try {
+        sendResponse({
+          accessToken: window.localStorage.getItem('applypilot_access_token'),
+          refreshToken: window.localStorage.getItem('applypilot_refresh_token'),
+        });
+      } catch {
+        sendResponse({ accessToken: null, refreshToken: null });
+      }
+      return false;
+    }
+    if (message?.type === 'BATCH_PROGRESS' && message.status) {
+      window.postMessage(
+        {
+          source: EXT_SOURCE,
+          type: 'BATCH_PROGRESS',
+          status: message.status,
+        },
+        window.location.origin,
+      );
+    }
+    return false;
+  },
+);

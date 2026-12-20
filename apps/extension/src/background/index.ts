@@ -10,7 +10,7 @@ import type {
   UserSettingsDto,
   UserSummary,
 } from '@applypilot/shared-types';
-import { extensionApi, getTokens, saveTokens } from '../lib/api';
+import { extensionApi, extensionFetchRaw, getTokens, saveTokens } from '../lib/api';
 import {
   DISCOVERY_PLATFORMS,
   type DiscoveryRequest,
@@ -20,8 +20,11 @@ import {
   stopDiscovery,
 } from './discovery';
 
-const API_BASE = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
 const WEB_URL = (process.env.VITE_WEB_URL || 'http://localhost:3000').replace(/\/+$/, '');
+const EXTRA_WEB_URLS = (process.env.VITE_WEB_URLS || '')
+  .split(',')
+  .map((u) => u.trim())
+  .filter(Boolean);
 
 interface BatchItemResult {
   itemId: string;
@@ -71,16 +74,150 @@ let batchState: BatchState = {
   lastError: null,
 };
 
+function isSafeExternalJobUrl(raw?: string | null): boolean {
+  if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && (process.env.NODE_ENV === 'production' || u.protocol !== 'http:')) {
+      return false;
+    }
+    const host = u.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\.|^10\.|^192\.168\.|^169\.254\.|^0\.|^172\.(1[6-9]|2\d|3[0-1])\.|^\[::1\]$|^\[fc|^\[fd|^\[fe80:/i.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getAllowedWebOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const rawList = [
+    WEB_URL,
+    ...EXTRA_WEB_URLS,
+    ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:3000', 'http://127.0.0.1:3000']),
+  ];
+  for (const raw of rawList) {
+    try {
+      const u = new URL(raw);
+      if (process.env.NODE_ENV === 'production' && u.protocol !== 'https:') continue;
+      if (u.protocol === 'https:' || u.protocol === 'http:') {
+        origins.add(u.origin);
+      }
+    } catch {
+      // ignore invalid origin
+    }
+  }
+  return origins;
+}
+
+function getWebUrlPatterns(): string[] {
+  return Array.from(getAllowedWebOrigins()).map((origin) => `${origin}/*`);
+}
+
+function isLikelyJwt(val: unknown): val is string {
+  return (
+    typeof val === 'string' &&
+    val.length >= 20 &&
+    val.length <= 4096 &&
+    /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(val)
+  );
+}
+
+function isLikelyRefreshToken(val: unknown): val is string {
+  return typeof val === 'string' && val.length >= 20 && val.length <= 512 && /^[A-Za-z0-9._-]+$/.test(val);
+}
+
+async function tryPullWebSession(): Promise<{ synced: boolean }> {
+  const allowedOrigins = getAllowedWebOrigins();
+  const webPatterns = Array.from(allowedOrigins).map((o) => `${o}/*`);
+  if (webPatterns.length === 0) return { synced: false };
+  const webTabs = await chrome.tabs.query({ url: webPatterns }).catch(() => []);
+  const sorted = [...webTabs].sort((a, b) => Number(b.active) - Number(a.active));
+
+  for (const tab of sorted) {
+    if (!tab.id || !tab.url) continue;
+    let tabOrigin = '';
+    try {
+      tabOrigin = new URL(tab.url).origin;
+    } catch {
+      continue;
+    }
+    if (!allowedOrigins.has(tabOrigin)) continue;
+
+    const msgTokens = await new Promise<{ accessToken?: string | null; refreshToken?: string | null } | null>(
+      (resolve) => {
+        try {
+          chrome.tabs.sendMessage(tab.id!, { type: 'PULL_WEB_TOKENS' }, (resp) => {
+            if (chrome.runtime.lastError || !resp) {
+              resolve(null);
+            } else {
+              resolve(resp as { accessToken?: string | null; refreshToken?: string | null });
+            }
+          });
+        } catch {
+          resolve(null);
+        }
+      },
+    );
+
+    let accessToken = msgTokens?.accessToken ?? null;
+    let refreshToken = msgTokens?.refreshToken ?? null;
+
+    if (!accessToken || !refreshToken) {
+      const injected = await chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id },
+          func: (expectedOrigin: string) => {
+            try {
+              if (window.location.origin !== expectedOrigin) return null;
+              return {
+                accessToken: localStorage.getItem('applypilot_access_token'),
+                refreshToken: localStorage.getItem('applypilot_refresh_token'),
+              };
+            } catch {
+              return null;
+            }
+          },
+          args: [tabOrigin],
+        })
+        .catch(() => null);
+      const res = injected?.[0]?.result as { accessToken?: string | null; refreshToken?: string | null } | undefined;
+      accessToken = res?.accessToken ?? null;
+      refreshToken = res?.refreshToken ?? null;
+    }
+
+    if (isLikelyJwt(accessToken) && isLikelyRefreshToken(refreshToken)) {
+      await saveTokens(accessToken, refreshToken);
+      return { synced: true };
+    }
+  }
+  return { synced: false };
+}
+
 async function persistAndBroadcastBatch() {
   await chrome.storage.local.set({ applypilotBatchState: batchState }).catch(() => undefined);
-  const webUrls = Array.from(new Set([`${WEB_URL}/*`, 'http://localhost:3000/*', 'http://127.0.0.1:3000/*']));
+  const allowedOrigins = getAllowedWebOrigins();
+  const webPatterns = Array.from(allowedOrigins).map((o) => `${o}/*`);
+  if (webPatterns.length === 0) return;
   const webTabs = await chrome.tabs
-    .query({ url: webUrls })
+    .query({ url: webPatterns })
     .catch(() => []);
   for (const t of webTabs) {
-    if (t.id) {
-      chrome.tabs.sendMessage(t.id, { type: 'BATCH_PROGRESS', status: batchState }).catch(() => undefined);
+    if (!t.id || !t.url) continue;
+    try {
+      if (!allowedOrigins.has(new URL(t.url).origin)) continue;
+    } catch {
+      continue;
     }
+    chrome.tabs.sendMessage(t.id, { type: 'BATCH_PROGRESS', status: batchState }).catch(() => undefined);
   }
 }
 
@@ -97,12 +234,16 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 async function fetchResumePayload(resume: ResumeDto | null): Promise<ResumeDto | null> {
   if (!resume) return null;
   try {
-    const { accessToken } = await getTokens();
-    const res = await fetch(`${API_BASE}/resumes/${resume.id}/file`, {
-      headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : {},
-    });
+    const res = await extensionFetchRaw(`/resumes/${encodeURIComponent(resume.id)}/file`);
     if (res.ok) {
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('pdf') && !ct.includes('wordprocessingml') && !ct.includes('octet-stream')) {
+        return resume;
+      }
+      const len = Number(res.headers.get('content-length') || 0);
+      if (len > 10 * 1024 * 1024) return resume;
       const buf = await res.arrayBuffer();
+      if (buf.byteLength > 10 * 1024 * 1024) return resume;
       return { ...resume, fileBase64: arrayBufferToBase64(buf) };
     }
   } catch {
@@ -144,47 +285,6 @@ async function injectContentScript(tabId: number): Promise<void> {
     target: { tabId, frameIds: [0] },
     files: [scriptFile],
   });
-}
-
-const CAPTCHA_MIN_CONFIDENCE = 0.6;
-const CAPTCHA_MAX_ATTEMPTS = 2;
-
-/**
- * Tries to solve a simple text-image CAPTCHA: screenshot of the image -> Gemini (via our API) -> type the answer.
- * 'none'   = no simple image captcha on the page (nothing to do)
- * 'solved' = answer typed into the captcha input
- * 'failed' = captcha present but we could not read/solve it (caller must fall back to the user)
- * We cannot verify the answer server-side from here; the page's own validation / the user's final review does that.
- */
-async function trySolveTextCaptcha(tabId: number): Promise<'none' | 'solved' | 'failed'> {
-  for (let attempt = 1; attempt <= CAPTCHA_MAX_ATTEMPTS; attempt++) {
-    const cap = await sendToTab<{
-      captcha?: { found: boolean; imageBase64?: string; mimeType?: string; hint?: string };
-    }>(tabId, { type: 'CAPTCHA_CAPTURE' }).catch(() => null);
-    if (!cap?.captcha?.found) return 'none';
-    if (!cap.captcha.imageBase64) return 'failed';
-
-    try {
-      const solved = await extensionApi<{ answer: string; confidence: number }>('/ai/solve-captcha', {
-        method: 'POST',
-        body: JSON.stringify({
-          imageBase64: cap.captcha.imageBase64,
-          mimeType: cap.captcha.mimeType || 'image/png',
-          kind: 'text',
-          prompt: cap.captcha.hint || undefined,
-        }),
-      });
-      if (!solved.answer || solved.confidence < CAPTCHA_MIN_CONFIDENCE) continue;
-      const fill = await sendToTab<{ filled?: boolean }>(tabId, { type: 'CAPTCHA_FILL', text: solved.answer }).catch(
-        () => null,
-      );
-      if (fill?.filled) return 'solved';
-    } catch {
-      // No Gemini key / quota / network: stop retrying and let the user finish it manually.
-      return 'failed';
-    }
-  }
-  return 'failed';
 }
 
 async function sendToTab<T>(tabId: number, payload: unknown, timeoutMs = 45000): Promise<T> {
@@ -317,7 +417,7 @@ async function processSingleQueueItem(
       jobTitle: item.job?.title ?? 'Job',
       companyName: item.job?.companyName ?? 'Company',
       status: 'NEEDS_USER',
-      message: prepared.warnings?.[0] || 'Daily 5/5 tailored limit reached — Upgrade to Pro or enable Normal Resume fallback.',
+      message: prepared.warnings?.[0] || 'Daily free tailored resume limit reached — Upgrade to Pro/Max or enable Normal Resume fallback.',
     });
     return;
   }
@@ -353,7 +453,7 @@ async function processSingleQueueItem(
   }
 
   const targetUrl = item.job?.applicationUrl;
-  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+  if (!targetUrl || !isSafeExternalJobUrl(targetUrl)) {
     const message = 'Invalid application URL on job';
     await extensionApi(`/auto-apply/queue/${item.id}/result`, {
       method: 'PATCH',
@@ -525,17 +625,7 @@ async function processSingleQueueItem(
         }
       }
 
-      // Simple image captchas: screenshot -> Gemini -> type answer. reCAPTCHA/hCaptcha/Turnstile stay manual.
-      batchState.currentStep = `Step ${step}: checking for CAPTCHA…`;
-      await persistAndBroadcastBatch();
-      const captchaOutcome = await trySolveTextCaptcha(tab.id);
-      if (captchaOutcome === 'failed') {
-        captchaHit = true;
-      } else if (captchaOutcome === 'solved') {
-        combinedFill?.warnings.push('CAPTCHA was auto-solved by AI — double-check it before final submit.');
-      }
-
-      // Never advance or submit past a CAPTCHA we could not handle; leave filled fields ready for user verification
+      // Never advance or submit past a CAPTCHA; leave filled fields ready for manual verification.
       if (captchaHit) {
         break;
       }
@@ -741,9 +831,13 @@ async function runBatchApply(payload: {
   return batchState;
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  console.log('ApplyJobs Extension installed');
-});
+function enableSidePanelByDefault() {
+  chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => undefined);
+}
+
+enableSidePanelByDefault();
+chrome.runtime.onInstalled.addListener(enableSidePanelByDefault);
+chrome.runtime.onStartup?.addListener(enableSidePanelByDefault);
 
 /** The web app is trusted but its input is still validated: only known job types and a sane experience number. */
 function sanitizeJobFilter(raw: unknown): DiscoveryRequest['jobFilter'] {
@@ -755,16 +849,46 @@ function sanitizeJobFilter(raw: unknown): DiscoveryRequest['jobFilter'] {
   return { types: [...types], experience: exp };
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === 'PING' || message?.type === 'BRIDGE_PING') {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id !== chrome.runtime.id) {
+    return false;
+  }
+
+  const isExtensionPage = !sender.tab;
+  const isTrustedWebBridge = (() => {
+    if (!sender.tab || sender.frameId !== 0) return false;
+    const rawUrl = sender.url || sender.tab.url || '';
+    try {
+      return getAllowedWebOrigins().has(new URL(rawUrl).origin);
+    } catch {
+      return false;
+    }
+  })();
+
+  if (message?.type === 'PING') {
     sendResponse({ ok: true, version: chrome.runtime.getManifest().version });
     return false;
   }
 
+  if (message?.type === 'BRIDGE_PING') {
+    if (!isTrustedWebBridge && !isExtensionPage) return false;
+    sendResponse({ ok: true, version: chrome.runtime.getManifest().version });
+    return false;
+  }
+
+  if (message?.type === 'TRY_PULL_WEB_SESSION') {
+    if (!isExtensionPage) return false;
+    tryPullWebSession()
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ synced: false }));
+    return true;
+  }
+
   if (message?.type === 'BRIDGE_SYNC_AUTH_TOKENS') {
+    if (!isTrustedWebBridge) return false;
     const accessToken = message.payload?.accessToken;
     const refreshToken = message.payload?.refreshToken;
-    if (typeof accessToken === 'string' && typeof refreshToken === 'string') {
+    if (isLikelyJwt(accessToken) && isLikelyRefreshToken(refreshToken)) {
       saveTokens(accessToken, refreshToken)
         .then(() => sendResponse({ ok: true }))
         .catch((err) =>
@@ -777,11 +901,23 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === 'BRIDGE_GET_BATCH_STATUS') {
-    sendResponse(batchState);
-    return false;
+    if (!isTrustedWebBridge && !isExtensionPage) return false;
+    if (batchState.startedAt) {
+      sendResponse(batchState);
+      return false;
+    }
+    chrome.storage.local
+      .get('applypilotBatchState')
+      .then((stored) => {
+        const saved = stored?.applypilotBatchState as BatchState | undefined;
+        sendResponse(saved ? { ...saved, running: false } : batchState);
+      })
+      .catch(() => sendResponse(batchState));
+    return true;
   }
 
   if (message?.type === 'BRIDGE_GET_DISCOVERY_PLATFORMS') {
+    if (!isTrustedWebBridge && !isExtensionPage) return false;
     sendResponse({
       platforms: DISCOVERY_PLATFORMS.map(({ id, name, category }) => ({ id, name, category })),
     });
@@ -789,10 +925,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === 'BRIDGE_START_DISCOVERY') {
+    if (!isTrustedWebBridge) return false;
     const p = (message.payload ?? {}) as Partial<DiscoveryRequest>;
     const request: DiscoveryRequest = {
-      query: String(p.query ?? ''),
-      location: p.location ? String(p.location) : undefined,
+      query: String(p.query ?? '').slice(0, 120),
+      location: p.location ? String(p.location).slice(0, 120) : undefined,
       platformIds: Array.isArray(p.platformIds) ? p.platformIds.map(String).slice(0, 30) : [],
       customUrls: Array.isArray(p.customUrls) ? p.customUrls.map(String).slice(0, 10) : [],
       jobFilter: sanitizeJobFilter(p.jobFilter),
@@ -807,21 +944,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === 'BRIDGE_GET_DISCOVERY') {
+    if (!isTrustedWebBridge && !isExtensionPage) return false;
     getDiscoveryState().then(sendResponse, () => sendResponse({ error: 'Could not read discovery data' }));
     return true;
   }
 
   if (message?.type === 'BRIDGE_STOP_DISCOVERY') {
+    if (!isTrustedWebBridge) return false;
     stopDiscovery().then(sendResponse, () => sendResponse({ error: 'Could not stop discovery' }));
     return true;
   }
 
   if (message?.type === 'BRIDGE_CLEAR_DISCOVERY') {
+    if (!isTrustedWebBridge) return false;
     clearDiscovery().then(() => sendResponse({ ok: true }), () => sendResponse({ error: 'Could not clear discovery data' }));
     return true;
   }
 
   if (message?.type === 'BRIDGE_STOP_BATCH_APPLY') {
+    if (!isTrustedWebBridge) return false;
     batchState.stopRequested = true;
     void persistAndBroadcastBatch();
     sendResponse(batchState);
@@ -829,7 +970,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === 'BRIDGE_START_BATCH_APPLY') {
-    runBatchApply(message.payload || {})
+    if (!isTrustedWebBridge) return false;
+    const rawPayload = (message.payload && typeof message.payload === 'object' ? message.payload : {}) as {
+      fallbackToNormal?: unknown;
+      openTabsInBackground?: unknown;
+    };
+    runBatchApply({
+      fallbackToNormal: rawPayload.fallbackToNormal !== false,
+      openTabsInBackground: Boolean(rawPayload.openTabsInBackground),
+    })
       .then((status) => sendResponse(status))
       .catch((err) =>
         sendResponse({
@@ -840,28 +989,37 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === 'QUICK_MATCH') {
-    extensionApi<unknown>('/career/quick-match', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: String(message.job?.title ?? '').slice(0, 200),
-        company: String(message.job?.company ?? '').slice(0, 200),
-        description: String(message.job?.description ?? '').slice(0, 30000),
-        location: message.job?.location ? String(message.job.location).slice(0, 200) : undefined,
-      }),
-    })
-      .then((data) => sendResponse({ ok: true, data }))
+    if (!sender.tab) return false;
+    getTokens()
+      .then(async ({ accessToken }) => {
+        if (!accessToken) return null;
+        return extensionApi<unknown>('/career/quick-match', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: String(message.job?.title ?? '').slice(0, 200),
+            company: String(message.job?.company ?? '').slice(0, 200),
+            description: String(message.job?.description ?? '').slice(0, 30000),
+            location: message.job?.location ? String(message.job.location).slice(0, 200) : undefined,
+          }),
+        });
+      })
+      .then((data) => sendResponse(data ? { ok: true, data } : { ok: false }))
       .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
   if (message?.type === 'AI_SELECT_OPTION') {
+    if (!sender.tab) return false;
+    const safeOptions = Array.isArray(message.options)
+      ? message.options.map((o: unknown) => String(o ?? '').slice(0, 300)).slice(0, 200)
+      : [];
     extensionApi<{ selectedOption: string | null }>('/ai/select-option', {
       method: 'POST',
       body: JSON.stringify({
-        profileId: message.profileId,
-        label: message.label,
-        desiredValue: message.desiredValue,
-        options: message.options,
+        profileId: typeof message.profileId === 'string' ? message.profileId : undefined,
+        label: String(message.label ?? '').slice(0, 400),
+        desiredValue: String(message.desiredValue ?? '').slice(0, 400),
+        options: safeOptions,
       }),
     })
       .then((res) => sendResponse({ selectedOption: res.selectedOption }))

@@ -90,9 +90,11 @@ export function guardAiOutput(output: unknown, opts: GuardOptions = {}): string 
   text = text
     .replace(/<\s*(script|style|iframe|object|embed|link|meta)[\s\S]*?(<\/\s*\1\s*>|$)/gi, '')
     .replace(/<\/?[a-z][^>]*>/gi, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, ''); // markdown images are a classic exfiltration channel
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '') // markdown images are a classic exfiltration channel
+    .replace(/\b(?:javascript|vbscript|data)\s*:/gi, '');
   const allowedHosts = new Set((opts.allowedUrls ?? []).map(hostOf).filter(Boolean));
   text = text.replace(URL_RE, (u) => (allowedHosts.has(hostOf(u)) ? u : ''));
+  text = text.replace(/(^|\s)\/\/[a-z0-9.-]+\.[a-z]{2,}[^\s)>\]"']*/gi, '$1');
   text = text.replace(/[ \t]{2,}/g, ' ').replace(/ +\n/g, '\n').replace(/\n{3,}/g, '\n\n');
   return text.slice(0, opts.maxLen ?? 4000).trim();
 }

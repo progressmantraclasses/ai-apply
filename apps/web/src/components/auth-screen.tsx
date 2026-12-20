@@ -150,12 +150,17 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
       if (window.google?.accounts?.id) {
         initGoogle();
       } else {
-        const script = document.createElement('script');
-        script.src = 'https://accounts.google.com/gsi/client';
-        script.async = true;
-        script.defer = true;
-        script.onload = initGoogle;
-        document.head.appendChild(script);
+        const existingScript = document.querySelector('script[src="https://accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
+        if (existingScript) {
+          existingScript.addEventListener('load', initGoogle, { once: true });
+        } else {
+          const script = document.createElement('script');
+          script.src = 'https://accounts.google.com/gsi/client';
+          script.async = true;
+          script.defer = true;
+          script.onload = initGoogle;
+          document.head.appendChild(script);
+        }
       }
     })();
 
@@ -206,13 +211,13 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
         }),
       });
       setOtpSent(true);
-      setDevOtpHint(res.devOtp ?? null);
+      setDevOtpHint(process.env.NODE_ENV !== 'production' ? (res.devOtp ?? null) : null);
       setInfoNotice(
         res.delivery === 'SMTP'
           ? `A 6-digit login code has been sent to ${res.email} via SMTP. Check your inbox or spam.`
           : res.delivery === 'RESEND'
             ? `A 6-digit login code was emailed to ${res.email}.`
-            : `6-digit OTP generated for ${res.email} (dev preview — configure SMTP in .env to deliver to real inboxes).`,
+            : `6-digit OTP generated for ${res.email}. Email delivery is unavailable right now.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to send OTP');
@@ -284,13 +289,13 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
         }),
       });
       setOtpSent(true);
-      setDevOtpHint(res.devOtp ?? null);
+      setDevOtpHint(process.env.NODE_ENV !== 'production' ? (res.devOtp ?? null) : null);
       setInfoNotice(
         res.delivery === 'SMTP'
           ? `A 6-digit verification OTP has been sent to ${res.email} via SMTP. Check your inbox or spam folder.`
           : res.delivery === 'RESEND'
             ? `A 6-digit verification code was emailed to ${res.email}.`
-            : `6-digit OTP generated for ${res.email} (dev preview — configure SMTP in .env to deliver to real inboxes).`,
+            : `6-digit OTP generated for ${res.email}. Email delivery is unavailable right now.`,
       );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to send recruiter OTP');
@@ -704,32 +709,9 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                   </div>
                 )}
 
-                {domainInfo?.validCompanyEmail && domainInfo.existingRecruiters.length > 0 && (
-                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300 space-y-1">
-                    <div className="font-medium">
-                      Registered recruiter(s) on @{domainInfo.domain}:
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {domainInfo.existingRecruiters.map((rec) => (
-                        <button
-                          key={rec.email}
-                          type="button"
-                          onClick={() => {
-                            setEmail(rec.email);
-                            setMode('login');
-                            setOtpSent(false);
-                          }}
-                          className="rounded bg-background/70 px-2 py-0.5 font-mono text-[11px] hover:underline"
-                        >
-                          {rec.email}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[11px] opacity-90">
-                      {domainInfo.exactEmailExists
-                        ? 'This email already has a recruiter profile — sign in with OTP.'
-                        : `Multiple accounts on @${domainInfo.domain} are allowed — create another profile with OTP or pick an email above to log in.`}
-                    </p>
+                {domainInfo?.validCompanyEmail && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+                    Company domain <strong>@{domainInfo.domain}</strong> verified for recruiter access. Continue with Email OTP.
                   </div>
                 )}
 
@@ -903,6 +885,19 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
               )}
             </div>
           </div>
+        )}
+        {mode === 'register' && (
+          <p className="mt-5 border-t border-slate-200 pt-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            By signing up, you agree to our{' '}
+            <Link href="/terms" className="font-medium text-slate-700 underline hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
+              Terms
+            </Link>{' '}
+            &amp;{' '}
+            <Link href="/privacy" className="font-medium text-slate-700 underline hover:text-slate-900 dark:text-slate-300 dark:hover:text-white">
+              Policy
+            </Link>
+            .
+          </p>
         )}
       </Card>
     </div>

@@ -7,6 +7,7 @@ import type { MatchReason } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { Badge, Card, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
+import { safeHref } from '@/lib/safe-url';
 
 interface Insights {
   applied: number;
@@ -176,7 +177,7 @@ function InsightsContent() {
                   <p className="text-xs text-muted-foreground">{s.firstStep}</p>
                   <div className="flex flex-wrap gap-2 pt-1">
                     {s.resources.map((r) => (
-                      <a key={r.url} href={r.url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
+                      <a key={r.url} href={safeHref(r.url) ?? '#'} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
                         {r.label}
                       </a>
                     ))}

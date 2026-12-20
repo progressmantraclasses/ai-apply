@@ -18,7 +18,7 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AutoApplyQueueStatus, AutoApplyResumeMode, Prisma } from '@prisma/client';
 import type { ATSPlatform } from '@applypilot/shared-types';
-import { FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
+import { FREE_DAILY_TAILOR_LIMIT, FREE_PER_JOB_TAILOR_REGEN_LIMIT } from '@applypilot/config';
 import {
   enqueueAutoApplySchema,
   prepareAutoApplySchema,
@@ -359,14 +359,16 @@ export class AutoApplyService {
             throw new BadRequestException('Upload a resume before tailoring for jobs.');
           }
         } else {
-          const quota = await this.resumes.getTailorQuota(userId);
-          if (quota.upgradeRequired) {
+          const quota = await this.resumes.getTailorQuota(userId, item.jobId);
+          if (!quota.isUnlimited && !quota.canTailorForThisJob && quota.upgradeRequired) {
             upgradeSuggested = true;
             if (fallbackToNormal) {
               effectiveResume = baseResume;
               usedNormalFallback = true;
               warnings.push(
-                `Daily limit of ${FREE_DAILY_TAILOR_LIMIT} tailored resumes reached on ${quota.planCode} plan — using normal resume (${baseResume.fileName}). Upgrade to Pro for unlimited tailored resumes.`,
+                quota.jobRegenLimitReached
+                  ? `Reached all ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} free regenerations for this job on ${quota.planCode} plan — using normal resume (${baseResume.fileName}). Upgrade to Pro/Max for unlimited tailoring.`
+                  : `Daily free limit of ${FREE_DAILY_TAILOR_LIMIT} tailored job reached on ${quota.planCode} plan — using normal resume (${baseResume.fileName}). Upgrade to Pro/Max for unlimited tailored resumes.`,
               );
             } else {
               upgradeRequired = true;
@@ -375,7 +377,9 @@ export class AutoApplyService {
                 data: {
                   status: 'NEEDS_USER',
                   upgradeSuggested: true,
-                  errorMessage: `Daily limit of ${FREE_DAILY_TAILOR_LIMIT} tailored resumes reached. Upgrade to Pro or enable Normal Resume fallback.`,
+                  errorMessage: quota.jobRegenLimitReached
+                    ? `Reached all ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} free regenerations for this job. Upgrade to Pro/Max or enable Normal Resume fallback.`
+                    : `Daily free limit of ${FREE_DAILY_TAILOR_LIMIT} tailored job reached. Upgrade to Pro/Max or enable Normal Resume fallback.`,
                   warnings: warnings as Prisma.InputJsonValue,
                   completedAt: new Date(),
                 },
@@ -474,6 +478,16 @@ export class AutoApplyService {
     });
     if (!item) throw new NotFoundException('Queue item not found');
 
+    if (dto.tailoredResumeId) {
+      const ownedTailored = await this.prisma.resume.findFirst({
+        where: { id: dto.tailoredResumeId, userId },
+        select: { id: true },
+      });
+      if (!ownedTailored) {
+        throw new BadRequestException('Invalid tailoredResumeId');
+      }
+    }
+
     const effectiveTailoredId = dto.tailoredResumeId ?? item.tailoredResumeId ?? null;
     const effectiveResumeId = effectiveTailoredId ?? item.resumeId ?? null;
     const mergedWarnings = dto.warnings ?? (Array.isArray(item.warnings) ? (item.warnings as string[]) : []);
@@ -556,7 +570,9 @@ export class AutoApplyService {
 
       const upgraded = {
         ...updated,
-        tailoredResume: effectiveTailoredId ? await this.prisma.resume.findUnique({ where: { id: effectiveTailoredId } }) : null,
+        tailoredResume: effectiveTailoredId
+          ? await this.prisma.resume.findFirst({ where: { id: effectiveTailoredId, userId } })
+          : null,
       };
       return upgraded;
     }

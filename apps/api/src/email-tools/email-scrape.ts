@@ -40,7 +40,13 @@ export function extractEmails(html: string, domain: string): string[] {
     if (belongsToDomain(e.slice(at + 1), domain)) found.add(e);
   };
   for (const m of html.matchAll(/href\s*=\s*["']mailto:([^"'>]+)["']/gi)) {
-    for (const part of decodeURIComponent(m[1]).split(',')) add(part);
+    let decoded = m[1];
+    try {
+      decoded = decodeURIComponent(m[1]);
+    } catch {
+      // keep raw value if percent-encoding is malformed
+    }
+    for (const part of decoded.split(',')) add(part);
   }
   const text = deobfuscate(stripTags(html));
   for (const m of text.matchAll(EMAIL_IN_TEXT)) add(m[0]);

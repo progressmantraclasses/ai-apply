@@ -53,11 +53,27 @@ export function isPrivateAddress(ip: string): boolean {
     });
   }
   if (version === 6) {
-    const lower = ip.toLowerCase();
+    const lower = ip.toLowerCase().split('%')[0];
     if (lower === '::' || lower === '::1') return true;
+    // Dotted-quad IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1)
     const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
     if (mapped) return isPrivateAddress(mapped[1]);
-    return /^(fc|fd|fe[89ab]|ff)/.test(lower); // unique-local, link-local, multicast
+    // Hex IPv4-mapped IPv6 produced by Node URL parser (e.g. ::ffff:7f00:1)
+    const mappedHex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateAddress(v4);
+    }
+    // IPv4-compatible legacy (::a.b.c.d)
+    const compat = lower.match(/^::(\d+\.\d+\.\d+\.\d+)$/);
+    if (compat) return isPrivateAddress(compat[1]);
+    // NAT64 (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16), Teredo (2001::/32), unique-local, link-local, multicast
+    if (/^64:ff9b(?::1)?:/.test(lower)) return true;
+    if (/^2002:/.test(lower)) return true;
+    if (/^2001:0{0,4}:/.test(lower) || /^2001::/.test(lower)) return true;
+    return /^(fc|fd|fe[89ab]|ff)/.test(lower);
   }
   return true; // not an IP at all: treat as unsafe
 }
@@ -115,7 +131,34 @@ export async function safeFetch(
     }
     const len = Number(res.headers.get('content-length') || 0);
     if (len > maxBytes) throw new BadRequestException('The page is too large to import.');
-    return res;
+    if (!res.body) return res;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw new BadRequestException('The page is too large to import.');
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const headers = new Headers(res.headers);
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    return new Response(Buffer.concat(chunks), {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
   }
   throw new BadRequestException('Too many redirects.');
 }

@@ -11,13 +11,23 @@ export function buildRedisOptions(overrides: RedisOptions = {}): RedisOptions {
   if (url) {
     const parsed = new URL(url);
     const isTls = parsed.protocol === 'rediss:';
+    const caCert = process.env.REDIS_CA_CERT?.replace(/\\n/g, '\n').trim();
+    const rejectUnauthorized =
+      process.env.REDIS_TLS_REJECT_UNAUTHORIZED === 'false' ? false : true;
     return {
       host: parsed.hostname,
       port: Number(parsed.port || (isTls ? 6380 : 6379)),
       username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
       password: parsed.password ? decodeURIComponent(parsed.password) : process.env.REDIS_PASSWORD || undefined,
       db: parsed.pathname && parsed.pathname.length > 1 ? Number(parsed.pathname.slice(1)) || 0 : 0,
-      ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
+      ...(isTls
+        ? {
+            tls: {
+              rejectUnauthorized,
+              ...(caCert ? { ca: caCert } : {}),
+            },
+          }
+        : {}),
       ...overrides,
     };
   }

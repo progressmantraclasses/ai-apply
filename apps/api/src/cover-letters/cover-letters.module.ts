@@ -24,6 +24,7 @@ import { AIModule, AIService } from '../ai/ai.module';
 import { writeCoverLetter } from '../ai/quality/cover-letter-engine';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { guardAiOutput, sanitizeUntrusted } from '../common/ai-guard';
+import { canUserAccessJob } from '../common/job-access';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { PrismaService } from '../prisma/prisma.module';
@@ -73,8 +74,11 @@ export class CoverLettersService {
     let jobTitle = input.jobTitle ? sanitizeUntrusted(input.jobTitle, 200).text : '';
     let jobDescription = input.jobDescription;
     if (input.jobId) {
-      const job = await this.prisma.job.findUnique({ where: { id: input.jobId }, select: { title: true, companyName: true, description: true } });
-      if (!job) throw new NotFoundException('Job not found');
+      const job = await this.prisma.job.findUnique({
+        where: { id: input.jobId },
+        select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+      });
+      if (!job || !canUserAccessJob(job, userId)) throw new NotFoundException('Job not found');
       companyName = job.companyName;
       jobTitle = job.title;
       jobDescription = job.description;

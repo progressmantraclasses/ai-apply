@@ -26,6 +26,7 @@ import { useAuth } from '@/components/providers';
 import { RecruiterFormBuilder } from '@/components/recruiter-form-builder';
 import { Badge, Button, Card, Input, Skeleton, Textarea } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
+import { safeHref } from '@/lib/safe-url';
 
 interface RecruiterJobRow {
   id: string;
@@ -1265,9 +1266,9 @@ function RecruiterWorkspace() {
                       <span>Resume: {app.resume?.fileName || 'No resume attached'}</span>
                       {app.profile.linkedinUrl && (
                         <a
-                          href={app.profile.linkedinUrl}
+                          href={safeHref(app.profile.linkedinUrl) ?? '#'}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-primary hover:underline"
                         >
                           LinkedIn <ExternalLink className="h-3 w-3" />
@@ -1275,9 +1276,9 @@ function RecruiterWorkspace() {
                       )}
                       {app.profile.githubUrl && (
                         <a
-                          href={app.profile.githubUrl}
+                          href={safeHref(app.profile.githubUrl) ?? '#'}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-primary hover:underline"
                         >
                           GitHub <ExternalLink className="h-3 w-3" />
@@ -1285,9 +1286,9 @@ function RecruiterWorkspace() {
                       )}
                       {app.profile.portfolioUrl && (
                         <a
-                          href={app.profile.portfolioUrl}
+                          href={safeHref(app.profile.portfolioUrl) ?? '#'}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-primary hover:underline"
                         >
                           Portfolio <ExternalLink className="h-3 w-3" />

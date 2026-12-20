@@ -45,9 +45,12 @@ import {
   updateCareerPageSchema,
 } from '@applypilot/validation';
 import type { JobDetails } from '@applypilot/shared-types';
+import { AuthModule } from '../auth/auth.module';
 import { AdminGuard } from '../auth/admin.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { JwtStrategy } from '../auth/jwt.strategy';
 import { summarizeAiKeys } from '../common/ai-keys.util';
+import { clampPage } from '../common/job-access';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { detectCareerPageMeta } from '../job-sources/job-sources.module';
@@ -131,6 +134,7 @@ export class AdminService {
     @Optional() private readonly queueService?: QueueService,
     @Optional() private readonly jobsService?: JobsService,
     @Optional() private readonly mailerService?: MailerService,
+    @Optional() private readonly jwtStrategy?: JwtStrategy,
   ) {}
 
   private async invalidateGodViewCache() {
@@ -740,6 +744,13 @@ export class AdminService {
         displayName: true,
       },
     });
+    if (dto.isActive === false || dto.role !== undefined) {
+      await this.prisma.refreshToken.updateMany({
+        where: { userId: targetUserId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      this.jwtStrategy?.invalidate(targetUserId, true);
+    }
     await this.invalidateGodViewCache();
     return updated;
   }
@@ -1322,7 +1333,7 @@ export class AdminService {
     dateTo?: string;
   }) {
     const started = Date.now();
-    const page = Math.max(1, Number(params.page || 1));
+    const page = clampPage(params.page, 1, 1000);
     const limit = clampLimit(params.limit, 15, 50);
     const now = new Date();
     const where = this.buildAdminJobWhere(params);
@@ -1660,7 +1671,7 @@ export class AdminService {
     domain?: string;
   }) {
     const started = Date.now();
-    const page = Math.max(1, Number(params.page || 1));
+    const page = clampPage(params.page, 1, 1000);
     const limit = clampLimit(params.limit, 15, 50);
     const q = params.q?.trim();
     const domain = params.domain?.trim().toLowerCase();
@@ -1935,11 +1946,18 @@ export class AdminService {
       throw new BadRequestException('Valid recipient email address is required.');
     }
     const verified = await this.mailerService.verifySmtpConnection();
+    const esc = (s: string) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     const sent = await this.mailerService.sendMail({
       to: cleanTo,
       subject: 'ApplyJobs SMTP Test Email',
       text: `SMTP delivery test succeeded via ${verified.driver} (${verified.details}).`,
-      html: `<p><strong>ApplyJobs SMTP test succeeded</strong> via <code>${verified.driver}</code>.</p><p>${verified.details}</p>`,
+      html: `<p><strong>ApplyJobs SMTP test succeeded</strong> via <code>${esc(verified.driver)}</code>.</p><p>${esc(verified.details)}</p>`,
     });
     return {
       ok: true,
@@ -1961,7 +1979,7 @@ export class AdminService {
     platform?: string;
     activeOnly?: boolean;
   }) {
-    const page = Math.max(1, Number(params.page || 1));
+    const page = clampPage(params.page, 1, 1000);
     const limit = clampLimit(params.limit, 20, 100);
     const q = params.q?.trim();
     const conditions: Prisma.CareerPageWhereInput[] = [];
@@ -2387,6 +2405,23 @@ export class AdminService {
   }
 }
 
+const careerPageActionSchema = z
+  .object({
+    categories: z.array(z.string().min(1).max(60)).max(20).optional(),
+    keyword: z.string().max(180).optional(),
+    syncGroup: z.string().max(120).optional(),
+    location: z.string().max(180).optional(),
+    remoteOnly: z.boolean().optional(),
+    employmentType: z.enum(['ALL', 'INTERNSHIP', 'FULL_TIME', 'CONTRACT']).optional(),
+    postedWithinDays: z.number().int().min(1).max(365).optional(),
+    postedAfter: z.string().max(40).optional(),
+    postedBefore: z.string().max(40).optional(),
+    maxJobs: z.number().int().min(1).max(300).optional(),
+    maxJobsPerPage: z.number().int().min(1).max(300).optional(),
+  })
+  .optional()
+  .default({});
+
 @ApiTags('Admin')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, AdminGuard)
@@ -2750,18 +2785,24 @@ export class AdminController {
   }
 
   @Post('career-pages/:id/test')
-  testSavedCareerPage(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>) {
+  testSavedCareerPage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(careerPageActionSchema)) body: z.infer<typeof careerPageActionSchema>,
+  ) {
     return this.adminService.testSavedCareerPage(id, body as never);
   }
 
   @Post('career-pages/:id/sync')
-  syncSavedCareerPage(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>) {
+  syncSavedCareerPage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(careerPageActionSchema)) body: z.infer<typeof careerPageActionSchema>,
+  ) {
     return this.adminService.syncSavedCareerPage(id, body as never);
   }
 }
 
 @Module({
-  imports: [JobsModule],
+  imports: [JobsModule, AuthModule],
   controllers: [AdminController, AdminInsightsController],
   providers: [AdminService, AdminGuard, AdminInsightsService, AdminAuditService, AdminAuditInterceptor],
   exports: [AdminService],

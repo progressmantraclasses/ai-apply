@@ -9,6 +9,7 @@ import type { MatchReason } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
+import { safeHref, UUID_REGEX } from '@/lib/safe-url';
 
 interface ApplyPack {
   job: { id: string; title: string; companyName: string; location: string | null; applicationUrl: string };
@@ -47,15 +48,17 @@ export default function ApplyPackPage() {
 }
 
 function ApplyPackContent() {
-  const jobId = useSearchParams().get('jobId');
+  const rawJobId = useSearchParams().get('jobId');
+  const jobId = rawJobId && UUID_REGEX.test(rawJobId) ? rawJobId : null;
+  const encodedJobId = jobId ? encodeURIComponent(jobId) : '';
   const [tab, setTab] = useState<'pack' | 'prep' | 'referral'>('pack');
 
   const pack = useMutation({
     mutationFn: (opts: { queue: boolean }) =>
-      apiFetch<ApplyPack>(`/career/jobs/${jobId}/apply-pack`, { method: 'POST', body: JSON.stringify({ coverLetter: true, queue: opts.queue }) }),
+      apiFetch<ApplyPack>(`/career/jobs/${encodedJobId}/apply-pack`, { method: 'POST', body: JSON.stringify({ coverLetter: true, queue: opts.queue }) }),
   });
-  const prep = useQuery({ queryKey: ['prep', jobId], enabled: Boolean(jobId) && tab === 'prep', queryFn: () => apiFetch<Prep>(`/career/jobs/${jobId}/interview-prep`) });
-  const referral = useQuery({ queryKey: ['referral', jobId], enabled: Boolean(jobId) && tab === 'referral', queryFn: () => apiFetch<Referral>(`/career/jobs/${jobId}/referral`) });
+  const prep = useQuery({ queryKey: ['prep', jobId], enabled: Boolean(jobId) && tab === 'prep', queryFn: () => apiFetch<Prep>(`/career/jobs/${encodedJobId}/interview-prep`) });
+  const referral = useQuery({ queryKey: ['referral', jobId], enabled: Boolean(jobId) && tab === 'referral', queryFn: () => apiFetch<Referral>(`/career/jobs/${encodedJobId}/referral`) });
 
   if (!jobId) {
     return (
@@ -204,12 +207,14 @@ function ApplyPackContent() {
                   ))}
                 </ul>
                 <div className="flex flex-wrap gap-2 pt-1">
-                  <a href={data.job.applicationUrl} target="_blank" rel="noopener noreferrer">
-                    <Button size="sm">
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Open application page
-                    </Button>
-                  </a>
+                  {safeHref(data.job.applicationUrl) && (
+                    <a href={safeHref(data.job.applicationUrl)} target="_blank" rel="noopener noreferrer">
+                      <Button size="sm">
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open application page
+                      </Button>
+                    </a>
+                  )}
                   <Button size="sm" variant="outline" disabled={data.queued || pack.isPending || data.duplicate.level === 'BLOCK'} onClick={() => pack.mutate({ queue: true })}>
                     <ListPlus className="h-3.5 w-3.5" />
                     {data.queued ? 'Added to queue' : 'Add to auto-apply queue'}
@@ -260,8 +265,8 @@ function ApplyPackContent() {
             <>
               <p className="text-sm text-muted-foreground">These open LinkedIn searches. Pick a real person and send the note yourself.</p>
               <div className="flex flex-wrap gap-2">
-                {referral.data.searches.map((s) => (
-                  <a key={s.url} href={s.url} target="_blank" rel="noopener noreferrer">
+                {referral.data.searches.filter((s) => safeHref(s.url)).map((s) => (
+                  <a key={s.url} href={safeHref(s.url)} target="_blank" rel="noopener noreferrer">
                     <Button size="sm" variant="outline">
                       <ExternalLink className="h-3.5 w-3.5" />
                       {s.label}

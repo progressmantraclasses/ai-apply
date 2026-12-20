@@ -18,6 +18,9 @@ import { Prisma, type Job } from '@prisma/client';
 import type { CandidatePreferences, JobMatchDto } from '@applypilot/shared-types';
 import { AIModule, AIService } from '../ai/ai.module';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { z } from 'zod';
+import { canUserAccessJob } from '../common/job-access';
+import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { type JobFilter, parseJobFilterTypes } from '@applypilot/config';
 import { buildJobFilterWhere } from '../jobs/job-filter';
@@ -129,7 +132,7 @@ export class MatchingService {
   /** Full analysis of one job (job card opened). This is the only path that spends an AI call, for the written summary. */
   async analyzeJobForUser(userId: string, jobId: string, profileId?: string) {
     const job = await this.prisma.job.findUnique({ where: { id: jobId } });
-    if (!job) throw new NotFoundException('Job not found');
+    if (!job || !canUserAccessJob(job, userId)) throw new NotFoundException('Job not found');
 
     const candidate = await this.loadCandidate(userId, profileId);
     if (!candidate) throw new BadRequestException('Create a candidate profile before analyzing job matches');
@@ -355,6 +358,12 @@ export function tasteAdjustment(taste: TasteProfile, job: { companyName: string;
   return adj;
 }
 
+const analyzeMatchSchema = z.object({ profileId: z.string().uuid().optional() }).optional();
+const matchFeedbackSchema = z.object({
+  signal: z.string().max(40),
+  reason: z.string().max(300).optional(),
+});
+
 @ApiTags('Matching')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
@@ -366,7 +375,7 @@ export class MatchingController {
   analyze(
     @CurrentUser() user: AuthenticatedUser,
     @Param('jobId', ParseUUIDPipe) jobId: string,
-    @Body() body: { profileId?: string },
+    @Body(new ZodValidationPipe(analyzeMatchSchema)) body?: { profileId?: string },
   ) {
     return this.matchingService.analyzeJobForUser(user.userId, jobId, body?.profileId);
   }
@@ -375,7 +384,7 @@ export class MatchingController {
   feedback(
     @CurrentUser() user: AuthenticatedUser,
     @Param('jobId', ParseUUIDPipe) jobId: string,
-    @Body() body: { signal?: string; reason?: string },
+    @Body(new ZodValidationPipe(matchFeedbackSchema)) body: { signal: string; reason?: string },
   ) {
     const signal = String(body?.signal || '').toUpperCase();
     if (signal !== 'RELEVANT' && signal !== 'NOT_RELEVANT' && signal !== 'DISMISSED') {

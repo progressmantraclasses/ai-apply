@@ -1,13 +1,15 @@
-import { BadRequestException, Body, Controller, Delete, Get, Injectable, Module, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Injectable, Module, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
-import type { CandidateProfileDto, FormField } from '@applypilot/shared-types';
+import { FREE_AUTOFILL_LIMIT, hasUnlimitedAutofillPlan } from '@applypilot/config';
+import type { AutofillQuotaDto, CandidateProfileDto, FormField, PlanCode } from '@applypilot/shared-types';
 import { generateAnswerSchema } from '@applypilot/validation';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { type DecryptedAiKeys, extractDecryptedAiKeys } from '../common/ai-keys.util';
+import { type DecryptedAiKeys, extractDecryptedAiKeys, summarizeAiKeys } from '../common/ai-keys.util';
 import { guardAiOutput, sanitizeUntrusted, wrapUntrusted } from '../common/ai-guard';
 import { assertPublicHttpUrl, isSafeProviderBaseUrl } from '../common/security';
+import { canUserAccessJob } from '../common/job-access';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { z } from 'zod';
@@ -90,6 +92,96 @@ export class AIService {
     return new FallbackAIProvider(sorted);
   }
 
+  async getAutofillQuota(userId: string, jobId?: string | null): Promise<AutofillQuotaDto> {
+    const now = new Date();
+    const [activeSub, settings, sessions] = await Promise.all([
+      this.prisma.subscription.findFirst({
+        where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
+        orderBy: { endsAt: 'desc' },
+        select: { planCode: true },
+      }),
+      this.prisma.userSetting.findUnique({ where: { userId }, select: { preferences: true } }),
+      this.prisma.automationSession.findMany({
+        where: { userId, sessionStatus: { in: ['FILLED', 'SUBMITTED'] } },
+        select: { jobId: true },
+      }),
+    ]);
+
+    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
+    const keySummary = summarizeAiKeys(settings?.preferences);
+    const hasCustomKey = keySummary.hasAnyCustomKey;
+    const isProOrMax = hasUnlimitedAutofillPlan(planCode);
+    const isUnlimited = isProOrMax || hasCustomKey;
+    const unlimitedReason = isProOrMax ? 'PRO_OR_MAX' : hasCustomKey ? 'BYOK_KEY' : null;
+
+    const distinctJobIds = new Set(sessions.map((s) => s.jobId));
+    const usedCount = distinctJobIds.size;
+    const cleanJobId = jobId?.trim() || null;
+    const alreadyFilledJob = Boolean(cleanJobId && distinctJobIds.has(cleanJobId));
+    const limit = isUnlimited ? null : FREE_AUTOFILL_LIMIT;
+    const remaining = isUnlimited ? null : Math.max(0, FREE_AUTOFILL_LIMIT - usedCount);
+    const upgradeRequired = !isUnlimited && !alreadyFilledJob && usedCount >= FREE_AUTOFILL_LIMIT;
+
+    return {
+      planCode,
+      isUnlimited,
+      hasCustomKey,
+      unlimitedReason,
+      usedCount,
+      limit,
+      remaining,
+      upgradeRequired,
+      alreadyFilledJob,
+    };
+  }
+
+  async authorizeAutofill(userId: string, jobId?: string | null): Promise<AutofillQuotaDto> {
+    const quota = await this.getAutofillQuota(userId, jobId);
+    if (quota.upgradeRequired) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'AUTOFILL_FREE_LIMIT_REACHED',
+        message: `You have used all ${FREE_AUTOFILL_LIMIT} free application autofills. Upgrade to Pro or Max, or connect your own AI API key in Settings to unlock unlimited autofills.`,
+        quota,
+      });
+    }
+    return quota;
+  }
+
+  async recordAutofillUsage(
+    userId: string,
+    input: { jobId: string; platform?: string; filledCount: number },
+  ): Promise<AutofillQuotaDto> {
+    if (input.filledCount > 0) {
+      const job = await this.prisma.job.findUnique({
+        where: { id: input.jobId },
+        select: { id: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+      });
+      if (job && canUserAccessJob(job, userId)) {
+        const existing = await this.prisma.automationSession.findFirst({
+          where: {
+            userId,
+            jobId: input.jobId,
+            sessionStatus: { in: ['FILLED', 'SUBMITTED'] },
+          },
+          select: { id: true },
+        });
+        if (!existing) {
+          await this.prisma.automationSession.create({
+            data: {
+              userId,
+              jobId: input.jobId,
+              platform: (input.platform || 'UNKNOWN').slice(0, 60),
+              sessionStatus: 'FILLED',
+              executionLog: { filledCount: Math.min(input.filledCount, 500), source: 'extension' } as Prisma.InputJsonValue,
+            },
+          });
+        }
+      }
+    }
+    return this.getAutofillQuota(userId, input.jobId);
+  }
+
   async getProviderForUser(userId: string): Promise<AIProvider> {
     const settings = await this.prisma.userSetting.findUnique({ where: { userId } });
     return this.getProvider(settings?.aiProvider, extractDecryptedAiKeys(settings?.preferences));
@@ -121,9 +213,15 @@ export class AIService {
     } else if (input.provider === 'nvidia') {
       instance = new NvidiaAIProvider(input.apiKey?.trim() || saved.nvidiaApiKey || '', input.model || saved.nvidiaModel);
     } else {
+      const resolvedBase =
+        requestedBase || (isSafeProviderBaseUrl(saved.openaiBaseUrl) ? saved.openaiBaseUrl : '') || 'https://api.openai.com/v1';
+      if (!isSafeProviderBaseUrl(resolvedBase)) {
+        throw new BadRequestException('Custom API base URL must be a public https:// address.');
+      }
+      await assertPublicHttpUrl(resolvedBase);
       instance = new OpenAICompatibleProvider(
         input.apiKey?.trim() || saved.openaiApiKey || '',
-        requestedBase || (isSafeProviderBaseUrl(saved.openaiBaseUrl) ? saved.openaiBaseUrl : '') || 'https://api.openai.com/v1',
+        resolvedBase,
         'openai',
         input.model || saved.openaiModel,
       );
@@ -239,7 +337,7 @@ export class AIService {
     let jobDescription = input.jobDescription;
     if (input.jobId) {
       const job = await this.prisma.job.findUnique({ where: { id: input.jobId } });
-      if (job) {
+      if (job && canUserAccessJob(job, userId)) {
         jobTitle = job.title;
         companyName = job.companyName;
         jobDescription = job.description;
@@ -370,12 +468,17 @@ export class AIService {
       jobDescription?: string;
     },
   ) {
+    await this.authorizeAutofill(userId, input.jobId);
+
     let jobTitle = sanitizeUntrusted(input.jobTitle, 200).text || undefined;
     let companyName = sanitizeUntrusted(input.companyName, 200).text || undefined;
     let jobDescription = input.jobDescription ? sanitizeUntrusted(input.jobDescription, 8000).text : undefined;
     if (input.jobId) {
-      const job = await this.prisma.job.findUnique({ where: { id: input.jobId }, select: { title: true, companyName: true, description: true } });
-      if (job) {
+      const job = await this.prisma.job.findUnique({
+        where: { id: input.jobId },
+        select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+      });
+      if (job && canUserAccessJob(job, userId)) {
         jobTitle = job.title;
         companyName = job.companyName;
         jobDescription = job.description ?? jobDescription;
@@ -480,10 +583,10 @@ export class AIService {
   async solveCaptcha(userId: string, input: CaptchaSolveInput): Promise<CaptchaSolveResult> {
     const settings = await this.prisma.userSetting.findUnique({ where: { userId } });
     const keys = extractDecryptedAiKeys(settings?.preferences);
-    const personalOnly = Boolean(keys.usePersonalKeysOnly);
-    const apiKey = keys.geminiApiKey || (personalOnly ? '' : process.env.GEMINI_API_KEY || '');
+    // Require the user's own Gemini API key so this vision endpoint cannot drain shared server quota.
+    const apiKey = keys.geminiApiKey;
     if (!apiKey) {
-      throw new BadRequestException('Add a Gemini API key in Settings to enable CAPTCHA auto-solve.');
+      throw new BadRequestException('Add your own Gemini API key in Settings to enable CAPTCHA auto-solve.');
     }
     const model = keys.geminiModel || process.env.GEMINI_MODEL || process.env.AI_MODEL || 'gemini-2.5-flash';
     return solveCaptchaWithGemini(apiKey, model, input);
@@ -577,8 +680,17 @@ const fieldSchema = z
     options: z.array(z.string().max(300)).max(300).optional(),
     semanticKey: z.string().max(80).optional(),
     selectorHint: z.string().max(500).optional(),
+    value: z.string().max(1000).optional(),
   })
-  .passthrough();
+  .strict();
+const autofillRecordSchema = z.object({
+  jobId: z.string().uuid(),
+  platform: z.string().max(60).optional(),
+  filledCount: z.number().int().min(0).max(500),
+});
+const autofillAuthorizeSchema = z.object({
+  jobId: z.string().uuid().optional().nullable(),
+});
 const fillFormSchema = z.object({
   profileId: uuid,
   resumeId: uuid.optional(),
@@ -646,6 +758,32 @@ const testKeySchema = z.object({
 export class AIController {
   constructor(private readonly aiService: AIService) {}
 
+  @Get('autofill-quota')
+  autofillQuota(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('jobId') jobId?: string,
+  ) {
+    const safeJobId = jobId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId) ? jobId : undefined;
+    return this.aiService.getAutofillQuota(user.userId, safeJobId);
+  }
+
+  @Post('autofill/authorize')
+  autofillAuthorize(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(autofillAuthorizeSchema)) body: { jobId?: string | null },
+  ) {
+    return this.aiService.authorizeAutofill(user.userId, body.jobId ?? undefined);
+  }
+
+  @Post('autofill/record')
+  autofillRecord(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(autofillRecordSchema))
+    body: { jobId: string; platform?: string; filledCount: number },
+  ) {
+    return this.aiService.recordAutofillUsage(user.userId, body);
+  }
+
   @Post('generate-answer')
   generateAnswer(
     @CurrentUser() user: AuthenticatedUser,
@@ -698,7 +836,7 @@ export class AIController {
 
   @Post('solve-captcha')
   // Vision calls are costly and a captcha needs few attempts per application: keep this tighter than the class default.
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   solveCaptcha(
     @CurrentUser() user: AuthenticatedUser,
     @Body(new ZodValidationPipe(solveCaptchaSchema)) body: CaptchaSolveInput,

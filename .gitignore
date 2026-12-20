@@ -9,6 +9,7 @@ build/
 out/
 *.tsbuildinfo
 apps/extension/dist/
+apps/extension/release/
 packages/*/dist/
 apps/api/dist/
 

@@ -713,11 +713,7 @@ function AdminWorkspace({
                 <div>
                   <h2 className="text-sm font-medium text-white">Email & SMTP Delivery</h2>
                   <p className="text-xs text-zinc-400">
-                    Used for Recruiter 6-digit OTP verification and password resets. Configure{' '}
-                    <code className="text-zinc-300">SMTP_HOST</code>,{' '}
-                    <code className="text-zinc-300">SMTP_PORT</code>,{' '}
-                    <code className="text-zinc-300">SMTP_USER</code>, and{' '}
-                    <code className="text-zinc-300">SMTP_PASS</code> in <code className="text-zinc-300">.env</code>.
+                    Used for Recruiter 6-digit OTP verification and password resets via your configured server mail provider.
                   </p>
                 </div>
                 <StatusPill tone={smtpStatus.configured ? 'success' : 'warning'} dot>

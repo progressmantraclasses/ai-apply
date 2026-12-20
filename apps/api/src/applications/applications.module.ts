@@ -70,7 +70,8 @@ export class ApplicationsService {
     userId: string,
     params: { status?: string; q?: string; page?: number; limit?: number },
   ) {
-    const page = Math.max(1, Number(params.page || 1));
+    const pageNum = Number(params.page);
+    const page = Number.isFinite(pageNum) && pageNum >= 1 ? Math.min(Math.floor(pageNum), 1000) : 1;
     const limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
     const where: Prisma.ApplicationWhereInput = {
       userId,
@@ -199,8 +200,23 @@ export class ApplicationsService {
       explicitUserApproval?: boolean;
     },
   ) {
-    const existing = await this.prisma.application.findFirst({ where: { id, userId } });
+    const existing = await this.prisma.application.findFirst({
+      where: { id, userId },
+      include: { job: { select: { applicationMode: true, recruiterUserId: true } } },
+    });
     if (!existing) throw new NotFoundException('Application not found');
+
+    // On recruiter-managed platform jobs, candidates cannot self-assign recruiter pipeline outcomes.
+    if (
+      existing.job?.applicationMode === 'OUR_PLATFORM' &&
+      existing.job.recruiterUserId &&
+      dto.status !== existing.status &&
+      dto.status !== 'WITHDRAWN'
+    ) {
+      throw new BadRequestException(
+        'Status on platform-managed recruiter jobs is updated by the recruiter. You can withdraw your application or add notes.',
+      );
+    }
 
     const isBecomingApplied = dto.status === 'APPLIED' && existing.status !== 'APPLIED';
 

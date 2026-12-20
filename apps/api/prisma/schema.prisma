@@ -117,6 +117,8 @@ model User {
   lastExtensionSeenAt DateTime?    @map("last_extension_seen_at")
   lastClientSurface   String?      @map("last_client_surface")
   isActive            Boolean      @default(true) @map("is_active")
+  deletionRequestedAt DateTime?    @map("deletion_requested_at")
+  scheduledDeletionAt DateTime?    @map("scheduled_deletion_at")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")
 
@@ -151,6 +153,7 @@ model User {
   @@index([isActive, createdAt(sort: Desc)])
   @@index([lastExtensionSeenAt(sort: Desc)])
   @@index([lastWebSeenAt(sort: Desc)])
+  @@index([scheduledDeletionAt])
   @@map("users")
 }
 

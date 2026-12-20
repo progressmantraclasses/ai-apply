@@ -2,14 +2,18 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Headers,
   Injectable,
+  Logger,
   Module,
   NotFoundException,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import type { BillingCycle, PlanCode } from '@applypilot/shared-types';
@@ -22,13 +26,17 @@ import { PrismaService } from '../prisma/prisma.module';
 
 @Injectable()
 export class BillingService {
+  private readonly logger = new Logger(BillingService.name);
   constructor(private readonly prisma: PrismaService) {}
 
   private getGatewayConfig() {
     const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
     const keySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
     const hasRazorpay = Boolean(keyId && keySecret);
-    const testMode = !hasRazorpay && process.env.PAYMENT_TEST_MODE !== 'false';
+    const isProd = process.env.NODE_ENV === 'production';
+    // Never allow sandbox/free activation in production even if PAYMENT_TEST_MODE is accidentally set.
+    const testMode =
+      !isProd && !hasRazorpay && process.env.PAYMENT_TEST_MODE === 'true';
     return {
       hasRazorpay,
       keyId: keyId || null,
@@ -112,7 +120,8 @@ export class BillingService {
       });
       if (!rzpRes.ok) {
         const errBody = await rzpRes.text().catch(() => '');
-        throw new BadRequestException(`Razorpay order failed: ${errBody.slice(0, 160)}`);
+        this.logger.warn(`Razorpay order failed (${rzpRes.status}): ${errBody.slice(0, 200)}`);
+        throw new BadRequestException('Payment gateway could not create an order. Please try again.');
       }
       const orderJson = (await rzpRes.json()) as { id: string };
       gatewayOrderId = orderJson.id;
@@ -162,6 +171,22 @@ export class BillingService {
       if (existing.status === 'COMPLETED' && existing.subscriptionId) {
         const sub = await tx.subscription.findUnique({ where: { id: existing.subscriptionId } });
         return { transaction: existing, subscription: sub };
+      }
+
+      if (existing.status !== 'PENDING') {
+        throw new BadRequestException(`Transaction cannot be activated from status ${existing.status}`);
+      }
+
+      const claimed = await tx.paymentTransaction.updateMany({
+        where: { id: existing.id, status: 'PENDING' },
+        data: { status: 'COMPLETED' },
+      });
+      if (claimed.count !== 1) {
+        const reloaded = await tx.paymentTransaction.findUnique({ where: { id: existing.id } });
+        const sub = reloaded?.subscriptionId
+          ? await tx.subscription.findUnique({ where: { id: reloaded.subscriptionId } })
+          : null;
+        return { transaction: reloaded ?? existing, subscription: sub };
       }
 
       const { durationDays } = resolvePlanPricing(existing.planCode, existing.billingCycle);
@@ -232,14 +257,45 @@ export class BillingService {
       const a = Buffer.from(expected, 'utf8');
       const b = Buffer.from(input.signature, 'utf8');
       if (a.length !== b.length || !timingSafeEqual(a, b)) {
-        await this.prisma.paymentTransaction.update({
-          where: { id: tx.id },
+        await this.prisma.paymentTransaction.updateMany({
+          where: { id: tx.id, status: 'PENDING' },
           data: { status: 'FAILED' },
         });
         throw new BadRequestException('Invalid Razorpay payment signature');
       }
-    } else if (!input.simulateSuccess) {
-      throw new BadRequestException('Sandbox confirmation flag required');
+      // Cross-verify captured payment amount/currency/order with Razorpay API when possible.
+      const keyId = (process.env.RAZORPAY_KEY_ID || '').trim();
+      if (keyId) {
+        const auth = Buffer.from(`${keyId}:${secret}`).toString('base64');
+        const checkRes = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(input.paymentId)}`, {
+          headers: { Authorization: `Basic ${auth}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!checkRes.ok) {
+          throw new BadRequestException('Could not confirm payment status with Razorpay');
+        }
+        const payment = (await checkRes.json()) as {
+          order_id?: string;
+          amount?: number;
+          currency?: string;
+          status?: string;
+        };
+        if (
+          payment.order_id !== input.orderId ||
+          payment.amount !== tx.amountInr * 100 ||
+          payment.currency !== tx.currency ||
+          (payment.status !== 'captured' && payment.status !== 'authorized')
+        ) {
+          throw new BadRequestException('Payment details do not match order');
+        }
+      }
+    } else {
+      if (process.env.NODE_ENV === 'production' || process.env.PAYMENT_TEST_MODE !== 'true') {
+        throw new ForbiddenException('Sandbox payments are disabled');
+      }
+      if (!input.simulateSuccess) {
+        throw new BadRequestException('Sandbox confirmation flag required');
+      }
     }
 
     const activated = await this.activateTransactionSubscription({
@@ -254,17 +310,23 @@ export class BillingService {
     };
   }
 
-  async handleRazorpayWebhook(signature: string | undefined, payload: unknown) {
+  async handleRazorpayWebhook(
+    signature: string | undefined,
+    payload: unknown,
+    rawBody?: Buffer,
+  ) {
+    const isProd = process.env.NODE_ENV === 'production';
     const webhookSecret = (
       process.env.RAZORPAY_WEBHOOK_SECRET ||
-      process.env.RAZORPAY_KEY_SECRET ||
-      ''
+      (isProd ? '' : process.env.RAZORPAY_KEY_SECRET || '')
     ).trim();
     if (!webhookSecret || !signature) {
       throw new BadRequestException('Missing Razorpay webhook signature configuration');
     }
-    const raw = JSON.stringify(payload);
-    const expected = createHmac('sha256', webhookSecret).update(raw).digest('hex');
+    if (!rawBody || rawBody.length === 0) {
+      throw new BadRequestException('Missing raw webhook body for signature verification');
+    }
+    const expected = createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
     const a = Buffer.from(expected, 'utf8');
     const b = Buffer.from(signature, 'utf8');
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
@@ -273,10 +335,21 @@ export class BillingService {
 
     const evt = payload as {
       event?: string;
-      payload?: { payment?: { entity?: { id?: string; order_id?: string } } };
+      payload?: {
+        payment?: {
+          entity?: {
+            id?: string;
+            order_id?: string;
+            amount?: number;
+            currency?: string;
+            status?: string;
+          };
+        };
+      };
     };
-    const orderId = evt.payload?.payment?.entity?.order_id;
-    const paymentId = evt.payload?.payment?.entity?.id;
+    const entity = evt.payload?.payment?.entity;
+    const orderId = entity?.order_id;
+    const paymentId = entity?.id;
     if (!orderId) return { received: true };
 
     const tx = await this.prisma.paymentTransaction.findUnique({
@@ -285,10 +358,18 @@ export class BillingService {
     if (!tx) return { received: true };
 
     if (evt.event === 'payment.captured') {
+      if (
+        entity?.status !== 'captured' ||
+        entity?.amount !== tx.amountInr * 100 ||
+        entity?.currency !== tx.currency
+      ) {
+        this.logger.warn(`Webhook payment mismatch ignored for order ${orderId}`);
+        return { received: true, ignored: true };
+      }
       await this.activateTransactionSubscription({ txId: tx.id, paymentId });
     } else if (evt.event === 'payment.failed') {
-      await this.prisma.paymentTransaction.update({
-        where: { id: tx.id },
+      await this.prisma.paymentTransaction.updateMany({
+        where: { id: tx.id, status: 'PENDING' },
         data: { status: 'FAILED' },
       });
     }
@@ -338,9 +419,10 @@ export class BillingController {
   @Post('webhook/razorpay')
   webhook(
     @Headers('x-razorpay-signature') signature: string | undefined,
+    @Req() req: Request & { rawBody?: Buffer },
     @Body() body: unknown,
   ) {
-    return this.billingService.handleRazorpayWebhook(signature, body);
+    return this.billingService.handleRazorpayWebhook(signature, body, req.rawBody);
   }
 }
 

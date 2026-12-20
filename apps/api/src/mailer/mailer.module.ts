@@ -247,12 +247,19 @@ export class MailerService {
       'This code expires in 10 minutes. Do not share it with anyone.',
     ].join('\n');
 
+    const esc = (s: string) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     const html = `
       <div style="font-family:Inter,Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;background:#ffffff;color:#111827;">
-        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">${input.title}</div>
+        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">${esc(input.title)}</div>
         <p style="font-size:14px;color:#4b5563;margin:0 0 16px;">${input.introHtml}</p>
         <div style="font-size:28px;font-weight:700;letter-spacing:8px;text-align:center;padding:16px;background:#f3f4f6;border-radius:8px;color:#111827;margin:0 0 16px;">
-          ${input.otp}
+          ${esc(input.otp)}
         </div>
         <p style="font-size:12px;color:#6b7280;margin:0;">
           Valid for 10 minutes. If you did not request this code, you can safely ignore this email.
@@ -277,7 +284,7 @@ export class MailerService {
       title: 'ApplyJobs Recruiter Verification',
       subject: `ApplyJobs Recruiter Verification Code: ${input.otp}`,
       introText: `Use this 6-digit OTP to ${actionLabel} for @${input.companyDomain}.`,
-      introHtml: `Use this 6-digit OTP to ${actionLabel} for <strong>@${input.companyDomain}</strong>:`,
+      introHtml: `Use this 6-digit OTP to ${actionLabel} for <strong>@${input.companyDomain.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</strong>:`,
     });
   }
 

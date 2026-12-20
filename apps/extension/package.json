@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "build:prod": "tsc --noEmit && node build.mjs --prod",
+    "package:cws": "tsc --noEmit && node build.mjs --prod --zip",
     "test": "node -e \"console.log('extension build/typecheck ready')\""
   },
   "dependencies": {

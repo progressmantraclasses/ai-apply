@@ -1,9 +1,7 @@
 import { detectATSAdapter, detectATSAdapterSync, getAdapterByPlatform } from '@applypilot/ats-adapters';
-import './linkedin-inject';
 import { readOpenChat } from './linkedin-chat';
 import { composeLinkedInMessage, sendLinkedInMessage } from './linkedin-compose';
 import { extractOutreachContext } from './outreach-extract';
-import { captureTextCaptcha, fillTextCaptcha } from './captcha';
 import type {
   ATSPlatform,
   AutomationMode,
@@ -21,8 +19,6 @@ export type ContentRequest =
   | { type: 'GET_SELECTION' }
   | { type: 'LINKEDIN_COMPOSE'; text: string }
   | { type: 'LINKEDIN_SEND' }
-  | { type: 'CAPTCHA_CAPTURE' }
-  | { type: 'CAPTCHA_FILL'; text: string }
   | {
       type: 'AUTOFILL_PAGE';
       profile: CandidateProfileDto;
@@ -108,14 +104,6 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
     }
     if (message.type === 'LINKEDIN_SEND') {
       safeRespond({ result: await sendLinkedInMessage(document) });
-      return;
-    }
-    if (message.type === 'CAPTCHA_CAPTURE') {
-      safeRespond({ captcha: await captureTextCaptcha(document) });
-      return;
-    }
-    if (message.type === 'CAPTCHA_FILL') {
-      safeRespond(fillTextCaptcha(document, message.text));
       return;
     }
 
@@ -226,7 +214,10 @@ function resolveSyncAdapter(url: string, explicitPlatform?: ATSPlatform) {
 
 if (!window.__applypilotContentLoaded) {
   window.__applypilotContentLoaded = true;
-  chrome.runtime.onMessage.addListener((message: ContentRequest, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message: ContentRequest, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || sender.tab) {
+      return false;
+    }
     // Ignore tiny third-party/reCAPTCHA iframes when top frame is handling the page
     if (window !== window.top && !/greenhouse|lever|ashby|icims|workable/i.test(window.location.href)) {
       return false;

@@ -13,10 +13,17 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
 import type { UserRole, UserSummary } from '@applypilot/shared-types';
 import { extractEmailDomain, isCompanyWorkEmail } from '@applypilot/config';
 import { sanitizeSettingsForClient } from '../common/ai-keys.util';
+import { CacheService } from '../common/cache.module';
 import { MailerService, type MailDeliveryDriver } from '../mailer/mailer.module';
 import { PrismaService } from '../prisma/prisma.module';
 import { jwtAccessSecret } from '../common/security';
 import { QueueService } from '../queue/queue.module';
+import { LocalStorageService } from '../storage/storage.module';
+import {
+  permanentlyDeleteUserAccount,
+  purgeExpiredScheduledDeletions,
+} from '../users/account-deletion.util';
+import { JwtStrategy } from './jwt.strategy';
 
 interface OtpMemoryRecord {
   codeHash: string;
@@ -35,7 +42,28 @@ export class AuthService {
     private readonly jwtService: JwtService,
     @Optional() private readonly queueService?: QueueService,
     @Optional() private readonly mailerService?: MailerService,
+    @Optional() private readonly storage?: LocalStorageService,
+    @Optional() private readonly cache?: CacheService,
+    @Optional() private readonly jwtStrategy?: JwtStrategy,
   ) {}
+
+  private isDeletionExpired(user?: { scheduledDeletionAt?: Date | null } | null): boolean {
+    return Boolean(user?.scheduledDeletionAt && user.scheduledDeletionAt <= new Date());
+  }
+
+  private async purgeIfExpired(user?: { id: string; scheduledDeletionAt?: Date | null } | null): Promise<boolean> {
+    if (!user || !this.isDeletionExpired(user)) return false;
+    await permanentlyDeleteUserAccount(this.prisma, this.storage, user.id);
+    return true;
+  }
+
+  private triggerOpportunisticPurge(): void {
+    if (!this.cache) return;
+    void this.cache
+      .acquire('purge-expired-accounts', 3600)
+      .then((won) => (won ? purgeExpiredScheduledDeletions(this.prisma, this.storage, 25) : undefined))
+      .catch(() => undefined);
+  }
 
   private hashToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
@@ -90,6 +118,8 @@ export class AuthService {
       avatarUrl?: string | null;
       companyDomain?: string | null;
       companyName?: string | null;
+      deletionRequestedAt?: Date | null;
+      scheduledDeletionAt?: Date | null;
       isActive: boolean;
       createdAt: Date;
     },
@@ -106,6 +136,8 @@ export class AuthService {
       companyName: user.companyName ?? null,
       activePlanCode: plan?.activePlanCode ?? 'FREE',
       subscriptionEndsAt: plan?.subscriptionEndsAt ?? null,
+      deletionRequestedAt: user.deletionRequestedAt?.toISOString() ?? null,
+      scheduledDeletionAt: user.scheduledDeletionAt?.toISOString() ?? null,
       isActive: user.isActive,
       createdAt: user.createdAt.toISOString(),
     };
@@ -114,7 +146,7 @@ export class AuthService {
   async register(input: { email: string; password: string; fullName?: string }) {
     const email = input.email.trim().toLowerCase();
     const existing = await this.prisma.user.findUnique({ where: { email } });
-    if (existing) {
+    if (existing && !(await this.purgeIfExpired(existing))) {
       throw new ConflictException('An account with this email already exists');
     }
 
@@ -167,9 +199,16 @@ export class AuthService {
       include: { settings: true },
     });
 
+    if (await this.purgeIfExpired(user)) {
+      throw new UnauthorizedException(
+        'This account was permanently deleted after the 30-day recovery window.',
+      );
+    }
+
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Invalid email or password');
     }
+    this.triggerOpportunisticPurge();
 
     if (!user.passwordHash) {
       throw new UnauthorizedException(
@@ -291,7 +330,7 @@ export class AuthService {
       picture?: string;
     };
 
-    if (clientId && info.aud && info.aud !== clientId) {
+    if (!clientId || !info.aud || info.aud !== clientId) {
       throw new UnauthorizedException('Google token audience mismatch');
     }
     const verified = info.email_verified === true || info.email_verified === 'true';
@@ -320,7 +359,7 @@ export class AuthService {
         include: { settings: true },
       }));
 
-    if (existing) {
+    if (existing && !(await this.purgeIfExpired(existing))) {
       if (existing.role === 'ADMIN') {
         throw new ForbiddenException(
           'Admin accounts cannot use Google Sign-In. Please sign in on the Admin Console using password.',
@@ -397,14 +436,34 @@ export class AuthService {
       include: { user: { include: { settings: true } } },
     });
 
-    if (!stored || stored.revokedAt || stored.expiresAt < new Date() || !stored.user.isActive) {
+    if (!stored || stored.expiresAt < new Date() || !stored.user.isActive) {
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+    if (stored.revokedAt) {
+      // Refresh-token reuse detected: revoke every active session for this user.
+      await this.prisma.refreshToken.updateMany({
+        where: { userId: stored.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      this.jwtStrategy?.invalidate(stored.userId, true);
+      throw new UnauthorizedException('Refresh token reuse detected. Please sign in again.');
+    }
+    if (await this.purgeIfExpired(stored.user)) {
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
 
-    await this.prisma.refreshToken.update({
-      where: { id: stored.id },
+    const rotated = await this.prisma.refreshToken.updateMany({
+      where: { id: stored.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (rotated.count !== 1) {
+      await this.prisma.refreshToken.updateMany({
+        where: { userId: stored.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      this.jwtStrategy?.invalidate(stored.userId, true);
+      throw new UnauthorizedException('Refresh token reuse detected. Please sign in again.');
+    }
 
     const plan = await this.getActivePlanForUser(stored.user.id);
     const tokens = await this.issueTokens(stored.user.id, stored.user.email, stored.user.role);
@@ -427,6 +486,7 @@ export class AuthService {
         where: { userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      this.jwtStrategy?.invalidate(userId, true);
     }
     return { success: true };
   }
@@ -493,6 +553,7 @@ export class AuthService {
       }),
     ]);
 
+    this.jwtStrategy?.invalidate(record.userId, true);
     return { success: true };
   }
 
@@ -510,18 +571,16 @@ export class AuthService {
       };
     }
 
-    const sameDomainRecruiters = await this.prisma.user.findMany({
-      where: { companyDomain: domain, role: 'RECRUITER' },
-      orderBy: { createdAt: 'asc' },
-      take: 15,
-      select: { email: true, displayName: true, companyName: true },
+    const existingExact = await this.prisma.user.findUnique({
+      where: { email },
+      select: { role: true, companyDomain: true },
     });
-
-    const exactExists = sameDomainRecruiters.some((r) => r.email === email);
+    const exactExists = Boolean(existingExact && existingExact.role === 'RECRUITER');
+    // Do not enumerate other colleagues' recruiter email addresses on a public endpoint.
     return {
       validCompanyEmail: true,
       domain,
-      existingRecruiters: sameDomainRecruiters,
+      existingRecruiters: [] as Array<{ email: string; displayName: string | null; companyName: string | null }>,
       exactEmailExists: exactExists,
     };
   }
@@ -571,7 +630,7 @@ export class AuthService {
       include: { settings: true },
     });
 
-    if (existing) {
+    if (existing && !(await this.purgeIfExpired(existing))) {
       if (existing.role === 'ADMIN') {
         throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
       }
@@ -608,17 +667,13 @@ export class AuthService {
         ...tokens,
         user: this.formatUserSummary(updated),
         settings: sanitizeSettingsForClient(updated.settings),
-        sameDomainRecruiters,
+        sameDomainRecruiters: [],
         isNewUser: false,
       };
     }
 
-    const hint =
-      sameDomainRecruiters.length > 0
-        ? ` Existing recruiter(s) for @${domain}: ${sameDomainRecruiters.map((r) => r.email).join(', ')}.`
-        : '';
     throw new BadRequestException(
-      `No verified recruiter profile exists for ${email}.${hint} Recruiter accounts can only be created via Email + OTP verification.`,
+      `No verified recruiter profile exists for ${email}. Recruiter accounts can only be created via Email + OTP verification.`,
     );
   }
 
@@ -653,6 +708,16 @@ export class AuthService {
     ttlSeconds = 600,
   ): Promise<void> {
     const key = this.getOtpStorageKey(scope, email);
+    if (this.otpMemoryFallback.size > 5000) {
+      const now = Date.now();
+      for (const [k, v] of this.otpMemoryFallback.entries()) {
+        if (v.expiresAt <= now) this.otpMemoryFallback.delete(k);
+      }
+      if (this.otpMemoryFallback.size > 5000) {
+        const oldest = this.otpMemoryFallback.keys().next().value;
+        if (oldest) this.otpMemoryFallback.delete(oldest);
+      }
+    }
     this.otpMemoryFallback.set(key, record);
     const redis = this.queueService?.getRedisClient();
     if (redis) {
@@ -679,7 +744,7 @@ export class AuthService {
 
   private async generateAndStoreOtp(scope: 'recruiter' | 'candidate', email: string): Promise<string> {
     const previous = await this.readOtpRecord(scope, email);
-    if (previous && Date.now() - previous.lastSentAt < 25_000 && process.env.NODE_ENV === 'production') {
+    if (previous && Date.now() - previous.lastSentAt < 25_000 && process.env.NODE_ENV !== 'test') {
       throw new BadRequestException('Please wait 25 seconds before requesting another OTP.');
     }
 
@@ -695,12 +760,25 @@ export class AuthService {
   }
 
   private async verifyAndConsumeOtp(scope: 'recruiter' | 'candidate', email: string, otp: string): Promise<void> {
+    const key = this.getOtpStorageKey(scope, email);
+    const attemptsKey = `${key}:attempts`;
     const record = await this.readOtpRecord(scope, email);
     if (!record || record.expiresAt <= Date.now()) {
       throw new UnauthorizedException('OTP expired or not requested. Please request a fresh 6-digit OTP.');
     }
-    if (record.attempts >= 5) {
+    const redis = this.queueService?.getRedisClient();
+    let attemptCount = record.attempts + 1;
+    if (redis) {
+      try {
+        attemptCount = await redis.incr(attemptsKey);
+        if (attemptCount === 1) await redis.expire(attemptsKey, 600);
+      } catch {
+        attemptCount = record.attempts + 1;
+      }
+    }
+    if (attemptCount > 5 || record.attempts >= 5) {
       await this.deleteOtpRecord(scope, email);
+      if (redis) await redis.del(attemptsKey).catch(() => undefined);
       throw new UnauthorizedException('Too many invalid OTP attempts. Please request a new OTP.');
     }
 
@@ -711,12 +789,13 @@ export class AuthService {
     if (!matched) {
       await this.saveOtpRecord(scope, email, {
         ...record,
-        attempts: record.attempts + 1,
+        attempts: attemptCount,
       });
       throw new UnauthorizedException('Invalid 6-digit OTP code. Please check and try again.');
     }
 
     await this.deleteOtpRecord(scope, email);
+    if (redis) await redis.del(attemptsKey).catch(() => undefined);
   }
 
   private async dispatchRecruiterOtpEmail(
@@ -734,7 +813,9 @@ export class AuthService {
       });
       return result.delivery;
     }
-    this.logger.log(`[RECRUITER OTP] ${email} (@${domain}) -> ${otp} (valid 10m)`);
+    if (process.env.NODE_ENV !== 'production') {
+      this.logger.log(`[RECRUITER OTP] ${email} (@${domain}) -> ${otp} (valid 10m)`);
+    }
     return 'CONSOLE_DEV';
   }
 
@@ -765,12 +846,8 @@ export class AuthService {
     }
 
     if (purpose === 'login' && !existing) {
-      const hint =
-        sameDomainRecruiters.length > 0
-          ? ` Existing recruiter(s) for @${domain}: ${sameDomainRecruiters.map((r) => r.email).join(', ')}.`
-          : '';
       throw new BadRequestException(
-        `No recruiter profile found for ${email}.${hint} Switch to Register to create a new @${domain} recruiter profile with OTP.`,
+        `No recruiter profile found for ${email}. Switch to Register to create a new @${domain} recruiter profile with OTP.`,
       );
     }
 
@@ -792,7 +869,7 @@ export class AuthService {
       purpose,
       expiresInSeconds: 600,
       delivery,
-      sameDomainRecruiters,
+      sameDomainRecruiters: [],
       ...(isDevMode && delivery === 'CONSOLE_DEV' ? { devOtp: otp } : {}),
     };
   }
@@ -834,7 +911,7 @@ export class AuthService {
       include: { settings: true },
     });
 
-    if (existing) {
+    if (existing && !(await this.purgeIfExpired(existing))) {
       if (existing.role === 'ADMIN') {
         throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
       }
@@ -919,14 +996,17 @@ export class AuthService {
       });
       return result.delivery;
     }
-    this.logger.log(`[CANDIDATE OTP] ${email} (${purpose}) -> ${otp} (valid 10m)`);
+    if (process.env.NODE_ENV !== 'production') {
+      this.logger.log(`[CANDIDATE OTP] ${email} (${purpose}) -> ${otp} (valid 10m)`);
+    }
     return 'CONSOLE_DEV';
   }
 
   async requestCandidateOtp(input: { email: string; purpose?: 'login' | 'register' | 'auto' }) {
     const email = input.email.trim().toLowerCase();
     const purpose = input.purpose ?? 'auto';
-    const existing = await this.prisma.user.findUnique({ where: { email } });
+    const rawExisting = await this.prisma.user.findUnique({ where: { email } });
+    const existing = rawExisting && !(await this.purgeIfExpired(rawExisting)) ? rawExisting : null;
 
     if (existing?.role === 'ADMIN') {
       throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
@@ -980,7 +1060,7 @@ export class AuthService {
         ? { lastExtensionSeenAt: new Date(), lastClientSurface: 'EXTENSION' }
         : { lastWebSeenAt: new Date(), lastClientSurface: 'WEB' };
 
-    if (existing) {
+    if (existing && !(await this.purgeIfExpired(existing))) {
       if (existing.role === 'ADMIN') {
         throw new ForbiddenException('Admin accounts must sign in via Admin Console.');
       }
@@ -1062,12 +1142,14 @@ export class AuthService {
         avatarUrl: true,
         companyDomain: true,
         companyName: true,
+        deletionRequestedAt: true,
+        scheduledDeletionAt: true,
         isActive: true,
         createdAt: true,
         settings: true,
       },
     });
-    if (!user) throw new UnauthorizedException('User not found');
+    if (!user || (await this.purgeIfExpired(user))) throw new UnauthorizedException('User not found');
     const plan = await this.getActivePlanForUser(user.id);
     return {
       ...this.formatUserSummary(user, plan),

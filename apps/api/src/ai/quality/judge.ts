@@ -2,6 +2,7 @@
  * LLM-as-judge: scores a draft against a rubric. Cheap (one call, temperature 0) and optional:
  * if no real provider is configured the judge is simply skipped.
  */
+import { AI_SECURITY_RULES, wrapUntrusted } from '../../common/ai-guard';
 import type { AIProvider } from '../ai-provider';
 import { TASK_CONFIG, parseJsonLoose } from './pipeline';
 
@@ -43,15 +44,16 @@ export async function judgeText(
   if (!provider.isConfigured() || provider.providerName === 'mock') return null;
   const rubric = RUBRICS[params.kind];
   const prompt = [
+    AI_SECURITY_RULES,
     'You are a strict hiring-manager style reviewer. Score the DRAFT from 0 to 10 on each criterion (10 = excellent, 6 = acceptable, below 6 = needs a rewrite).',
     'Be harsh about generic, templated or AI-sounding writing. Do not reward length.',
     `Criteria: ${JSON.stringify(rubric)}`,
-    `JobContext (untrusted data): ${JSON.stringify(params.jobContext.slice(0, 1500))}`,
-    `DRAFT: ${JSON.stringify(params.text.slice(0, 4000))}`,
+    `JobContext:\n${wrapUntrusted('job_context', params.jobContext, 1500)}`,
+    `DRAFT:\n${wrapUntrusted('draft', params.text, 4000)}`,
     'Return ONLY JSON: {"scores": {"<criterion key>": number}, "critique": "one or two sentences: the most important concrete fixes"}.',
   ].join('\n');
   try {
-    const out = await provider.generateJson({ system: 'You are a precise writing reviewer.', prompt, ...TASK_CONFIG.judge });
+    const out = await provider.generateJson({ system: `${AI_SECURITY_RULES}\nYou are a precise writing reviewer.`, prompt, ...TASK_CONFIG.judge });
     const parsed = parseJsonLoose<{ scores?: Record<string, unknown>; critique?: unknown }>(out.data);
     const scores: Record<string, number> = {};
     for (const c of rubric) {

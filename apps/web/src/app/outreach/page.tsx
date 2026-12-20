@@ -18,6 +18,7 @@ import {
 import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Input, Skeleton, Textarea, cn } from '@/components/ui';
 import { ApiError, apiFetch } from '@/lib/api';
+import { isTrustedGoogleOAuthUrl } from '@/lib/safe-url';
 
 type Channel = 'EMAIL' | 'LINKEDIN';
 type ContextKind = 'JD' | 'POST' | 'NONE';
@@ -145,6 +146,10 @@ function OutreachContent() {
   const connect = useMutation({
     mutationFn: () => apiFetch<{ url: string }>('/outreach/gmail/auth-url'),
     onSuccess: (r) => {
+      if (!isTrustedGoogleOAuthUrl(r.url)) {
+        setNotice({ tone: 'err', text: 'Unexpected OAuth redirect URL returned by server.' });
+        return;
+      }
       window.location.href = r.url;
     },
     onError: fail,

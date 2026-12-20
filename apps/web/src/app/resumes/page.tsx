@@ -197,11 +197,6 @@ function ResumesManager() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-lg font-semibold">{preview.fileName}</h2>
-                    {preview.storagePath && (
-                      <p className="text-xs text-muted-foreground">
-                        Saved PDF Path: <code className="rounded bg-muted px-1">{preview.storagePath}</code>
-                      </p>
-                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <Button
@@ -216,7 +211,8 @@ function ResumesManager() {
                         if (!res.ok) return;
                         const blob = await res.blob();
                         const url = URL.createObjectURL(blob);
-                        window.open(url, '_blank');
+                        window.open(url, '_blank', 'noopener,noreferrer');
+                        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
                       }}
                     >
                       Open Saved PDF

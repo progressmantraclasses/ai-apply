@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { safeHref } from '@/lib/safe-url';
 import {
   ArrowLeft,
   Briefcase,
@@ -694,9 +695,9 @@ export function AdminRecruitersPanel({
                     <div className="flex flex-wrap gap-3 text-[11px]">
                       {app.profile.linkedinUrl && (
                         <a
-                          href={app.profile.linkedinUrl}
+                          href={safeHref(app.profile.linkedinUrl) ?? '#'}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-sky-400 hover:underline"
                         >
                           LinkedIn <ExternalLink className="h-3 w-3" />
@@ -704,9 +705,9 @@ export function AdminRecruitersPanel({
                       )}
                       {app.profile.githubUrl && (
                         <a
-                          href={app.profile.githubUrl}
+                          href={safeHref(app.profile.githubUrl) ?? '#'}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-sky-400 hover:underline"
                         >
                           GitHub <ExternalLink className="h-3 w-3" />
@@ -714,9 +715,9 @@ export function AdminRecruitersPanel({
                       )}
                       {app.profile.portfolioUrl && (
                         <a
-                          href={app.profile.portfolioUrl}
+                          href={safeHref(app.profile.portfolioUrl) ?? '#'}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-sky-400 hover:underline"
                         >
                           Portfolio <ExternalLink className="h-3 w-3" />

@@ -45,9 +45,18 @@ type StoredEncryptedRecord = {
 };
 
 function getDerivedSecretKey(): Buffer {
+  const configured = process.env.AI_KEYS_ENCRYPTION_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production') {
+    if (!configured || configured.length < 32) {
+      throw new Error(
+        'AI_KEYS_ENCRYPTION_SECRET must be set to a random value of at least 32 characters in production.',
+      );
+    }
+    return createHash('sha256').update(configured).digest();
+  }
   const secret =
-    process.env.AI_KEYS_ENCRYPTION_SECRET ||
-    process.env.JWT_SECRET ||
+    configured ||
+    process.env.JWT_ACCESS_SECRET?.trim() ||
     'applypilot-byok-local-secret';
   return createHash('sha256').update(secret).digest();
 }

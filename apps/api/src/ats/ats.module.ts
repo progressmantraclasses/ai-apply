@@ -13,10 +13,13 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
+import { httpUrlSchema } from '@applypilot/validation';
 import { SUPPORTED_ATS_PLATFORMS } from '@applypilot/config';
 import { detectATSAdapter, getAdapterByPlatform, mapSemanticValue } from '@applypilot/ats-adapters';
 import type { ATSPlatform, CandidateProfileDto, FormField } from '@applypilot/shared-types';
+import { AIModule, AIService } from '../ai/ai.module';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { canUserAccessJob } from '../common/job-access';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { JobsModule, JobsService } from '../jobs/jobs.module';
 import { PrismaService } from '../prisma/prisma.module';
@@ -28,6 +31,7 @@ export class ATSService {
     private readonly prisma: PrismaService,
     private readonly profilesService: ProfilesService,
     private readonly jobsService: JobsService,
+    private readonly aiService: AIService,
   ) {}
 
   getSupported() {
@@ -58,6 +62,8 @@ export class ATSService {
       jobId?: string;
     },
   ) {
+    await this.aiService.authorizeAutofill(userId, input.jobId);
+
     const adapter = await detectATSAdapter(input.url);
     const profiles = await this.profilesService.list(userId);
     const profile = (input.profileId
@@ -112,6 +118,7 @@ export class ATSService {
         url: input.url,
         atsPlatform: adapter?.platform ?? undefined,
         filledCount: mappings.filter((m) => m.status === 'FILLED').length,
+        actorUserId: userId,
       })
       .catch(() => undefined);
 
@@ -155,7 +162,7 @@ export class ATSService {
       throw new ForbiddenException('Explicit user approval is required before submission');
     }
 
-    if (mode === 'RESTRICTED_AUTOMATION' && adapter && !adapter.supportsAutoSubmit) {
+    if (adapter && !adapter.supportsAutoSubmit) {
       throw new ForbiddenException(
         `${adapter.displayName} does not permit automated submission; user-directed manual submit is required.`,
       );
@@ -163,7 +170,37 @@ export class ATSService {
 
     return this.prisma.$transaction(async (tx) => {
       const job = await tx.job.findUnique({ where: { id: input.jobId } });
-      if (!job) throw new BadRequestException('Job not found');
+      if (!job || !canUserAccessJob(job, userId)) {
+        throw new BadRequestException('Job not found');
+      }
+
+      const profile = await tx.candidateProfile.findFirst({
+        where: { id: input.profileId, userId },
+        select: { id: true },
+      });
+      if (!profile) {
+        throw new ForbiddenException('Invalid candidate profile');
+      }
+
+      if (input.resumeId) {
+        const resume = await tx.resume.findFirst({
+          where: { id: input.resumeId, userId },
+          select: { id: true },
+        });
+        if (!resume) {
+          throw new ForbiddenException('Invalid resume');
+        }
+      }
+
+      if (input.applicationId) {
+        const ownedApp = await tx.application.findFirst({
+          where: { id: input.applicationId, userId },
+          select: { id: true },
+        });
+        if (!ownedApp) {
+          throw new ForbiddenException('Application not found');
+        }
+      }
 
       const application = input.applicationId
         ? await tx.application.update({
@@ -230,12 +267,22 @@ export class ATSService {
   }
 }
 
-const urlBodySchema = z.object({ url: z.string().url().max(2048) });
+const urlBodySchema = z.object({ url: httpUrlSchema.refine((u) => u.length <= 2048, 'URL too long') });
+const autofillFieldSchema = z.object({
+  id: z.string().max(300),
+  label: z.string().max(400),
+  type: z.string().max(60),
+  required: z.boolean().optional(),
+  semanticKey: z.string().max(80).optional(),
+  name: z.string().max(300).optional(),
+  placeholder: z.string().max(300).optional(),
+  options: z.array(z.string().max(300)).max(300).optional(),
+});
 const autofillSchema = z.object({
-  url: z.string().url().max(2048),
+  url: httpUrlSchema.refine((u) => u.length <= 2048, 'URL too long'),
   profileId: z.string().uuid().optional(),
   resumeId: z.string().uuid().optional(),
-  fields: z.array(z.any()).max(300).optional(),
+  fields: z.array(autofillFieldSchema).max(300).optional(),
   jobId: z.string().uuid().optional(),
 });
 const validateSchema = z.object({
@@ -319,7 +366,7 @@ export class ATSController {
 }
 
 @Module({
-  imports: [ProfilesModule, JobsModule],
+  imports: [ProfilesModule, JobsModule, AIModule],
   controllers: [ATSController],
   providers: [ATSService],
   exports: [ATSService],

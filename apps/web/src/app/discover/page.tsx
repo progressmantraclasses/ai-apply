@@ -10,6 +10,7 @@ import { QueueResumeModal, type QueueTargetJob } from '@/components/queue-resume
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { apiFetch } from '@/lib/api';
+import { safeHref } from '@/lib/safe-url';
 import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
 
 export default function DiscoverJobsPage() {
@@ -276,7 +277,7 @@ function DiscoverJobsContent() {
                 >
                   Save to Tracker
                 </Button>
-                <a href={job.applicationUrl} target="_blank" rel="noreferrer">
+                <a href={safeHref(job.applicationUrl) ?? '#'} target="_blank" rel="noopener noreferrer">
                   <Button size="sm">Open Posting</Button>
                 </a>
               </div>

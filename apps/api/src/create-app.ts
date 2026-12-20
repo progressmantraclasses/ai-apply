@@ -25,7 +25,16 @@ export function configureNestApp(app: NestExpressApplication): NestExpressApplic
   app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 1));
   app.disable('x-powered-by');
   app.enableShutdownHooks();
-  app.use(json({ limit: process.env.JSON_BODY_LIMIT || '1mb' }));
+  app.use(
+    json({
+      limit: process.env.JSON_BODY_LIMIT || '1mb',
+      verify: (req, _res, buf) => {
+        if (buf && buf.length > 0) {
+          (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+        }
+      },
+    }),
+  );
   app.use(urlencoded({ extended: true, limit: '1mb' }));
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');

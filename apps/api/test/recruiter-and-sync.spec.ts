@@ -97,9 +97,10 @@ describe('Recruiter Auth, Minimum ₹20k Stipend & Multi-ATS Sync (No Internshal
 
     const check = await auth.checkRecruiterDomain('hr@zestai.in');
     expect(check.validCompanyEmail).toBe(true);
-    expect(check.existingRecruiters.map((r) => r.email)).toEqual(['founder@zestai.in']);
+    // Public domain check must not enumerate existing colleagues' emails
+    expect(check.existingRecruiters).toEqual([]);
 
-    // Second recruiter on same @company domain created via OTP and sees founder@zestai.in
+    // Second recruiter on same @company domain created via OTP and sees founder@zestai.in once verified
     const otp2 = await auth.requestRecruiterOtp({ email: 'hr@zestai.in', purpose: 'register' });
     const second = await auth.verifyRecruiterOtp({
       email: 'hr@zestai.in',

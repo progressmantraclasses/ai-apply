@@ -60,7 +60,7 @@ const FEATURE_TABS: InteractiveFeatureTab[] = [
     previewItems: [
       { label: 'Matched keywords added', value: 'Node.js, PostgreSQL, REST APIs', tone: 'go' },
       { label: 'Missing in your profile', value: 'Kubernetes (left out truthfully)', tone: 'warn' },
-      { label: 'Free daily allowance', value: '5 tailored resumes/day included' },
+      { label: 'Free daily allowance', value: '1 tailored job/day (+3 regens) & 5 free autofills' },
     ],
   },
   {

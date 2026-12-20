@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { safeHref } from '@/lib/safe-url';
 import {
   CheckCircle2,
   ExternalLink,
@@ -1112,9 +1113,9 @@ export function AdminCareerPagesPanel({ onSynced }: { onSynced?: () => void }) {
                         {!row.isActive && <StatusPill tone="warning">Paused</StatusPill>}
                       </div>
                       <a
-                        href={row.url}
+                        href={safeHref(row.url) ?? '#'}
                         target="_blank"
-                        rel="noreferrer"
+                        rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 truncate max-w-xs text-[11px] text-sky-400 hover:underline"
                       >
                         {row.url}

@@ -25,14 +25,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const exceptionResponse =
       exception instanceof HttpException ? exception.getResponse() : null;
 
-    const message =
+    const isHttp = exception instanceof HttpException;
+    const rawMessage =
       typeof exceptionResponse === 'string'
         ? exceptionResponse
         : typeof exceptionResponse === 'object' && exceptionResponse !== null && 'message' in exceptionResponse
           ? (exceptionResponse as { message: unknown }).message
-          : exception instanceof Error
-            ? exception.message
-            : 'Internal server error';
+          : null;
+    const message =
+      status >= 500 && !isHttp
+        ? 'Internal server error'
+        : rawMessage ?? (isHttp ? exception.message : 'Internal server error');
 
     if (status >= 500) {
       this.logger.error(`${request.method} ${request.url} -> ${status}`, exception instanceof Error ? exception.stack : undefined);

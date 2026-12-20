@@ -37,7 +37,7 @@ const toneColor = { good: '#059669', warn: '#d97706', bad: '#dc2626' } as const;
 function render(m: QuickMatch) {
   const root = ensureHost();
   const color = m.excludedReason ? '#dc2626' : m.matchScore >= 75 ? '#059669' : m.matchScore >= 50 ? '#d97706' : '#dc2626';
-  root.innerHTML = '';
+  root.replaceChildren();
   const style = document.createElement('style');
   style.textContent = `
     .box{font:13px/1.4 system-ui,sans-serif;background:#fff;color:#111827;border:1px solid #e5e7eb;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.15);width:260px;overflow:hidden}
@@ -112,7 +112,13 @@ function readJob(): { title: string; company: string; description: string; locat
   return { title: title.slice(0, 200), company: (ctx.company || document.title.split(/[|\-–]/).pop() || 'Company').trim().slice(0, 200), description: description.slice(0, 20000) };
 }
 
-function check() {
+async function check() {
+  if (!chrome.runtime?.id) {
+    cleanup();
+    return;
+  }
+  const stored = await chrome.storage.local.get('accessToken').catch(() => null);
+  if (!stored?.accessToken) return;
   const job = readJob();
   if (!job) return;
   const key = `${location.href}|${job.title}|${job.description.length}`;
@@ -125,14 +131,20 @@ function check() {
 }
 
 function schedule() {
+  if (!chrome.runtime?.id) {
+    cleanup();
+    return;
+  }
   window.clearTimeout(timer);
-  timer = window.setTimeout(check, 1200);
+  timer = window.setTimeout(() => void check(), 1200);
 }
 
-schedule();
-// Job sites are single-page apps: re-check when the URL or the page body changes.
 let lastHref = location.href;
-setInterval(() => {
+const urlPollId = window.setInterval(() => {
+  if (!chrome.runtime?.id) {
+    cleanup();
+    return;
+  }
   if (location.href !== lastHref) {
     lastHref = location.href;
     document.getElementById(HOST_ID)?.remove();
@@ -140,4 +152,19 @@ setInterval(() => {
     schedule();
   }
 }, 1500);
-new MutationObserver(() => schedule()).observe(document.body, { childList: true, subtree: true });
+
+const observer = new MutationObserver((mutations) => {
+  if (mutations.every((m) => (m.target as Element)?.id === HOST_ID)) return;
+  schedule();
+});
+
+function cleanup() {
+  window.clearTimeout(timer);
+  window.clearInterval(urlPollId);
+  observer.disconnect();
+}
+
+schedule();
+if (document.body) {
+  observer.observe(document.body, { childList: true, subtree: true });
+}

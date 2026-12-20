@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { safeHref } from '@/lib/safe-url';
 import {
   CheckCircle2,
   DownloadCloud,
@@ -650,9 +651,9 @@ export function AdminAtsSyncPanel({ onSynced }: { onSynced?: () => void }) {
                         <td className="px-3 py-2 text-zinc-400">{job.employmentType || 'Role'}</td>
                         <td className="px-3 py-2 text-right">
                           <a
-                            href={job.applicationUrl}
+                            href={safeHref(job.applicationUrl) ?? '#'}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-sky-400 hover:underline"
                           >
                             Open <ExternalLink className="h-3 w-3" />

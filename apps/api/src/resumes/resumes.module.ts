@@ -30,9 +30,13 @@ import {
   ALLOWED_RESUME_EXTENSIONS,
   ALLOWED_RESUME_MIME_TYPES,
   FREE_DAILY_TAILOR_LIMIT,
+  FREE_PER_JOB_TAILOR_REGEN_LIMIT,
   hasUnlimitedTailorPlan,
 } from '@applypilot/config';
+import { z } from 'zod';
+import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { canUserAccessJob } from '../common/job-access';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { PrismaService } from '../prisma/prisma.module';
 import { QueueService } from '../queue/queue.module';
@@ -44,6 +48,79 @@ import { RESUME_TEMPLATES, type ResumeTemplate, renderResumeDocx, renderResumePd
 import { scoreAts } from './ats-score';
 import { tailorResume } from './resume-tailor';
 import type { ParsedResumeData, PlanCode, TailorQuotaDto } from '@applypilot/shared-types';
+
+const MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
+const MAX_DOCX_ENTRIES = 500;
+const UUID_V4_OR_RFC_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeDownloadFileName(raw: string, fallback = 'resume.pdf'): string {
+  const base = path.basename(String(raw || '')).replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_').trim();
+  const clean = base.replace(/\s+/g, ' ').slice(0, 140);
+  return clean || fallback;
+}
+
+function contentDispositionHeader(disposition: 'inline' | 'attachment', fileName: string): string {
+  const safe = sanitizeDownloadFileName(fileName);
+  const ascii = safe.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  const encoded = encodeURIComponent(safe);
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+/**
+ * Inspects a DOCX ZIP central directory without decompressing entries to block zip bombs
+ * and verify required OOXML parts ([Content_Types].xml and word/document.xml).
+ */
+function verifyDocxZipBuffer(buffer: Buffer): boolean {
+  let eocdOffset = -1;
+  const searchStart = Math.max(0, buffer.length - 65557);
+  for (let i = buffer.length - 22; i >= searchStart; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return false;
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  if (totalEntries === 0 || totalEntries > MAX_DOCX_ENTRIES) return false;
+  if (cdOffset >= buffer.length) return false;
+
+  let offset = cdOffset;
+  let totalUncompressed = 0;
+  let hasContentTypes = false;
+  let hasDocumentXml = false;
+
+  for (let idx = 0; idx < totalEntries; idx += 1) {
+    if (offset + 46 > buffer.length) return false;
+    if (buffer.readUInt32LE(offset) !== 0x02014b50) return false;
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const nameLen = buffer.readUInt16LE(offset + 28);
+    const extraLen = buffer.readUInt16LE(offset + 30);
+    const commentLen = buffer.readUInt16LE(offset + 32);
+    if (offset + 46 + nameLen > buffer.length) return false;
+    const entryName = buffer.toString('utf8', offset + 46, offset + 46 + nameLen);
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > MAX_DOCX_UNCOMPRESSED_BYTES) return false;
+    if (entryName === '[Content_Types].xml') hasContentTypes = true;
+    if (entryName === 'word/document.xml') hasDocumentXml = true;
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return hasContentTypes && hasDocumentXml;
+}
+
+const resumeSuggestionsBodySchema = z.object({
+  jobId: z.string().uuid().optional(),
+});
+const resumeTailorBodySchema = z.object({
+  jobId: z.string().uuid(),
+  template: z.enum(RESUME_TEMPLATES as unknown as [string, ...string[]]).optional(),
+});
+const resumeMetaBodySchema = z.object({
+  isDefault: z.boolean().optional(),
+  profileId: z.string().uuid().nullable().optional(),
+  fileName: z.string().min(1).max(160).optional(),
+});
 
 @Injectable()
 export class ResumesService {
@@ -83,6 +160,15 @@ export class ResumesService {
     if (!allowedExt) {
       throw new BadRequestException('Only PDF and DOCX resume files are supported');
     }
+    const safeOriginalName = sanitizeDownloadFileName(file.originalname, `resume${ext}`);
+    if (
+      file.mimetype &&
+      file.mimetype !== 'application/octet-stream' &&
+      !(ALLOWED_RESUME_MIME_TYPES as readonly string[]).includes(file.mimetype.toLowerCase())
+    ) {
+      throw new BadRequestException('Invalid MIME type. Only PDF and DOCX resume files are supported.');
+    }
+
     // The name and MIME type come from the client and can lie: check the file's real signature too.
     const head = file.buffer?.subarray(0, 5).toString('latin1') ?? '';
     const isPdf = head.startsWith('%PDF-');
@@ -90,10 +176,13 @@ export class ResumesService {
     if ((ext === '.pdf' && !isPdf) || (ext === '.docx' && !isZip)) {
       throw new BadRequestException('The file content does not match its type. Upload a real PDF or DOCX.');
     }
+    if (ext === '.docx' && !verifyDocxZipBuffer(file.buffer)) {
+      throw new BadRequestException('Invalid or oversized DOCX archive. Upload a standard Word (.docx) resume.');
+    }
 
-    const maxBytes = Number(process.env.MAX_RESUME_SIZE_MB || 10) * 1024 * 1024;
+    const maxBytes = Math.min(Number(process.env.MAX_RESUME_SIZE_MB || 10), 10) * 1024 * 1024;
     if (file.size > maxBytes) {
-      throw new BadRequestException(`Resume exceeds maximum size of ${process.env.MAX_RESUME_SIZE_MB || 10}MB`);
+      throw new BadRequestException(`Resume exceeds maximum size of ${Math.min(Number(process.env.MAX_RESUME_SIZE_MB || 10), 10)}MB`);
     }
 
     if (options.profileId) {
@@ -103,7 +192,7 @@ export class ResumesService {
       if (!profile) throw new BadRequestException('Invalid profileId');
     }
 
-    const stored = await this.storage.save(file.buffer, file.originalname, `resumes/${userId}`);
+    const stored = await this.storage.save(file.buffer, safeOriginalName, `resumes/${userId}`);
     const fileType = ext === '.docx' ? 'docx' : 'pdf';
 
     const existingCount = await this.prisma.resume.count({ where: { userId } });
@@ -120,7 +209,7 @@ export class ResumesService {
         data: {
           userId,
           profileId: options.profileId || null,
-          fileName: file.originalname,
+          fileName: safeOriginalName,
           storagePath: stored.storagePath,
           fileType,
           fileSize: stored.size,
@@ -169,7 +258,7 @@ export class ResumesService {
     });
   }
 
-  async getTailorQuota(userId: string): Promise<TailorQuotaDto> {
+  async getTailorQuota(userId: string, jobId?: string | null): Promise<TailorQuotaDto> {
     const now = new Date();
     const activeSub = await this.prisma.subscription.findFirst({
       where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
@@ -180,41 +269,89 @@ export class ResumesService {
     const isUnlimited = hasUnlimitedTailorPlan(planCode);
     const dayStart = new Date();
     dayStart.setUTCHours(0, 0, 0, 0);
-    const usedToday = await this.prisma.resume.count({
+
+    const todayTailored = await this.prisma.resume.findMany({
       where: {
         userId,
         kind: 'TAILORED',
         createdAt: { gte: dayStart },
       },
+      select: { id: true, jobId: true },
     });
+    const todayJobKeys = new Set(todayTailored.map((r) => r.jobId ?? r.id));
+    const usedToday = todayJobKeys.size;
     const dailyLimit = isUnlimited ? null : FREE_DAILY_TAILOR_LIMIT;
     const remaining = isUnlimited ? null : Math.max(0, FREE_DAILY_TAILOR_LIMIT - usedToday);
+
+    const cleanJobId = jobId?.trim() || null;
+    const jobTailorCount = cleanJobId
+      ? await this.prisma.resume.count({
+          where: { userId, kind: 'TAILORED', jobId: cleanJobId },
+        })
+      : 0;
+    const jobRegenerationsUsed = Math.max(0, jobTailorCount - 1);
+    const jobRegenerationsLimit = isUnlimited ? null : FREE_PER_JOB_TAILOR_REGEN_LIMIT;
+    const jobRegenerationsRemaining = isUnlimited
+      ? null
+      : Math.max(0, FREE_PER_JOB_TAILOR_REGEN_LIMIT - jobRegenerationsUsed);
+    const jobRegenLimitReached =
+      !isUnlimited && jobTailorCount >= 1 + FREE_PER_JOB_TAILOR_REGEN_LIMIT;
+    const tailoredTodayForThisJob = Boolean(cleanJobId && todayJobKeys.has(cleanJobId));
+
+    const canTailorForThisJob = isUnlimited
+      ? true
+      : cleanJobId
+        ? tailoredTodayForThisJob
+          ? !jobRegenLimitReached
+          : usedToday < FREE_DAILY_TAILOR_LIMIT && !jobRegenLimitReached
+        : usedToday < FREE_DAILY_TAILOR_LIMIT;
+
     return {
       planCode,
       isUnlimited,
       usedToday,
       dailyLimit,
       remaining,
-      upgradeRequired: !isUnlimited && usedToday >= FREE_DAILY_TAILOR_LIMIT,
+      upgradeRequired: !isUnlimited && !canTailorForThisJob,
+      jobId: cleanJobId,
+      jobTailorCount,
+      jobRegenerationsUsed,
+      jobRegenerationsLimit,
+      jobRegenerationsRemaining,
+      canTailorForThisJob,
+      jobRegenLimitReached,
     };
   }
 
   /** Rewrite this resume for one job (facts stay fixed), render it to PDF and save it as a new resume version. */
   async tailor(userId: string, id: string, jobId: string, opts: { template?: ResumeTemplate } = {}) {
-    const quota = await this.getTailorQuota(userId);
-    if (quota.upgradeRequired) {
+    const quota = await this.getTailorQuota(userId, jobId);
+    if (!quota.isUnlimited && !quota.canTailorForThisJob) {
+      if (quota.jobRegenLimitReached) {
+        throw new ForbiddenException({
+          statusCode: 403,
+          code: 'TAILOR_JOB_REGEN_LIMIT_REACHED',
+          message: `You have used all ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} free regenerations for this job on your ${quota.planCode} plan. Upgrade to Pro or Max for unlimited resume tailoring and regenerations.`,
+          quota,
+        });
+      }
       throw new ForbiddenException({
         statusCode: 403,
         code: 'TAILOR_DAILY_LIMIT_REACHED',
-        message: `Daily limit of ${FREE_DAILY_TAILOR_LIMIT} customized resumes reached on your ${quota.planCode} plan. Use your normal resume or upgrade to Pro/Max for unlimited customized resumes.`,
+        message: `Daily free limit of ${FREE_DAILY_TAILOR_LIMIT} tailored job reached on your ${quota.planCode} plan. You can still regenerate that job up to ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} times, use your normal resume, or upgrade to Pro/Max.`,
         quota,
       });
     }
     const resume = await this.getById(userId, id);
     const data = resume.parsedData as unknown as ParsedResumeData | null;
     if (!data?.experiences && !data?.projects) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    const job = await this.prisma.job.findUnique({ where: { id: jobId }, select: { title: true, companyName: true, description: true } });
-    if (!job) throw new NotFoundException('Job not found');
+    const job = await this.prisma.job.findUnique({
+      where: { id: jobId },
+      select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+    });
+    if (!job || !canUserAccessJob(job, userId)) {
+      throw new NotFoundException('Job not found');
+    }
     const provider = await this.ai.getProviderForUser(userId);
     const profile = await this.ai.getProfileForUser(userId, resume.profileId);
     let result;
@@ -236,7 +373,7 @@ export class ResumesService {
       template: opts.template,
       maxPages: (result.data.experiences?.length ?? 0) > 3 ? 2 : 1,
     });
-    const updatedQuota = await this.getTailorQuota(userId);
+    const updatedQuota = await this.getTailorQuota(userId, jobId);
     return {
       resume: saved,
       changes: result.changes,
@@ -253,8 +390,15 @@ export class ResumesService {
     const resume = await this.getById(userId, id);
     const data = resume.parsedData as unknown as ParsedResumeData | null;
     if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    const job = jobId ? await this.prisma.job.findUnique({ where: { id: jobId }, select: { title: true, description: true } }) : null;
-    if (jobId && !job) throw new NotFoundException('Job not found');
+    const job = jobId
+      ? await this.prisma.job.findUnique({
+          where: { id: jobId },
+          select: { title: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+        })
+      : null;
+    if (jobId && (!job || !canUserAccessJob(job, userId))) {
+      throw new NotFoundException('Job not found');
+    }
     return scoreAts({ ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] }, job?.description, job?.title);
   }
 
@@ -288,9 +432,14 @@ export class ResumesService {
     const data = (resume.parsedData ?? null) as Partial<ParsedResumeData> | null;
     if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
     const job = jobId
-      ? await this.prisma.job.findUnique({ where: { id: jobId }, select: { title: true, companyName: true, description: true } })
+      ? await this.prisma.job.findUnique({
+          where: { id: jobId },
+          select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+        })
       : null;
-    if (jobId && !job) throw new NotFoundException('Job not found');
+    if (jobId && (!job || !canUserAccessJob(job, userId))) {
+      throw new NotFoundException('Job not found');
+    }
     const checklist = buildResumeChecklist(data, job?.description);
     const provider = await this.ai.getProviderForUser(userId);
     const ai = await generateSuggestions(provider, data, checklist, job ? { title: job.title, company: job.companyName, description: job.description } : undefined);
@@ -349,7 +498,7 @@ export class ResumesService {
       if (!profile) throw new BadRequestException('Invalid profileId');
     }
 
-    const cleanFileName = dto.fileName?.trim();
+    const cleanFileName = dto.fileName ? sanitizeDownloadFileName(dto.fileName, 'resume.pdf') : undefined;
 
     return this.prisma.$transaction(async (tx) => {
       if (dto.isDefault) {
@@ -394,7 +543,7 @@ export class ResumesController {
   @ApiConsumes('multipart/form-data')
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 15 * 1024 * 1024 },
+      limits: { fileSize: 10 * 1024 * 1024 },
     }),
   )
   upload(
@@ -402,8 +551,10 @@ export class ResumesController {
     @UploadedFile() file: Express.Multer.File,
     @Body() body: { profileId?: string; isDefault?: string },
   ) {
+    const profileId =
+      body?.profileId && UUID_V4_OR_RFC_RE.test(body.profileId) ? body.profileId : undefined;
     return this.resumesService.upload(user.userId, file, {
-      profileId: body?.profileId || undefined,
+      profileId,
       isDefault: body?.isDefault === 'true',
     });
   }
@@ -414,13 +565,17 @@ export class ResumesController {
   }
 
   @Get('tailor-quota')
-  tailorQuota(@CurrentUser() user: AuthenticatedUser) {
-    return this.resumesService.getTailorQuota(user.userId);
+  tailorQuota(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('jobId') jobId?: string,
+  ) {
+    const safeJobId = jobId && UUID_V4_OR_RFC_RE.test(jobId) ? jobId : undefined;
+    return this.resumesService.getTailorQuota(user.userId, safeJobId);
   }
 
   @Get(':id/ats')
   ats(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Query('jobId') jobId?: string) {
-    const safe = jobId && /^[0-9a-f-]{36}$/i.test(jobId) ? jobId : undefined;
+    const safe = jobId && UUID_V4_OR_RFC_RE.test(jobId) ? jobId : undefined;
     return this.resumesService.atsScore(user.userId, id, safe);
   }
 
@@ -442,7 +597,7 @@ export class ResumesController {
       maxPages: pages === 1 || pages === 2 ? pages : undefined,
     });
     res.setHeader('Content-Type', out.mime);
-    res.setHeader('Content-Disposition', `attachment; filename="${out.fileName.replace(/[\r\n"]/g, '')}"`);
+    res.setHeader('Content-Disposition', contentDispositionHeader('attachment', out.fileName));
     res.send(out.buffer);
   }
 
@@ -464,7 +619,7 @@ export class ResumesController {
         ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
         : 'application/pdf';
     res.setHeader('Content-Type', mime);
-    res.setHeader('Content-Disposition', `${download ? 'attachment' : 'inline'}; filename="${resume.fileName.replace(/[\r\n"]/g, '')}"`);
+    res.setHeader('Content-Disposition', contentDispositionHeader(download ? 'attachment' : 'inline', resume.fileName));
     res.send(buffer);
   }
 
@@ -472,7 +627,8 @@ export class ResumesController {
   update(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { isDefault?: boolean; profileId?: string | null; fileName?: string },
+    @Body(new ZodValidationPipe(resumeMetaBodySchema))
+    body: { isDefault?: boolean; profileId?: string | null; fileName?: string },
   ) {
     return this.resumesService.updateMeta(user.userId, id, body);
   }
@@ -487,16 +643,18 @@ export class ResumesController {
   suggestions(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() body: { jobId?: string },
+    @Body(new ZodValidationPipe(resumeSuggestionsBodySchema)) body: { jobId?: string },
   ) {
-    const jobId = body?.jobId && /^[0-9a-f-]{36}$/i.test(body.jobId) ? body.jobId : undefined;
-    return this.resumesService.suggest(user.userId, id, jobId);
+    return this.resumesService.suggest(user.userId, id, body.jobId);
   }
 
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post(':id/tailor')
-  tailor(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: { jobId?: string; template?: string }) {
-    if (!body?.jobId || !/^[0-9a-f-]{36}$/i.test(body.jobId)) throw new BadRequestException('jobId is required');
+  tailor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new ZodValidationPipe(resumeTailorBodySchema)) body: { jobId: string; template?: string },
+  ) {
     const template = RESUME_TEMPLATES.includes(body.template as ResumeTemplate) ? (body.template as ResumeTemplate) : undefined;
     return this.resumesService.tailor(user.userId, id, body.jobId, { template });
   }

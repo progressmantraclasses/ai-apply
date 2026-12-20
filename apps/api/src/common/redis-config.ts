@@ -7,7 +7,7 @@ import type { RedisOptions } from 'ioredis';
  *  - REDIS_HOST / REDIS_PORT / REDIS_PASSWORD (local Docker or private VPC Redis)
  */
 export function buildRedisOptions(overrides: RedisOptions = {}): RedisOptions {
-  const url = process.env.REDIS_URL?.trim();
+  const url = process.env.REDIS_URL?.trim().replace(/^["']|["']$/g, '');
   if (url) {
     const parsed = new URL(url);
     const isTls = parsed.protocol === 'rediss:';

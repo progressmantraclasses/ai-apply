@@ -29,8 +29,8 @@ export class CacheService implements OnModuleDestroy {
       buildRedisOptions({
         maxRetriesPerRequest: 1,
         enableOfflineQueue: false,
-        connectTimeout: 1_500,
-        commandTimeout: 500,
+        connectTimeout: 5_000,
+        commandTimeout: 1_500,
         lazyConnect: true,
         retryStrategy: (times) => Math.min(times * 200, 3_000),
       }),

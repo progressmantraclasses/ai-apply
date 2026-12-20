@@ -127,7 +127,8 @@ export function App() {
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (/failed to fetch|networkerror|err_connection/i.test(msg)) {
-          setError('Cannot connect to ApplyJobs API (http://localhost:4000). Ensure the API server is running.');
+          const apiBase = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
+          setError(`Cannot connect to ApplyJobs API (${apiBase}). Ensure the API server is reachable.`);
         }
         setScreen('LOGIN');
       }
@@ -965,7 +966,7 @@ export function App() {
   };
 
 
-  const WEB_URL = 'http://localhost:3000';
+  const WEB_URL = (process.env.VITE_WEB_URL || 'http://localhost:3000').replace(/\/+$/, '');
   const stepIndex: Record<Screen, number> = {
     LOGIN: -1,
     DASHBOARD: 0,
@@ -1203,7 +1204,7 @@ export function App() {
                   id="ap-name"
                   className="input"
                   type="text"
-                  placeholder="Alex Rivera"
+                  placeholder="Your full name"
                   value={otpFullName}
                   onChange={(e) => setOtpFullName(e.target.value)}
                 />

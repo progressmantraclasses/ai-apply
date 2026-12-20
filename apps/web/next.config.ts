@@ -50,6 +50,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   env: {
     NEXT_PUBLIC_GOOGLE_CLIENT_ID: rootEnvValue('NEXT_PUBLIC_GOOGLE_CLIENT_ID') || rootEnvValue('GOOGLE_CLIENT_ID'),
     NEXT_PUBLIC_WEB_URL: rootEnvValue('NEXT_PUBLIC_WEB_URL') || 'http://localhost:3000',

@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
+    "build:prod": "tsc --noEmit && node build.mjs --prod",
     "test": "node -e \"console.log('extension build/typecheck ready')\""
   },
   "dependencies": {

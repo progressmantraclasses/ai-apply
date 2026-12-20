@@ -267,7 +267,7 @@ function StandaloneAdminLogin({ onSuccess }: { onSuccess: (auth: AuthTokensRespo
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@applypilot.local"
+              placeholder="you@yourcompany.com"
               className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-950 px-3 text-sm text-zinc-100 outline-none focus:border-zinc-500"
             />
           </div>
@@ -298,7 +298,7 @@ function StandaloneAdminLogin({ onSuccess }: { onSuccess: (auth: AuthTokensRespo
 
         <div className="flex items-center gap-2 border-t border-zinc-800/80 pt-4 text-[11px] text-zinc-500">
           <Lock className="h-3.5 w-3.5 shrink-0" />
-          <span>Password authentication only. Isolated on port 3001.</span>
+          <span>Administrator password authentication required.</span>
         </div>
       </Panel>
     </div>

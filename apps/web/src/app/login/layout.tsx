@@ -3,10 +3,10 @@ import type React from 'react';
 import { SEO_KEYWORDS } from '@/lib/seo';
 
 export const metadata: Metadata = {
-  title: 'Early Access Waitlist (Free Auto Apply) & Sign In',
+  title: 'Sign In & Create Free Account',
   description:
-    'Join the ApplyJobs Early Access waitlist for free apply jobs and free auto apply in Chrome (going live in a few days), or sign in to your candidate or recruiter workspace.',
-  keywords: [...SEO_KEYWORDS, 'ApplyJobs early access', 'ApplyJobs waitlist', 'free auto apply signup', 'ApplyJobs login'],
+    'Sign in or create a free ApplyJobs account to discover roles, tailor resumes, and run free auto apply in Chrome — or sign in to your recruiter workspace.',
+  keywords: [...SEO_KEYWORDS, 'ApplyJobs login', 'free auto apply signup', 'ApplyJobs signup'],
   alternates: { canonical: '/login' },
 };
 

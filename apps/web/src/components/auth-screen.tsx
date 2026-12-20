@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Building2, Info, KeyRound, MailCheck, UserCheck } from 'lucide-react';
+import { ArrowLeft, Building2, Info, KeyRound, MailCheck, UserCheck } from 'lucide-react';
 import type { AuthTokensResponse } from '@applypilot/shared-types';
 import { isCompanyWorkEmail } from '@applypilot/config';
 import { apiFetch, ApiError } from '@/lib/api';
@@ -350,7 +351,16 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background p-4">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-background p-4">
+      <div className="mb-3 flex w-full max-w-md items-center justify-between text-xs text-muted-foreground">
+        <Link href="/" className="inline-flex items-center gap-1 hover:text-foreground transition">
+          <ArrowLeft className="h-3.5 w-3.5" />
+          Back to home
+        </Link>
+        <Link href="/#waitlist" className="hover:text-foreground transition">
+          Join waitlist
+        </Link>
+      </div>
       <Card className="w-full max-w-md p-6 space-y-5">
         <div className="space-y-1 text-center">
           <div className="flex justify-center">
@@ -428,9 +438,7 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                         // fall through to the message below
                       }
                       setError(
-                        'Google Sign-In is not available: the API has no GOOGLE_CLIENT_ID, or the API is unreachable at ' +
-                          (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1') +
-                          '.',
+                        'Google Sign-In is temporarily unavailable. Please sign in with email and password or OTP.',
                       );
                     } else {
                       setError('Google Sign-In script is still initializing. Please wait a second and retry.');
@@ -499,7 +507,8 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                     <Input
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Alex Rivera"
+                      placeholder="Your full name"
+                      autoComplete="name"
                     />
                   </div>
                 )}
@@ -508,9 +517,10 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                   <Input
                     type="email"
                     required
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="demo@applypilot.local"
+                    placeholder="you@example.com"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -519,6 +529,7 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                     type="password"
                     required
                     minLength={8}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Minimum 8 characters"
@@ -546,7 +557,8 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                     <Input
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Alex Rivera"
+                      placeholder="Your full name"
+                      autoComplete="name"
                     />
                   </div>
                 )}
@@ -570,9 +582,10 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                     type="email"
                     required
                     disabled={otpSent}
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@gmail.com"
+                    placeholder="you@example.com"
                   />
                 </div>
 
@@ -597,7 +610,7 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                 {infoNotice && (
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-300 space-y-1">
                     <p>{infoNotice}</p>
-                    {devOtpHint && (
+                    {process.env.NODE_ENV !== 'production' && devOtpHint && (
                       <p className="font-mono text-xs">
                         Dev Preview OTP: <strong className="tracking-widest">{devOtpHint}</strong>
                       </p>
@@ -655,10 +668,6 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                 >
                   {mode === 'login' ? 'Sign up' : 'Sign in'}
                 </button>
-              </p>
-              <p className="text-[11px] opacity-80">
-                Local seed demo: <code className="rounded bg-muted px-1">demo@applypilot.local</code> /{' '}
-                <code className="rounded bg-muted px-1">DemoPass123!</code>
               </p>
             </div>
           </>
@@ -731,7 +740,8 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                       <Input
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
-                        placeholder="Aryan Sharma"
+                        placeholder="Your full name"
+                        autoComplete="name"
                       />
                     </div>
                     <div className="space-y-1.5">
@@ -775,7 +785,7 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                       placeholder="123456"
                       className="text-center font-mono text-base tracking-[0.35em]"
                     />
-                    {devOtpHint && (
+                    {process.env.NODE_ENV !== 'production' && devOtpHint && (
                       <div className="rounded bg-amber-500/15 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-300 flex items-center justify-between">
                         <span>Dev Preview OTP (no SMTP): <strong className="font-mono">{devOtpHint}</strong></span>
                         <button
@@ -842,9 +852,10 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
                     type="password"
                     required
                     minLength={6}
+                    autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Password (min 6 chars)"
+                    placeholder="Enter your password"
                   />
                 </div>
                 {error && (

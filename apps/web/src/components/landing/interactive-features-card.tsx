@@ -228,11 +228,14 @@ export function InteractiveFeaturesCard() {
 
             <div className="lp-inter-foot">
               <Link
-                href="/login?from=landing&mode=signup"
+                href="/login?mode=signup"
                 className="lp-btn lp-btn-primary lp-btn-sm"
               >
-                Join the waitlist
+                Start free
               </Link>
+              <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-sm">
+                Join waitlist
+              </a>
               <a href="#pricing" className="lp-btn lp-btn-ghost lp-btn-sm">
                 See pricing
               </a>

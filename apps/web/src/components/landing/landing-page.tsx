@@ -53,10 +53,13 @@ function Header() {
           <button type="button" className="lp-icon-btn" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
             {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </button>
-          <Link href="/login?from=landing" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
+          <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
+            Join waitlist
+          </a>
+          <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
             Sign in
           </Link>
-          <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-sm">
+          <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-sm">
             Start free
           </Link>
           <button type="button" className="lp-icon-btn lp-menu-btn" aria-expanded={open} aria-controls="lp-mobile-menu" aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen((o) => !o)}>
@@ -72,7 +75,10 @@ function Header() {
                 {n.label}
               </a>
             ))}
-            <Link href="/login?from=landing" className="lp-btn lp-btn-ghost lp-btn-block">
+            <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-block" onClick={() => setOpen(false)}>
+              Join waitlist
+            </a>
+            <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-block">
               Sign in
             </Link>
           </nav>
@@ -88,7 +94,7 @@ function Hero() {
       <div className="lp-wrap lp-hero-grid">
         <div>
           <span className="lp-pill">
-            <i aria-hidden /> Free auto apply &amp; free apply jobs in Chrome · Going live in a few days.
+            <i aria-hidden /> Free auto apply &amp; free apply jobs in Chrome · Free to start.
           </span>
           <h1 className="lp-h1 lp-display">Stop retyping yourself into every application.</h1>
           <p className="lp-lead">
@@ -101,9 +107,12 @@ function Hero() {
             <span>Cover letters &amp; VC boards</span>
           </div>
           <div className="lp-cta-row">
-            <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
+            <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
               Start free
             </Link>
+            <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-lg">
+              Join waitlist
+            </a>
             <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
               See how it works
             </a>
@@ -382,12 +391,15 @@ function Final() {
       <div className="lp-wrap">
         <h2 className="lp-display">Send the applications. Skip the retyping.</h2>
         <div className="lp-cta-row">
-          <Link href="/login?from=landing&mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
+          <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
             Start free
           </Link>
-          <Link href="/login?from=landing" className="lp-btn lp-btn-ghost lp-btn-lg">
+          <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-lg">
             Sign in
           </Link>
+          <a href="#waitlist" className="lp-btn lp-btn-ghost lp-btn-lg">
+            Join waitlist
+          </a>
         </div>
       </div>
     </section>
@@ -405,7 +417,7 @@ function Footer() {
               {n.label}
             </a>
           ))}
-          <Link href="/login?from=landing">Early access</Link>
+          <Link href="/login">Sign in</Link>
           <a href="/llms.txt">AI guide</a>
         </nav>
       </div>

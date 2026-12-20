@@ -36,6 +36,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   output: 'standalone',
   transpilePackages: [
     '@applypilot/shared-types',

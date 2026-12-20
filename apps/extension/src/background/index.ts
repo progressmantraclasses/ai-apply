@@ -21,6 +21,7 @@ import {
 } from './discovery';
 
 const API_BASE = process.env.VITE_API_URL || 'http://localhost:4000/api/v1';
+const WEB_URL = (process.env.VITE_WEB_URL || 'http://localhost:3000').replace(/\/+$/, '');
 
 interface BatchItemResult {
   itemId: string;
@@ -72,8 +73,9 @@ let batchState: BatchState = {
 
 async function persistAndBroadcastBatch() {
   await chrome.storage.local.set({ applypilotBatchState: batchState }).catch(() => undefined);
+  const webUrls = Array.from(new Set([`${WEB_URL}/*`, 'http://localhost:3000/*', 'http://127.0.0.1:3000/*']));
   const webTabs = await chrome.tabs
-    .query({ url: ['http://localhost:3000/*', 'http://127.0.0.1:3000/*'] })
+    .query({ url: webUrls })
     .catch(() => []);
   for (const t of webTabs) {
     if (t.id) {

@@ -1,5 +1,31 @@
 import * as esbuild from 'esbuild';
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+
+// Load .env.production when invoked with --prod (or NODE_ENV=production). Existing process.env wins.
+const isProd = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
+if (isProd && existsSync('.env.production')) {
+  for (const raw of readFileSync('.env.production', 'utf8').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if (val.length >= 2 && ((val[0] === '"' && val[val.length - 1] === '"') || (val[0] === "'" && val[val.length - 1] === "'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!process.env[key]) process.env[key] = val;
+  }
+}
+
+const API_URL = (process.env.VITE_API_URL || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
+const WEB_URL = (process.env.VITE_WEB_URL || 'http://localhost:3000').replace(/\/+$/, '');
+let webOriginMatch = null;
+try {
+  webOriginMatch = `${new URL(WEB_URL).origin}/*`;
+} catch {
+  webOriginMatch = null;
+}
 
 mkdirSync('dist', { recursive: true });
 cpSync('public', 'dist', { recursive: true });
@@ -28,10 +54,15 @@ const distManifest = {
     ? { ...rootManifest.background, service_worker: stripDistPrefix(rootManifest.background.service_worker) }
     : undefined,
   content_scripts: Array.isArray(rootManifest.content_scripts)
-    ? rootManifest.content_scripts.map((cs) => ({
-        ...cs,
-        js: Array.isArray(cs.js) ? cs.js.map(stripDistPrefix) : cs.js,
-      }))
+    ? rootManifest.content_scripts.map((cs) => {
+        const js = Array.isArray(cs.js) ? cs.js.map(stripDistPrefix) : cs.js;
+        const isWebBridge = Array.isArray(js) && js.includes('web-bridge.js');
+        const matches =
+          isWebBridge && webOriginMatch && Array.isArray(cs.matches) && !cs.matches.includes(webOriginMatch)
+            ? [...cs.matches, webOriginMatch]
+            : cs.matches;
+        return { ...cs, js, matches };
+      })
     : undefined,
 };
 writeFileSync('dist/manifest.json', JSON.stringify(distManifest, null, 2) + '\n', 'utf8');
@@ -51,10 +82,9 @@ await esbuild.build({
   target: ['chrome120'],
   sourcemap: true,
   define: {
-    'process.env.VITE_API_URL': JSON.stringify(
-      process.env.VITE_API_URL || 'http://localhost:4000/api/v1',
-    ),
+    'process.env.VITE_API_URL': JSON.stringify(API_URL),
+    'process.env.VITE_WEB_URL': JSON.stringify(WEB_URL),
   },
 });
 
-console.log('ApplyPilot Chrome Extension built to apps/extension/dist');
+console.log(`ApplyPilot Chrome Extension built to apps/extension/dist (${isProd ? 'production' : 'local'}: API=${API_URL}, WEB=${WEB_URL})`);

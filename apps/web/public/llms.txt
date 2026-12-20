@@ -5,7 +5,7 @@
 ## Canonical URLs
 - Home & Free Auto Apply Overview: /
 - Plans & Pricing: /pricing
-- Early Access Waitlist / Sign in: /login
+- Sign In / Free Signup: /login
 - Full AI/LLM Reference: /llms-full.txt
 
 ## Core Capabilities (Free Apply Jobs & Free Auto Apply)

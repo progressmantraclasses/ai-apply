@@ -21,10 +21,13 @@ async function main() {
     });
   }
 
-  const demoEmail = 'demo@applypilot.local';
-  const existing = await prisma.user.findUnique({ where: { email: demoEmail } });
-  if (!existing) {
-    const passwordHash = await bcrypt.hash('DemoPass123!', 12);
+  const isProd = process.env.NODE_ENV === 'production';
+  const demoPassword = process.env.SEED_DEMO_PASSWORD || '';
+  if (!isProd && demoPassword) {
+    const demoEmail = process.env.SEED_DEMO_EMAIL || 'demo@applyjobs.local';
+    const existing = await prisma.user.findUnique({ where: { email: demoEmail } });
+    if (!existing) {
+      const passwordHash = await bcrypt.hash(demoPassword, 12);
     const user = await prisma.user.create({
       data: {
         email: demoEmail,
@@ -189,32 +192,44 @@ async function main() {
     });
   }
 
-  const adminEmail = 'aryan13221322@gmail.com';
-  const adminPasswordHash = await bcrypt.hash('Shivam@0389', 12);
-  await prisma.user.upsert({
-    where: { email: adminEmail },
-    update: {
-      passwordHash: adminPasswordHash,
-      role: 'ADMIN',
-      authProvider: 'LOCAL',
-      displayName: 'Platform Admin',
-      isActive: true,
-    },
-    create: {
-      email: adminEmail,
-      passwordHash: adminPasswordHash,
-      role: 'ADMIN',
-      authProvider: 'LOCAL',
-      displayName: 'Platform Admin',
-      isActive: true,
-      settings: {
-        create: {
-          automationMode: 'APPROVAL',
-          aiProvider: 'auto',
+  } else {
+    console.log('Skipping demo user & sample jobs (set SEED_DEMO_PASSWORD outside production to seed them).');
+  }
+
+  const adminEmail = (process.env.SEED_ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || '';
+  if (adminEmail && adminPassword) {
+    if (isProd && adminPassword.length < 12) {
+      throw new Error('SEED_ADMIN_PASSWORD must be at least 12 characters in production.');
+    }
+    const adminPasswordHash = await bcrypt.hash(adminPassword, 12);
+    await prisma.user.upsert({
+      where: { email: adminEmail },
+      update: {
+        passwordHash: adminPasswordHash,
+        role: 'ADMIN',
+        authProvider: 'LOCAL',
+        displayName: 'Platform Admin',
+        isActive: true,
+      },
+      create: {
+        email: adminEmail,
+        passwordHash: adminPasswordHash,
+        role: 'ADMIN',
+        authProvider: 'LOCAL',
+        displayName: 'Platform Admin',
+        isActive: true,
+        settings: {
+          create: {
+            automationMode: 'APPROVAL',
+            aiProvider: 'auto',
+          },
         },
       },
-    },
-  });
+    });
+  } else {
+    console.log('Skipping admin upsert (set SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD to create/update an admin).');
+  }
 
   console.log('Seed completed successfully.');
 }

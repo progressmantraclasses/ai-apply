@@ -95,7 +95,7 @@ export function PricingShowcase({
             <div className="lp-plan-save" aria-hidden />
             <p className="lp-plan-tag">Every feature, with two daily limits.</p>
             {mode === 'marketing' ? (
-              <Link href="/login?from=landing&mode=signup&plan=FREE_DAILY" className="lp-btn lp-btn-ghost lp-btn-block">
+              <Link href="/login?mode=signup&plan=FREE_DAILY" className="lp-btn lp-btn-ghost lp-btn-block">
                 Start free
               </Link>
             ) : (
@@ -144,7 +144,7 @@ export function PricingShowcase({
                 <p className="lp-plan-tag">{p.tagline}</p>
                 {mode === 'marketing' ? (
                   <Link
-                    href={`/login?from=landing&mode=signup&plan=${p.planCode}`}
+                    href={`/login?mode=signup&plan=${p.planCode}`}
                     className={`lp-btn lp-btn-block ${p.popular ? 'lp-btn-primary' : 'lp-btn-ghost'}`}
                   >
                     Choose {p.name}

@@ -362,7 +362,7 @@ export function OnboardingWizard({
                 required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Shivam Tiwari"
+                placeholder="Your full name"
               />
             </div>
             <div>

@@ -117,7 +117,7 @@ export function WaitlistPricingAndForm({
         preferredPlan: PLAN_LABELS[preferredPlan],
         willingnessToPay: WILLINGNESS_LABELS[willingnessToPay],
         message:
-          "You're on the Early Access waitlist! ApplyJobs is going live in a few days — we'll email you early access first.",
+          "You're on the waitlist! We'll email you updates, student perks, and new feature invites.",
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save your waitlist entry.');
@@ -131,13 +131,13 @@ export function WaitlistPricingAndForm({
       {!compactHeader && (
         <>
           <span className="lp-pill">
-            <i aria-hidden /> Launching in a few days · Early Access &amp; Student Pricing
+            <i aria-hidden /> Waitlist &amp; Student Pricing Feedback
           </span>
           <h2 className="lp-h2 lp-display" style={{ marginTop: 18 }}>
-            Going live in a few days. Join the Early Access waitlist.
+            Join the waitlist for updates &amp; student perks.
           </h2>
           <p className="lp-sub">
-            Pick your plan preference below — whether you only want our Free daily limits or the ₹49/mo student pack. Your answer helps us keep student pricing affordable at launch.
+            Pick your plan preference below — whether you only want our Free daily limits or the ₹49/mo student pack. Your answer helps us keep student pricing affordable.
           </p>
         </>
       )}
@@ -230,10 +230,10 @@ export function WaitlistPricingAndForm({
 
               <div>
                 <h3 className="lp-display" style={{ fontSize: 22, fontWeight: 700 }}>
-                  Join Early Access Waitlist
+                  Join the Waitlist
                 </h3>
                 <p style={{ fontSize: 14, color: 'var(--lp-muted)', marginTop: 4 }}>
-                  Currently we&apos;re going live in a few days — reserve your early-access invite in 10 seconds.
+                  Share your plan preference for updates, student discounts, and feature invites.
                 </p>
               </div>
 

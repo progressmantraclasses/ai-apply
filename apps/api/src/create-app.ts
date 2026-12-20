@@ -8,8 +8,7 @@ import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 
 /**
- * Shared NestJS bootstrap used by both the long-running HTTP server (`src/main.ts`)
- * and the Vercel Serverless Function handler (`api/index.ts`).
+ * Shared NestJS bootstrap called by `src/main.ts` (local HTTP server and Vercel native NestJS).
  */
 export async function createNestApp(expressInstance?: Express): Promise<NestExpressApplication> {
   const logger = new Logger('Bootstrap');

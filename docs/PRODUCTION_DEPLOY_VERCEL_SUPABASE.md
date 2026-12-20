@@ -6,7 +6,7 @@ All three apps deploy as **separate Vercel projects** from the same monorepo:
 | --- | --- | --- | --- |
 | **Candidate Web App** | `apps/web` | `https://applyjobs.in` | `apps/web/vercel.json` |
 | **Admin Panel** | `apps/admin` | `https://admin.applyjobs.in` | `apps/admin/vercel.json` |
-| **Production API (NestJS)** | `apps/api` | `https://api.applyjobs.in` | `apps/api/vercel.json` + `apps/api/api/index.ts` |
+| **Production API (NestJS)** | `apps/api` | `https://api.applyjobs.in` | `apps/api/vercel.json` + `apps/api/src/main.ts` |
 
 External services:
 - **Database:** **Supabase PostgreSQL** (`Transaction Pooler :6543` for runtime + `Session Pooler :5432` for migrations)
@@ -31,8 +31,8 @@ External services:
 ## Step 2: Deploy Production API on Vercel (`apps/api`)
 
 1. Vercel → **Add New Project** → select this repo.
-2. **Root Directory:** `apps/api` (`apps/api/vercel.json` handles install, shared package builds, `prisma generate`, `tsc`, and `/(.*) -> /api/index` rewrite).
-   - Leave any manual **Install Command** / **Build Command** overrides **blank** in Vercel Settings.
+2. **Root Directory:** `apps/api` (`apps/api/vercel.json` uses Vercel's native `nestjs` preset with `src/main.ts`, monorepo install, shared package builds, `prisma generate`, and `tsc`).
+   - Leave any manual **Install Command** / **Build Command** / **Output Directory** overrides **blank** in Vercel Settings.
 3. Add env vars from [`apps/api/.env.production.example`](../apps/api/.env.production.example) (and your local gitignored `apps/api/.env.production` — **never wrap values in double quotes `"`**!):
    - `NODE_ENV=production`
    - `DATABASE_URL` (Supabase `:6543`)

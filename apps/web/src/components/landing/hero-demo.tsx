@@ -7,31 +7,19 @@ import { prefersReducedMotion, useScrub, writeS } from './motion';
 interface DemoField {
   label: string;
   value: string;
-  /** Which line of the profile card the value flies out of. */
-  from: number;
   wide?: boolean;
   long?: boolean;
 }
 
-const PROFILE = [
-  { label: 'Name', value: 'Arjun Rao' },
-  { label: 'Email', value: 'hi@rao.example' },
-  { label: 'Experience', value: '3 years, Orbit' },
-  { label: 'Visa sponsorship', value: 'Not needed' },
-  { label: 'Resume', value: 'arjun-rao.pdf' },
-  { label: 'Best work', value: 'Order sync, 40% faster' },
-];
-
 const FIELDS: DemoField[] = [
-  { label: 'Full name', value: 'Arjun Rao', from: 0 },
-  { label: 'Email', value: 'hi@rao.example', from: 1 },
-  { label: 'Years of experience', value: '3', from: 2 },
-  { label: 'Need visa sponsorship?', value: 'No', from: 3 },
-  { label: 'Resume', value: 'arjun-rao-northwind.pdf', from: 4, wide: true },
+  { label: 'Full name', value: 'Arjun Rao' },
+  { label: 'Email', value: 'hi@rao.example' },
+  { label: 'Years of experience', value: '3' },
+  { label: 'Need visa sponsorship?', value: 'No' },
+  { label: 'Resume', value: 'arjun-rao-northwind.pdf', wide: true },
   {
     label: 'Why Northwind?',
     value: 'At Orbit I rebuilt order sync on Node.js and PostgreSQL and made it 40% faster. Your payments team needs exactly that.',
-    from: 5,
     wide: true,
     long: true,
   },
@@ -44,14 +32,13 @@ type Phase = 'filling' | 'review' | 'press' | 'sent';
 const tilt = (_r: DOMRect, vh: number) => window.scrollY / (vh * 0.45);
 
 /**
- * The whole product in one picture: details leave your profile, land in the form, and the last click is yours.
+ * The whole product in one picture: your details land in the form, and the last click is yours.
  * Loops while on screen, can be paused, and renders finished with reduced motion.
  */
 export function HeroDemo() {
   const root = useRef<HTMLElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const [filled, setFilled] = useState(0);
-  const [active, setActive] = useState(-1);
   const [typed, setTyped] = useState(0);
   const [phase, setPhase] = useState<Phase>('filling');
   const [playing, setPlaying] = useState(true);
@@ -85,18 +72,18 @@ export function HeroDemo() {
 
     const fly = async (i: number) => {
       const el = root.current;
-      const src = el?.querySelector(`[data-src="${FIELDS[i].from}"]`)?.getBoundingClientRect();
       const dst = el?.querySelector(`[data-dst="${i}"]`)?.getBoundingClientRect();
-      if (!layerEl || !src || !dst) return;
+      if (!layerEl || !dst) return;
       const base = layerEl.getBoundingClientRect();
       const chip = document.createElement('span');
       chip.className = 'lp-fly';
-      chip.textContent = PROFILE[FIELDS[i].from].value;
+      chip.textContent = FIELDS[i].long ? 'From your resume' : FIELDS[i].value;
       layerEl.appendChild(chip);
-      const x0 = src.left - base.left;
-      const y0 = src.top - base.top;
       const x1 = dst.left - base.left;
       const y1 = dst.top - base.top;
+      // Values arrive from the lower left edge of the panel, on the side of the copy.
+      const x0 = 4;
+      const y0 = Math.min(base.height - 40, y1 + 110);
       const lift = Math.min(70, 24 + Math.abs(x1 - x0) * 0.12);
       flight = chip.animate(
         [
@@ -116,11 +103,9 @@ export function HeroDemo() {
       while (!dead) {
         setFilled(0);
         setTyped(0);
-        setActive(-1);
         setPhase('filling');
         await wait(600);
         for (let i = 0; i < FIELDS.length && !dead; i++) {
-          setActive(i);
           await fly(i);
           if (dead) return;
           setFilled(i + 1);
@@ -134,7 +119,6 @@ export function HeroDemo() {
           await wait(120);
         }
         if (dead) return;
-        setActive(-1);
         setPhase('review');
         await wait(1900);
         if (dead) return;
@@ -159,27 +143,9 @@ export function HeroDemo() {
   return (
     <figure className="lp-stage" ref={root} data-stop="">
       <p className="lp-sr">
-        Sample: name, email, experience, visa answer, a tailored resume and a written answer move from a saved profile into a job application form. The person then presses submit.
+        Sample: name, email, experience, visa answer, a tailored resume and a written answer fill themselves into a job application form. The person then presses submit.
       </p>
       <div className="lp-stage-in" aria-hidden>
-        <div className="lp-id">
-          <div className="lp-id-head">
-            <span className="lp-id-face">AR</span>
-            <span>
-              <strong>Your profile</strong>
-              <small>Set up once</small>
-            </span>
-          </div>
-          <ul>
-            {PROFILE.map((p, i) => (
-              <li key={p.label} className={active >= 0 && FIELDS[active].from === i ? 'is-lit' : ''}>
-                <small>{p.label}</small>
-                <span data-src={i}>{p.value}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
         <div className="lp-win">
           <div className="lp-win-bar">
             <i />

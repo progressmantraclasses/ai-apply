@@ -99,37 +99,51 @@
   text-wrap: balance;
 }
 .lp-hero2 {
-  padding: 36px 0 64px;
+  padding: 36px 0 48px;
 }
 .lp-hero2 h1 {
-  max-width: 17ch;
-  font-size: clamp(40px, 7.4vw, 96px);
+  font-size: clamp(40px, 7.4vw, 72px);
   font-weight: 700;
-  line-height: 0.96;
+  line-height: 0.98;
   letter-spacing: -0.045em;
   text-wrap: balance;
 }
 .lp-hero2 .lp-lead {
-  margin-top: 0;
-  max-width: 44ch;
+  margin-top: 20px;
+  max-width: 40ch;
   font-size: clamp(17px, 1.5vw, 20px);
 }
 .lp-hero2 .lp-cta-row {
-  margin-top: 0;
+  margin-top: 26px;
 }
 .lp-hero2 .lp-fine {
-  margin-top: 12px;
+  margin-top: 14px;
+  max-width: 46ch;
 }
-.lp-hero2-row {
-  display: grid;
-  gap: 24px;
-  margin-top: 24px;
-}
-@media (min-width: 860px) {
-  .lp-hero2-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 48px;
+/* copy on the left, the form filling itself on the right, all in one screen */
+@media (min-width: 960px) {
+  .lp-hero2 {
+    display: grid;
+    align-items: center;
+    min-height: calc(100vh - 66px);
+    min-height: calc(100svh - 66px);
+    padding: 24px 0;
+  }
+  .lp-hero2-in {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    align-items: center;
+    gap: clamp(36px, 5vw, 72px);
+  }
+  .lp-hero2 h1 {
+    font-size: clamp(40px, min(4.1vw, 10svh), 58px);
+  }
+  .lp-hero2 .lp-stage {
+    margin-top: 0;
+  }
+  .lp-hero2 .lp-stage-in {
+    transform: rotateY(calc((1 - var(--s)) * -8deg));
+    transform-origin: 0 50%;
   }
 }
 
@@ -148,31 +162,10 @@
   transform: rotateX(calc((1 - var(--s)) * 9deg));
   transform-origin: 50% 0;
 }
-.lp-id,
 .lp-win {
   min-width: 0;
   background: var(--paper);
   border-radius: 14px;
-}
-.lp-id {
-  padding: 16px;
-}
-.lp-id-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.lp-id-face {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  background: var(--pine);
-  color: #fff;
-  font-weight: 700;
-  font-size: 15px;
 }
 .lp-stage strong,
 .lp-stage small {
@@ -185,29 +178,6 @@
 .lp-stage small {
   font-size: 12px;
   color: var(--paper-mute);
-}
-.lp-id ul {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 8px;
-  margin-top: 12px;
-}
-.lp-id li {
-  min-width: 0;
-  padding: 5px 8px;
-  margin: 0 -8px 0 0;
-  border-radius: 8px;
-  transition: background 0.2s;
-}
-.lp-id li.is-lit {
-  background: var(--paper-go-soft);
-}
-.lp-id li span {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
 }
 .lp-win {
   overflow: hidden;
@@ -428,25 +398,11 @@
 }
 @media (min-width: 860px) {
   .lp-stage-in {
-    grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
-    gap: 72px;
-    padding: 32px 40px;
-  }
-  .lp-id {
-    align-self: center;
-    padding: 22px;
-  }
-  .lp-id ul {
-    grid-template-columns: 1fr;
-    gap: 3px;
-  }
-  .lp-id li {
-    margin: 0 -8px;
+    padding: 28px;
   }
 }
 
 @media (max-width: 859px) {
-  /* keep profile and form together on one phone screen */
   .lp-stage {
     margin-top: 28px;
   }
@@ -455,25 +411,6 @@
     padding: 10px;
     border-radius: 22px;
   }
-  .lp-id {
-    padding: 12px;
-  }
-  .lp-id-face {
-    width: 34px;
-    height: 34px;
-    font-size: 13px;
-  }
-  .lp-id ul {
-    gap: 0 8px;
-    margin-top: 6px;
-  }
-  .lp-id li {
-    padding: 3px 8px;
-  }
-  .lp-id li small {
-    display: none;
-  }
-  .lp-id li span,
   .lp-box > div {
     font-size: 13px;
   }

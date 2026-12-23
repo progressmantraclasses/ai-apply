@@ -82,28 +82,26 @@ function Header() {
 
 function Hero() {
   return (
-    <SlowScroll hold={0.9}>
+    <SlowScroll hold={0.6}>
       <section className="lp-hero2">
-        <div className="lp-wrap">
-          <h1 className="lp-display">Stop retyping yourself into every application.</h1>
-          <div className="lp-hero2-row">
+        <div className="lp-wrap lp-hero2-in">
+          <div className="lp-hero2-copy">
+            <h1 className="lp-display">Stop retyping yourself into every application.</h1>
             <p className="lp-lead">
               ApplyJobs finds jobs, tailors your resume and fills the forms in your Chrome. You check and press submit.
             </p>
-            <div>
-              <div className="lp-cta-row">
-                <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
-                  Start free
-                </Link>
-                <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
-                  See how it works
-                </a>
-              </div>
-              <p className="lp-fine">
-                Free: {PLAN_LIMITS.FREE.autofills} autofills, plus {PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume, {PLAN_LIMITS.FREE.aiEmailsPerDay} emails and{' '}
-              {PLAN_LIMITS.FREE.linkedinMessagesPerDay} LinkedIn messages a day.
-              </p>
+            <div className="lp-cta-row">
+              <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
+                Start free
+              </Link>
+              <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
+                See how it works
+              </a>
             </div>
+            <p className="lp-fine">
+              Free: {PLAN_LIMITS.FREE.autofills} autofills, plus {PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume, {PLAN_LIMITS.FREE.aiEmailsPerDay} emails and{' '}
+              {PLAN_LIMITS.FREE.linkedinMessagesPerDay} LinkedIn messages a day.
+            </p>
           </div>
           <HeroDemo />
         </div>

@@ -131,9 +131,9 @@
   }
   .lp-hero2-in {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
     align-items: center;
-    gap: clamp(36px, 5vw, 72px);
+    gap: clamp(32px, 4vw, 56px);
   }
   .lp-hero2 h1 {
     font-size: clamp(40px, min(4.1vw, 10svh), 58px);
@@ -154,10 +154,6 @@
 }
 .lp-stage-in {
   display: grid;
-  gap: 14px;
-  padding: 14px;
-  border-radius: 26px;
-  background: var(--pine);
   color: var(--paper-ink);
   transform: rotateX(calc((1 - var(--s)) * 9deg));
   transform-origin: 50% 0;
@@ -181,6 +177,9 @@
 }
 .lp-win {
   overflow: hidden;
+  border: 1px solid var(--paper-line);
+  border-radius: 20px;
+  box-shadow: 0 40px 80px -36px rgba(8, 41, 31, 0.45);
 }
 .lp-win-bar {
   display: flex;
@@ -396,20 +395,9 @@
 .lp-stage-cap button:hover {
   color: var(--lp-ink);
 }
-@media (min-width: 860px) {
-  .lp-stage-in {
-    padding: 28px;
-  }
-}
-
 @media (max-width: 859px) {
   .lp-stage {
     margin-top: 28px;
-  }
-  .lp-stage-in {
-    gap: 10px;
-    padding: 10px;
-    border-radius: 22px;
   }
   .lp-box > div {
     font-size: 13px;
@@ -426,6 +414,50 @@
   }
   .lp-win-foot {
     padding: 0 12px 12px;
+  }
+}
+
+/* the form is the picture here, so everything in it is a size up */
+@media (min-width: 960px) and (min-height: 700px) {
+  .lp-win-bar {
+    padding: 13px 20px;
+  }
+  .lp-stage strong {
+    font-size: 19px;
+  }
+  .lp-stage small {
+    font-size: 13.5px;
+  }
+  .lp-win-title {
+    padding: 18px 22px 0;
+  }
+  .lp-win-fields {
+    gap: 10px;
+    padding: 14px 22px 18px;
+  }
+  .lp-box {
+    padding: 9px 14px 10px;
+    border-radius: 11px;
+  }
+  .lp-box > div,
+  .lp-fly {
+    font-size: 15.5px;
+    line-height: 24px;
+  }
+  .lp-box > div {
+    min-height: 24px;
+  }
+  .lp-box.is-long > div {
+    height: 72px;
+  }
+  .lp-win-foot {
+    padding: 0 22px 22px;
+  }
+  .lp-submit {
+    min-width: 146px;
+    height: 46px;
+    font-size: 16px;
+    border-radius: 23px;
   }
 }
 

@@ -446,6 +446,22 @@
   color: var(--lp-muted);
   font-size: 15px;
 }
+/* the reason to pick Max */
+.lp-plan-key {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--lp-go-soft);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.lp-plan-key strong {
+  display: block;
+  font-size: 17px;
+  color: var(--lp-go);
+}
+:root:not(.dark) .lp-plan-key strong {
+  color: #067a52;
+}
 .lp-plan-limits {
   margin: 0;
   border-block: 1px solid var(--lp-line);

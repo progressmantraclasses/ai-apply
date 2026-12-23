@@ -199,6 +199,12 @@ export function PricingShowcase({
                         : `Choose ${p.name}`}
                   </button>
                 )}
+                {p.planCode === 'MAX' && (
+                  <p className="lp-plan-key">
+                    <strong>Everything unlimited</strong>
+                    with your own AI key
+                  </p>
+                )}
                 <Limits plan={p.planCode} />
                 <ul>
                   {p.features.map((f) => (

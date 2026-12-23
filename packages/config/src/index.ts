@@ -232,8 +232,8 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     yearlyInr: 2990,
     threeMonthPassInr: 749,
     features: [
-      'Our AI is included',
-      'Add your own key and everything is unlimited',
+      'Our AI is included, with the daily limits above',
+      'Add your own key any time in Settings',
     ],
   },
 ];

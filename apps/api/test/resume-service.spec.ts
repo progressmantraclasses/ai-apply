@@ -1,9 +1,12 @@
 import type { ParsedResumeData } from '@applypilot/shared-types';
-import { FREE_DAILY_TAILOR_LIMIT, FREE_PER_JOB_TAILOR_REGEN_LIMIT } from '@applypilot/config';
+import { PLAN_LIMITS } from '@applypilot/config';
 import { CoverLettersService } from '../src/cover-letters/cover-letters.module';
 import { ResumeParserService } from '../src/resumes/resume-parser.service';
 import { ResumesService } from '../src/resumes/resumes.module';
 import { renderResumePdf } from '../src/resumes/resume-render';
+
+const FREE_DAILY_TAILOR_LIMIT = PLAN_LIMITS.FREE.tailoredResumesPerDay ?? 0;
+const FREE_PER_JOB_TAILOR_REGEN_LIMIT = PLAN_LIMITS.FREE.regenerationsPerJob ?? 0;
 
 const data: ParsedResumeData = {
   fullName: 'Asha Verma',
@@ -34,6 +37,7 @@ function setup(opts: { plan?: string; reply?: () => unknown; parseReply?: () => 
   const matches = (r: Row, where: Record<string, unknown>) =>
     Object.entries(where).every(([k, v]) => (v && typeof v === 'object' && 'gte' in (v as object) ? (r[k] as Date) >= (v as { gte: Date }).gte : v === undefined || r[k] === v));
   const prisma = {
+    userSetting: { findUnique: async () => null },
     subscription: { findFirst: async () => (opts.plan ? { planCode: opts.plan } : null) },
     resume: {
       findFirst: async ({ where }: { where: Record<string, unknown> }) => rows.find((r) => matches(r, where)) ?? null,

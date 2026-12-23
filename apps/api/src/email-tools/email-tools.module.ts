@@ -19,21 +19,20 @@ import { hostname } from 'os';
 import { z } from 'zod';
 import {
   EMAIL_DOMAIN_SEARCH_UNITS,
-  FREE_DAILY_EMAIL_CHECK_LIMIT,
-  hasUnlimitedEmailToolsPlan,
+  limitAdvice,
 } from '@applypilot/config';
 import type {
   EmailDomainFoundDto,
   EmailDomainSearchResultDto,
   EmailToolsQuotaDto,
   EmailVerifyResultDto,
-  PlanCode,
 } from '@applypilot/shared-types';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CacheService } from '../common/cache.module';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { isPrivateAddress, safeFetch } from '../common/security';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
+import { loadUserPlan, startOfUtcDay } from '../common/plan-limits';
 import { PrismaService } from '../prisma/prisma.module';
 import {
   extractEmails,
@@ -137,40 +136,32 @@ export class EmailToolsService {
   /* ------------------------------------------------------------ quota */
 
   async getQuota(userId: string): Promise<EmailToolsQuotaDto> {
-    const now = new Date();
-    const dayStart = new Date();
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const [activeSub, agg] = await Promise.all([
-      this.prisma.subscription.findFirst({
-        where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
-        orderBy: { endsAt: 'desc' },
-        select: { planCode: true },
-      }),
+    const [{ planCode, limits }, agg] = await Promise.all([
+      loadUserPlan(this.prisma, userId),
       this.prisma.emailLookup.aggregate({
-        where: { userId, createdAt: { gte: dayStart } },
+        where: { userId, createdAt: { gte: startOfUtcDay() } },
         _sum: { units: true },
       }),
     ]);
-    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
-    const isUnlimited = hasUnlimitedEmailToolsPlan(planCode);
+    const dailyLimit = limits.emailChecksPerDay;
     const usedToday = agg._sum.units ?? 0;
     return {
       planCode,
-      isUnlimited,
+      isUnlimited: dailyLimit === null,
       usedToday,
-      dailyLimit: isUnlimited ? null : FREE_DAILY_EMAIL_CHECK_LIMIT,
-      remaining: isUnlimited ? null : Math.max(0, FREE_DAILY_EMAIL_CHECK_LIMIT - usedToday),
-      upgradeRequired: !isUnlimited && usedToday >= FREE_DAILY_EMAIL_CHECK_LIMIT,
+      dailyLimit,
+      remaining: dailyLimit === null ? null : Math.max(0, dailyLimit - usedToday),
+      upgradeRequired: dailyLimit !== null && usedToday >= dailyLimit,
     };
   }
 
   private async assertQuota(userId: string, units: number): Promise<void> {
     const quota = await this.getQuota(userId);
-    if (!quota.isUnlimited && quota.usedToday + units > FREE_DAILY_EMAIL_CHECK_LIMIT) {
+    if (quota.dailyLimit !== null && quota.usedToday + units > quota.dailyLimit) {
       throw new ForbiddenException({
         statusCode: 403,
         code: 'EMAIL_TOOLS_DAILY_LIMIT_REACHED',
-        message: `Daily limit of ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks reached (a domain search uses ${EMAIL_DOMAIN_SEARCH_UNITS}). Upgrade to Pro for unlimited checks.`,
+        message: `Daily limit of ${quota.dailyLimit} email checks reached (a domain search uses ${EMAIL_DOMAIN_SEARCH_UNITS}). ${limitAdvice(quota.planCode)}`,
         quota,
       });
     }

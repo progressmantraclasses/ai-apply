@@ -190,7 +190,7 @@ export function QueueResumeModal({ open, jobs, onClose, onSuccess }: QueueResume
             {quota && (
               <Badge tone={quota.isUnlimited ? 'green' : quota.upgradeRequired ? 'red' : 'blue'}>
                 {quota.isUnlimited
-                  ? `Pro Unlimited (${quota.usedToday} today)`
+                  ? `Unlimited (${quota.usedToday} today)`
                   : `${quota.remaining ?? 0}/${quota.dailyLimit ?? 1} tailored job${(quota.dailyLimit ?? 1) === 1 ? '' : 's'} left today`}
               </Badge>
             )}
@@ -322,7 +322,7 @@ export function QueueResumeModal({ open, jobs, onClose, onSuccess }: QueueResume
                   Daily tailoring limit reached on {quota.planCode} ({quota.usedToday}/{quota.dailyLimit ?? 1}).
                 </span>
                 <Link href="/pricing" className="font-semibold underline shrink-0">
-                  Upgrade to Pro
+                  See plans
                 </Link>
               </div>
             )}

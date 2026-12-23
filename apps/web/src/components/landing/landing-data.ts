@@ -3,7 +3,9 @@
  * No customer counts, testimonials or invented performance numbers.
  */
 
-import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
+import { PLAN_LIMITS } from '@applypilot/config';
+
+const FREE = PLAN_LIMITS.FREE;
 
 export interface Feature {
   /** Key of the drawing in feature-art.tsx. */
@@ -140,7 +142,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'What does the free plan include?',
-    a: `Free accounts get 5 autofills (unlimited with your own AI key), ${FREE_DAILY_TAILOR_LIMIT} tailored resume job and ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day. Pro and Max remove the daily limits.`,
+    a: `${FREE.autofills} autofills in total (unlimited with your own AI key). Every day: ${FREE.tailoredResumesPerDay} tailored resume, ${FREE.aiEmailsPerDay} AI emails, ${FREE.linkedinMessagesPerDay} LinkedIn messages and ${FREE.emailChecksPerDay} email checks. Paid plans raise these limits.`,
   },
   {
     q: 'Which browser do I need?',

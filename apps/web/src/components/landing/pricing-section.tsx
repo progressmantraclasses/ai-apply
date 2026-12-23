@@ -2,15 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import {
-  FREE_AUTOFILL_LIMIT,
-  FREE_DAILY_EMAIL_CHECK_LIMIT,
-  FREE_DAILY_TAILOR_LIMIT,
-  PRICING_CATALOG,
-  hasUnlimitedAutofillPlan,
-  hasUnlimitedEmailToolsPlan,
-  hasUnlimitedTailorPlan,
-} from '@applypilot/config';
+import { PRICING_CATALOG, planLimits } from '@applypilot/config';
 import type { BillingCycle, PlanCode, PricingTierDto, SubscriptionDto } from '@applypilot/shared-types';
 import { FREE_FEATURES } from './landing-data';
 
@@ -24,19 +16,28 @@ const CYCLES: Array<{ id: Cycle; label: string; apiCycle: BillingCycle; unit: st
 
 const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
 
-/** The three things that differ between plans, read from the same rules the API enforces. */
+/** What the plan allows, read from the same table the API enforces. */
 function Limits({ plan }: { plan: PlanCode }) {
-  const rows: Array<[string, boolean, string]> = [
-    ['Autofills', hasUnlimitedAutofillPlan(plan), `${FREE_AUTOFILL_LIMIT} in total*`],
-    ['Tailored resumes', hasUnlimitedTailorPlan(plan), `${FREE_DAILY_TAILOR_LIMIT} a day`],
-    ['Email checks', hasUnlimitedEmailToolsPlan(plan), `${FREE_DAILY_EMAIL_CHECK_LIMIT} a day`],
+  const l = planLimits(plan);
+  const rows: Array<[string, number | null, string]> = [
+    ['Autofills', l.autofills, l.autofillPeriod === 'day' ? 'a day' : 'in total'],
+    ['Tailored resumes', l.tailoredResumesPerDay, 'a day'],
+    ['AI emails', l.aiEmailsPerDay, 'a day'],
+    ['LinkedIn messages', l.linkedinMessagesPerDay, 'a day'],
+    ['Email checks', l.emailChecksPerDay, 'a day'],
   ];
   return (
     <dl className="lp-plan-limits">
-      {rows.map(([name, unlimited, limit]) => (
+      {plan === 'MAX' && (
+        <div>
+          <dt>With your key</dt>
+          <dd className="is-free">Unlimited</dd>
+        </div>
+      )}
+      {rows.map(([name, limit, unit]) => (
         <div key={name}>
           <dt>{name}</dt>
-          <dd className={unlimited ? 'is-free' : undefined}>{unlimited ? 'Unlimited' : limit}</dd>
+          <dd className={limit === null ? 'is-free' : undefined}>{limit === null ? 'Unlimited' : `${limit} ${unit}`}</dd>
         </div>
       ))}
     </dl>
@@ -202,7 +203,7 @@ export function PricingShowcase({
       )}
 
       <p className="lp-price-note">
-        * Unlimited on every plan when you add your own AI key.
+        With your own AI key, autofills are unlimited on every plan. On Max, everything is.
         {mode === 'marketing' ? ' You pay inside the app, after you sign up.' : ' Payment is by Razorpay.'}
       </p>
     </>

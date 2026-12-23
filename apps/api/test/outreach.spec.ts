@@ -441,7 +441,7 @@ describe('outreach: what reaches the model', () => {
   const dm =
     "Hi Rohit,\n\nYour Backend Engineer opening at Globex mentions query tuning for a payments ledger. At Initech I moved a PostgreSQL ledger to partitions, and report time dropped by 60%.\n\nCould I send you my resume, or is someone else handling this role?\n\nAsha";
 
-  const service = (reply: (n: number, prompt: string) => unknown, opts: { resumes?: (where: Record<string, unknown>) => unknown; tailored?: unknown[]; jobs?: unknown[] } = {}) => {
+  const service = (reply: (n: number, prompt: string) => unknown, opts: { resumes?: (where: Record<string, unknown>) => unknown; tailored?: unknown[]; jobs?: unknown[]; plan?: string; draftsToday?: number } = {}) => {
     const prompts: string[] = [];
     const provider = Object.assign(new MockAIProvider(), {
       providerName: 'fake',
@@ -453,6 +453,9 @@ describe('outreach: what reaches the model', () => {
       generateOutreach: jest.fn(),
     });
     const prisma = {
+      subscription: { findFirst: jest.fn(async () => (opts.plan ? { planCode: opts.plan } : null)) },
+      userSetting: { findUnique: jest.fn(async () => null) },
+      aiGeneration: { count: jest.fn(async () => opts.draftsToday ?? 0) },
       resume: {
         findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) => (opts.resumes ? opts.resumes(where) : where.isDefault ? resume : null)),
         findMany: jest.fn(async () => opts.tailored ?? []),
@@ -461,7 +464,7 @@ describe('outreach: what reaches the model', () => {
       outreachMessage: { findMany: jest.fn(async () => []) },
       emailTemplate: { findFirst: jest.fn(async () => null) },
     };
-    const ai = { getProviderForUser: jest.fn(async () => provider) };
+    const ai = { getProviderForUser: jest.fn(async () => provider), logGeneration: jest.fn(async () => undefined) };
     const profiles = { getById: jest.fn(async () => ({ ...profile, ...PRIVATE })), list: jest.fn(async () => [{ ...profile, ...PRIVATE }]) };
     return { svc: new OutreachService(prisma as never, ai as never, profiles as never, {} as never, {} as never), prompts, ai, prisma, provider };
   };
@@ -477,6 +480,24 @@ describe('outreach: what reaches the model', () => {
     context: longJd,
     contextKind: 'JD' as const,
   };
+
+  it('counts AI drafts per day and channel, and stops at the plan limit', async () => {
+    const reply = () => ({ subject: '', body: dm });
+    const ok = service(reply, { plan: 'STARTER', draftsToday: 28 });
+    await ok.svc.generate('u1', input);
+    expect(ok.ai.logGeneration).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'OUTREACH_LINKEDIN' }));
+
+    const full = service(reply, { plan: 'STARTER', draftsToday: 29 });
+    await expect(full.svc.generate('u1', input)).rejects.toThrow('Daily limit of 29 AI LinkedIn messages');
+    expect(full.provider.generateJson).not.toHaveBeenCalled();
+    // The instant draft uses no AI and keeps working.
+    expect((await full.svc.generate('u1', { ...input, instant: true })).instant).toBe(true);
+
+    const pro = service(reply, { plan: 'PRO', draftsToday: 500 });
+    await expect(pro.svc.generate('u1', input)).resolves.toMatchObject({ instant: false });
+    const max = service(reply, { plan: 'MAX', draftsToday: 10 });
+    await expect(max.svc.generate('u1', input)).rejects.toThrow('own AI key');
+  });
 
   it('sends the relevant facts, voice, recruiter and the requirement at the end of a long post, and nothing private', async () => {
     const { svc, prompts } = service(() => ({ body: dm }));

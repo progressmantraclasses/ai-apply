@@ -206,8 +206,7 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     threeMonthPassInr: 129,
     features: [
       'Every Free feature',
-      'Autofill on 44+ job platforms',
-      'Application tracker',
+      'New limits every day',
     ],
   },
   {
@@ -219,22 +218,20 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     yearlyInr: 1990,
     threeMonthPassInr: 499,
     features: [
-      'Every Free feature, without the limits',
-      'No AI key needed',
-      'LinkedIn Easy Apply and Workday forms',
+      'Every feature, no AI key needed',
+      'Unlimited rewrites for each job',
     ],
   },
   {
     planCode: 'MAX',
     name: 'Max',
-    tagline: 'For a full-time job search',
+    tagline: 'Bring your own AI key',
     monthlyInr: 299,
     yearlyInr: 2990,
     threeMonthPassInr: 749,
     features: [
-      'Everything in Pro',
-      'Greenhouse, Lever and Ashby boards sync on their own',
-      'Early access to new job platforms',
+      'Every feature',
+      'Use our AI, your own key, or both',
     ],
   },
 ];
@@ -574,26 +571,85 @@ export function inferSyncGroup(
   return 'General';
 }
 
-export const FREE_DAILY_TAILOR_LIMIT = 1;
-export const FREE_PER_JOB_TAILOR_REGEN_LIMIT = 3;
-
-export function hasUnlimitedTailorPlan(planCode?: string | null): boolean {
-  return planCode === 'PRO' || planCode === 'MAX';
+export interface PlanLimits {
+  /** Applications filled, counted per job. `null` means unlimited, here and below. */
+  autofills: number | null;
+  /** The free plan's autofills are a one-time allowance; paid plans get theirs every day. */
+  autofillPeriod: 'total' | 'day';
+  tailoredResumesPerDay: number | null;
+  /** Rewrites of the same job's resume after the first one. */
+  regenerationsPerJob: number | null;
+  aiEmailsPerDay: number | null;
+  linkedinMessagesPerDay: number | null;
+  /** Email validator / domain finder units per UTC day (a domain search costs EMAIL_DOMAIN_SEARCH_UNITS). */
+  emailChecksPerDay: number | null;
 }
 
-export const FREE_AUTOFILL_LIMIT = 5;
+/** What each plan allows on ApplyJobs' own AI. Days are UTC days. */
+export const PLAN_LIMITS: Record<PlanCode, PlanLimits> = {
+  FREE: {
+    autofills: 5,
+    autofillPeriod: 'total',
+    tailoredResumesPerDay: 1,
+    regenerationsPerJob: 3,
+    aiEmailsPerDay: 5,
+    linkedinMessagesPerDay: 5,
+    emailChecksPerDay: 10,
+  },
+  STARTER: {
+    autofills: 49,
+    autofillPeriod: 'day',
+    tailoredResumesPerDay: 5,
+    regenerationsPerJob: 3,
+    aiEmailsPerDay: 29,
+    linkedinMessagesPerDay: 29,
+    emailChecksPerDay: 29,
+  },
+  PRO: {
+    autofills: null,
+    autofillPeriod: 'day',
+    tailoredResumesPerDay: 30,
+    regenerationsPerJob: null,
+    aiEmailsPerDay: null,
+    linkedinMessagesPerDay: null,
+    emailChecksPerDay: null,
+  },
+  MAX: {
+    autofills: 29,
+    autofillPeriod: 'day',
+    tailoredResumesPerDay: 10,
+    regenerationsPerJob: 3,
+    aiEmailsPerDay: 10,
+    linkedinMessagesPerDay: 10,
+    emailChecksPerDay: 10,
+  },
+};
 
-export function hasUnlimitedAutofillPlan(planCode?: string | null): boolean {
-  return planCode === 'PRO' || planCode === 'MAX';
+/** The user's own AI key removes every limit on Max, and the autofill limit on the other plans. */
+export function planLimits(planCode?: string | null, hasOwnKey = false): PlanLimits {
+  const base = PLAN_LIMITS[(planCode ?? 'FREE') as PlanCode] ?? PLAN_LIMITS.FREE;
+  if (!hasOwnKey) return base;
+  if (planCode !== 'MAX') return { ...base, autofills: null };
+  return {
+    autofills: null,
+    autofillPeriod: 'day',
+    tailoredResumesPerDay: null,
+    regenerationsPerJob: null,
+    aiEmailsPerDay: null,
+    linkedinMessagesPerDay: null,
+    emailChecksPerDay: null,
+  };
 }
 
-/** Email validator / domain finder: free users get this many units per UTC day (a domain search costs 3 units). */
-export const FREE_DAILY_EMAIL_CHECK_LIMIT = 10;
+/** What someone who has hit a limit can do about it. */
+export function limitAdvice(planCode?: string | null): string {
+  if (planCode === 'MAX') return 'Add your own AI key in Settings to remove every limit.';
+  if (planCode === 'PRO') return 'It resets tomorrow.';
+  if (planCode === 'STARTER') return 'It resets tomorrow, or upgrade to Pro for more.';
+  return 'Upgrade your plan for more.';
+}
+
 export const EMAIL_DOMAIN_SEARCH_UNITS = 3;
-
-export function hasUnlimitedEmailToolsPlan(planCode?: string | null): boolean {
-  return planCode === 'PRO' || planCode === 'MAX';
-}
 
 export const ACCOUNT_DELETION_GRACE_DAYS = 30;
 

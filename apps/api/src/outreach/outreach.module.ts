@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   ConflictException,
+  ForbiddenException,
   Controller,
   Delete,
   type ExecutionContext,
@@ -22,6 +23,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { limitAdvice } from '@applypilot/config';
 import type { CandidateProfileDto } from '@applypilot/shared-types';
 import { z } from 'zod';
 import { AIModule, AIService } from '../ai/ai.module';
@@ -37,6 +39,7 @@ import { templateSubjects } from '../ai/quality/outreach-template';
 import { buildOutreachBank, digestContext, dropPrivateLines, roleFromText } from '../ai/quality/outreach-context';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { jwtAccessSecret } from '../common/security';
+import { loadUserPlan, startOfUtcDay } from '../common/plan-limits';
 import { PrismaService } from '../prisma/prisma.module';
 import { ProfilesModule, ProfilesService } from '../profiles/profiles.module';
 import { LocalStorageService } from '../storage/storage.module';
@@ -398,6 +401,8 @@ export class GmailService {
   }
 }
 
+const draftTask = (channel: 'EMAIL' | 'LINKEDIN') => (channel === 'EMAIL' ? 'OUTREACH_EMAIL' : 'OUTREACH_LINKEDIN');
+
 @Injectable()
 export class OutreachService {
   private readonly logger = new Logger(OutreachService.name);
@@ -493,13 +498,32 @@ export class OutreachService {
     return value;
   }
 
+  /** AI-written drafts per day and channel. Instant drafts and the user's own template filled as is cost nothing and are not counted. */
+  private async assertDraftQuota(userId: string, input: GenerateInput): Promise<void> {
+    const { planCode, limits } = await loadUserPlan(this.prisma, userId);
+    const email = input.channel === 'EMAIL';
+    const limit = email ? limits.aiEmailsPerDay : limits.linkedinMessagesPerDay;
+    if (limit === null) return;
+    const used = await this.prisma.aiGeneration.count({
+      where: { userId, taskType: draftTask(input.channel), createdAt: { gte: startOfUtcDay() } },
+    });
+    if (used < limit) return;
+    throw new ForbiddenException({
+      statusCode: 403,
+      code: 'OUTREACH_DAILY_LIMIT_REACHED',
+      message: `Daily limit of ${limit} AI ${email ? 'emails' : 'LinkedIn messages'} reached. ${limitAdvice(planCode)}`,
+    });
+  }
+
   /** Same request twice at once (double click, two open windows) shares one model call. */
   generate(userId: string, input: GenerateInput) {
     if (input.instant) return this.writeDraft(userId, input);
     const key = createHash('sha256').update(JSON.stringify([userId, input])).digest('hex');
     const running = this.inFlight.get(key);
     if (running) return running;
-    const started = this.writeDraft(userId, input).finally(() => this.inFlight.delete(key));
+    const started = this.assertDraftQuota(userId, input)
+      .then(() => this.writeDraft(userId, input))
+      .finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, started);
     return started;
   }
@@ -614,7 +638,21 @@ export class OutreachService {
     // Output guard: no secrets / HTML / foreign links, and never a leaked system prompt.
     if (v2 && !looksLikePromptLeak(v2.body) && !looksLikePromptLeak(v2.subject || '')) {
       const out = respond(v2, { provider: provider.providerName, model: provider.modelName, usedTemplate: false });
-      if (out.body) return out;
+      if (out.body) {
+        if (out.mode !== 'template-filled') {
+          await this.ai
+            .logGeneration({
+              userId,
+              provider: out.provider,
+              model: out.model,
+              taskType: draftTask(input.channel),
+              inputMetadata: { intent: input.intent },
+              output: { chars: out.charCount },
+            })
+            .catch((err: Error) => this.logger.warn(`Could not count an outreach draft: ${err.message}`));
+        }
+        return out;
+      }
     }
     // Asking the same provider again with an older prompt only made people wait longer; this draft is already grounded.
     return respond(await localDraft(), local);

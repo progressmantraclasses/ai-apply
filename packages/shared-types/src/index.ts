@@ -743,6 +743,8 @@ export interface AutofillQuotaDto {
   isUnlimited: boolean;
   hasCustomKey: boolean;
   unlimitedReason: 'PRO_OR_MAX' | 'BYOK_KEY' | null;
+  /** Whether `usedCount` and `limit` are for today or for the life of the account. */
+  period?: 'total' | 'day';
   usedCount: number;
   limit: number | null;
   remaining: number | null;

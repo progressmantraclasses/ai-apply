@@ -18,6 +18,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { limitAdvice } from '@applypilot/config';
 import type {
   AutoApplyQueueItemDto,
   AutoApplyQueueStatus,
@@ -330,18 +331,18 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
               <p className="text-xs text-muted-foreground">
                 {quota?.isUnlimited
                   ? `Unlimited custom resumes/day (${quota.usedToday} generated today)`
-                  : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 1} job tailored today (${quota?.remaining ?? 1} left, +3 regens/job) · Pro unlocks unlimited`}
+                  : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 1} tailored today (${quota?.remaining ?? 1} left)`}
               </p>
             </div>
           </div>
           {quota && !quota.isUnlimited ? (
             <Link href="/pricing">
               <Button size="sm" variant={quota.upgradeRequired ? 'primary' : 'outline'}>
-                {quota.upgradeRequired ? 'Upgrade to Pro' : 'Go Pro'}
+                See plans
               </Button>
             </Link>
           ) : (
-            <Badge tone="green">Pro Unlimited ✓</Badge>
+            <Badge tone="green">Unlimited ✓</Badge>
           )}
         </Card>
       </div>
@@ -352,12 +353,11 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              <strong>Daily free tailored resume limit reached ({quota.dailyLimit ?? 1}/day).</strong> You can still regenerate that job up to 3 times, use your{' '}
-              <strong>Normal Resume</strong>, or upgrade to <strong>Pro / Max</strong> for unlimited tailoring.
+              <strong>Daily tailored resume limit reached ({quota.dailyLimit ?? 1} a day).</strong> {limitAdvice(quota.planCode)} You can still use your normal resume.
             </span>
           </div>
           <Link href="/pricing">
-            <Button size="sm">Upgrade to Pro</Button>
+            <Button size="sm">See plans</Button>
           </Link>
         </div>
       )}
@@ -478,7 +478,7 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
                   checked={fallbackToNormal}
                   onChange={(e) => setFallbackToNormal(e.target.checked)}
                 />
-                Use Normal Resume if 5/day tailored limit hits (otherwise ask Upgrade)
+                Use my normal resume when the daily tailored limit is reached
               </label>
             </div>
 

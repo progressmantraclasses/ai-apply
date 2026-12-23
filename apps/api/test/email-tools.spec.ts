@@ -271,6 +271,7 @@ describe('scraping', () => {
 describe('EmailToolsService quota', () => {
   const make = (used: number, plan?: string) => {
     const prisma = {
+      userSetting: { findUnique: jest.fn().mockResolvedValue(null) },
       subscription: { findFirst: jest.fn().mockResolvedValue(plan ? { planCode: plan } : null) },
       emailLookup: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { units: used } }),
@@ -469,6 +470,7 @@ describe('latency without extra probing', () => {
       del: jest.fn(async (k: string) => void store.delete(k)),
     };
     const prisma = {
+      userSetting: { findUnique: jest.fn().mockResolvedValue(null) },
       subscription: { findFirst: jest.fn().mockResolvedValue(null) },
       emailLookup: { aggregate: jest.fn().mockResolvedValue({ _sum: { units: 0 } }), create: jest.fn().mockResolvedValue({}) },
     };

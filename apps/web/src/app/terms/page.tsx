@@ -243,7 +243,7 @@ export default function TermsOfServicePage() {
               <h2 className="lp-h3 lp-display">11. Plans, Usage Quotas, Payments &amp; Cancellation</h2>
               <ul style={{ marginTop: 10, paddingLeft: 20, color: 'var(--lp-muted)', display: 'grid', gap: 10 }}>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>Free &amp; Paid Plans:</strong> Free accounts are subject to fair-use limits (currently 5 free application autofills without a personal API key, 1 AI-tailored resume job per day with up to 3 regenerations for that job, and 10 email validator checks per day, adjustable from time to time) so infrastructure remains accessible for students and candidates. Paid plans unlock higher or expanded limits as displayed on our{' '}
+                  <strong style={{ color: 'var(--lp-ink)' }}>Free &amp; Paid Plans:</strong> Free accounts are subject to fair-use limits (currently 5 free application autofills without a personal API key, 1 AI-tailored resume job per day with up to 3 regenerations for that job, 5 AI emails, 5 LinkedIn messages and 10 email validator checks per day, adjustable from time to time) so infrastructure remains accessible for students and candidates. Paid plans unlock higher or expanded limits as displayed on our{' '}
                   <Link href="/pricing" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
                     Pricing page
                   </Link>

@@ -30,14 +30,13 @@ import * as path from 'path';
 import {
   ALLOWED_RESUME_EXTENSIONS,
   ALLOWED_RESUME_MIME_TYPES,
-  FREE_DAILY_TAILOR_LIMIT,
-  FREE_PER_JOB_TAILOR_REGEN_LIMIT,
-  hasUnlimitedTailorPlan,
+  limitAdvice,
 } from '@applypilot/config';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { canUserAccessJob } from '../common/job-access';
+import { loadUserPlan, startOfUtcDay } from '../common/plan-limits';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
 import { PrismaService } from '../prisma/prisma.module';
 import { QueueService } from '../queue/queue.module';
@@ -50,7 +49,7 @@ import { RESUME_TEMPLATES, type ResumeTemplate, renderResumeDocx, renderResumePd
 import { scoreAts } from './ats-score';
 import { type TailorResult, tailorResume } from './resume-tailor';
 import { UserCache } from './user-cache';
-import type { ParsedResumeData, PlanCode, TailorQuotaDto } from '@applypilot/shared-types';
+import type { ParsedResumeData, TailorQuotaDto } from '@applypilot/shared-types';
 
 const MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
 const MAX_DOCX_ENTRIES = 500;
@@ -285,21 +284,14 @@ export class ResumesService {
   }
 
   async getTailorQuota(userId: string, jobId?: string | null): Promise<TailorQuotaDto> {
-    const now = new Date();
     const cleanJobId = jobId?.trim() || null;
-    const dayStart = new Date();
-    dayStart.setUTCHours(0, 0, 0, 0);
-    const [activeSub, todayTailored, jobTailorCount] = await Promise.all([
-      this.prisma.subscription.findFirst({
-        where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
-        orderBy: { endsAt: 'desc' },
-        select: { planCode: true },
-      }),
+    const [{ planCode, limits }, todayTailored, jobTailorCount] = await Promise.all([
+      loadUserPlan(this.prisma, userId),
       this.prisma.resume.findMany({
         where: {
           userId,
           kind: 'TAILORED',
-          createdAt: { gte: dayStart },
+          createdAt: { gte: startOfUtcDay() },
         },
         select: { id: true, jobId: true },
       }),
@@ -309,29 +301,19 @@ export class ResumesService {
           })
         : 0,
     ]);
-    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
-    const isUnlimited = hasUnlimitedTailorPlan(planCode);
+    const dailyLimit = limits.tailoredResumesPerDay;
+    const jobRegenerationsLimit = limits.regenerationsPerJob;
+    const isUnlimited = dailyLimit === null && jobRegenerationsLimit === null;
     const todayJobKeys = new Set(todayTailored.map((r) => r.jobId ?? r.id));
     const usedToday = todayJobKeys.size;
-    const dailyLimit = isUnlimited ? null : FREE_DAILY_TAILOR_LIMIT;
-    const remaining = isUnlimited ? null : Math.max(0, FREE_DAILY_TAILOR_LIMIT - usedToday);
+    const remaining = dailyLimit === null ? null : Math.max(0, dailyLimit - usedToday);
 
     const jobRegenerationsUsed = Math.max(0, jobTailorCount - 1);
-    const jobRegenerationsLimit = isUnlimited ? null : FREE_PER_JOB_TAILOR_REGEN_LIMIT;
-    const jobRegenerationsRemaining = isUnlimited
-      ? null
-      : Math.max(0, FREE_PER_JOB_TAILOR_REGEN_LIMIT - jobRegenerationsUsed);
-    const jobRegenLimitReached =
-      !isUnlimited && jobTailorCount >= 1 + FREE_PER_JOB_TAILOR_REGEN_LIMIT;
+    const jobRegenerationsRemaining = jobRegenerationsLimit === null ? null : Math.max(0, jobRegenerationsLimit - jobRegenerationsUsed);
+    const jobRegenLimitReached = jobRegenerationsLimit !== null && jobTailorCount >= 1 + jobRegenerationsLimit;
     const tailoredTodayForThisJob = Boolean(cleanJobId && todayJobKeys.has(cleanJobId));
-
-    const canTailorForThisJob = isUnlimited
-      ? true
-      : cleanJobId
-        ? tailoredTodayForThisJob
-          ? !jobRegenLimitReached
-          : usedToday < FREE_DAILY_TAILOR_LIMIT && !jobRegenLimitReached
-        : usedToday < FREE_DAILY_TAILOR_LIMIT;
+    const dayHasRoom = dailyLimit === null || usedToday < dailyLimit;
+    const canTailorForThisJob = !jobRegenLimitReached && (tailoredTodayForThisJob || dayHasRoom);
 
     return {
       planCode,
@@ -402,14 +384,14 @@ export class ResumesService {
         throw new ForbiddenException({
           statusCode: 403,
           code: 'TAILOR_JOB_REGEN_LIMIT_REACHED',
-          message: `You have used all ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} free regenerations for this job on your ${quota.planCode} plan. Upgrade to Pro or Max for unlimited resume tailoring and regenerations.`,
+          message: `You have used all ${quota.jobRegenerationsLimit} rewrites for this job.${quota.planCode === 'MAX' ? ` ${limitAdvice('MAX')}` : ' Pro has no limit on rewrites.'}`,
           quota,
         });
       }
       throw new ForbiddenException({
         statusCode: 403,
         code: 'TAILOR_DAILY_LIMIT_REACHED',
-        message: `Daily free limit of ${FREE_DAILY_TAILOR_LIMIT} tailored job reached on your ${quota.planCode} plan. You can still regenerate that job up to ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} times, use your normal resume, or upgrade to Pro/Max.`,
+        message: `Daily limit of ${quota.dailyLimit} tailored resume${quota.dailyLimit === 1 ? '' : 's'} reached. You can still use your normal resume or rewrite one from today. ${limitAdvice(quota.planCode)}`,
         quota,
       });
     }

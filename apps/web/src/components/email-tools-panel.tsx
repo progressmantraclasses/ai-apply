@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Check, Copy, MailCheck, Search, Send } from 'lucide-react';
+import { limitAdvice } from '@applypilot/config';
 import type {
   EmailDomainSearchResultDto,
   EmailToolsQuotaDto,
@@ -301,18 +302,18 @@ export function EmailToolsPanel() {
             <p className="text-xs text-muted-foreground">
               {quota?.isUnlimited
                 ? `Unlimited checks (${quota.usedToday} used today)`
-                : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 10} used today · domain search counts as 3 · Pro unlocks unlimited`}
+                : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 10} used today · domain search counts as 3`}
             </p>
           </div>
         </div>
         {quota && !quota.isUnlimited ? (
           <Link href="/pricing">
             <Button size="sm" variant={quota.upgradeRequired ? 'primary' : 'outline'}>
-              {quota.upgradeRequired ? 'Upgrade to Pro' : 'Go Pro'}
+              See plans
             </Button>
           </Link>
         ) : quota ? (
-          <Badge tone="green">Pro Unlimited ✓</Badge>
+          <Badge tone="green">Unlimited ✓</Badge>
         ) : null}
       </Card>
 
@@ -321,11 +322,11 @@ export function EmailToolsPanel() {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              <strong>Daily email-check limit reached.</strong> Upgrade to <strong>Pro / Max</strong> for unlimited validation and domain search.
+              <strong>Daily email-check limit reached.</strong> {limitAdvice(quota.planCode)}
             </span>
           </div>
           <Link href="/pricing">
-            <Button size="sm">Upgrade to Pro</Button>
+            <Button size="sm">See plans</Button>
           </Link>
         </div>
       )}

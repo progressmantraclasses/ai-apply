@@ -18,7 +18,7 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { AutoApplyQueueStatus, AutoApplyResumeMode, Prisma } from '@prisma/client';
 import type { ATSPlatform } from '@applypilot/shared-types';
-import { FREE_DAILY_TAILOR_LIMIT, FREE_PER_JOB_TAILOR_REGEN_LIMIT } from '@applypilot/config';
+import { limitAdvice } from '@applypilot/config';
 import {
   enqueueAutoApplySchema,
   prepareAutoApplySchema,
@@ -362,14 +362,13 @@ export class AutoApplyService {
           const quota = await this.resumes.getTailorQuota(userId, item.jobId);
           if (!quota.isUnlimited && !quota.canTailorForThisJob && quota.upgradeRequired) {
             upgradeSuggested = true;
+            const limitText = `${
+              quota.jobRegenLimitReached ? `All ${quota.jobRegenerationsLimit} rewrites for this job are used.` : `Daily limit of ${quota.dailyLimit} tailored resume${quota.dailyLimit === 1 ? '' : 's'} reached.`
+            } ${limitAdvice(quota.planCode)}`;
             if (fallbackToNormal) {
               effectiveResume = baseResume;
               usedNormalFallback = true;
-              warnings.push(
-                quota.jobRegenLimitReached
-                  ? `Reached all ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} free regenerations for this job on ${quota.planCode} plan — using normal resume (${baseResume.fileName}). Upgrade to Pro/Max for unlimited tailoring.`
-                  : `Daily free limit of ${FREE_DAILY_TAILOR_LIMIT} tailored job reached on ${quota.planCode} plan — using normal resume (${baseResume.fileName}). Upgrade to Pro/Max for unlimited tailored resumes.`,
-              );
+              warnings.push(`${limitText} Using your normal resume (${baseResume.fileName}).`);
             } else {
               upgradeRequired = true;
               const updatedBlocked = await this.prisma.autoApplyQueueItem.update({
@@ -377,9 +376,7 @@ export class AutoApplyService {
                 data: {
                   status: 'NEEDS_USER',
                   upgradeSuggested: true,
-                  errorMessage: quota.jobRegenLimitReached
-                    ? `Reached all ${FREE_PER_JOB_TAILOR_REGEN_LIMIT} free regenerations for this job. Upgrade to Pro/Max or enable Normal Resume fallback.`
-                    : `Daily free limit of ${FREE_DAILY_TAILOR_LIMIT} tailored job reached. Upgrade to Pro/Max or enable Normal Resume fallback.`,
+                  errorMessage: `${limitText} Or allow your normal resume as a fallback.`,
                   warnings: warnings as Prisma.InputJsonValue,
                   completedAt: new Date(),
                 },

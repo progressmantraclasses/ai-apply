@@ -2262,7 +2262,7 @@ export function App() {
                   : tailoredResult?.resume.id === selectedResumeId
                     ? 'Auto-fill with tailored resume'
                     : autofillQuota && !autofillQuota.isUnlimited
-                      ? `Auto-fill application (${autofillQuota.remaining ?? 0}/${autofillQuota.limit ?? 5} free left)`
+                      ? `Auto-fill application (${autofillQuota.remaining ?? 0}/${autofillQuota.limit ?? 5} left${autofillQuota.period === 'day' ? ' today' : ''})`
                       : 'Auto-fill application'}
               </button>
 
@@ -2279,7 +2279,7 @@ export function App() {
                   }}
                 >
                   <span>
-                    All 5 free autofills used. Buy <strong>Pro / Max</strong> or connect your own API key for unlimited autofills.
+                    {autofillQuota?.period === 'day' ? 'Today’s autofills are used up.' : 'All your free autofills are used up.'} See the plans, or add your own AI key for unlimited autofills.
                   </span>
                   <div className="action-row">
                     <button
@@ -2287,7 +2287,7 @@ export function App() {
                       className="btn sm"
                       onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
                     >
-                      Buy Pro / Max
+                      See plans
                     </button>
                     <button
                       type="button"
@@ -2319,7 +2319,9 @@ export function App() {
                 {!tailoring && tailorQuota && !tailorQuota.isUnlimited && (
                   <span className="btn-quota-pill">
                     {(tailorQuota.jobTailorCount ?? 0) > 0
-                      ? `${tailorQuota.jobRegenerationsRemaining ?? 0}/${tailorQuota.jobRegenerationsLimit ?? 3} regens`
+                      ? tailorQuota.jobRegenerationsLimit == null
+                        ? 'Unlimited'
+                        : `${tailorQuota.jobRegenerationsRemaining ?? 0}/${tailorQuota.jobRegenerationsLimit} regens`
                       : `${tailorQuota.remaining ?? 0}/${tailorQuota.dailyLimit ?? 1} job/day`}
                   </span>
                 )}
@@ -2339,9 +2341,9 @@ export function App() {
                 >
                   <span>
                     {tailorQuota?.jobRegenLimitReached
-                      ? `Used all ${tailorQuota.jobRegenerationsLimit ?? 3} free regenerations for this job.`
-                      : `Daily free limit of ${tailorQuota?.dailyLimit ?? 1} tailored job reached (${tailorQuota?.planCode ?? 'FREE'}).`}{' '}
-                    Use your normal resume or upgrade to Pro / Max.
+                      ? `Used all ${tailorQuota.jobRegenerationsLimit ?? 3} rewrites for this job.`
+                      : `Daily limit of ${tailorQuota?.dailyLimit ?? 1} tailored resume(s) reached.`}{' '}
+                    Use your normal resume or see the plans.
                   </span>
                   <div className="action-row">
                     <button
@@ -2357,7 +2359,7 @@ export function App() {
                       className="btn sm"
                       onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
                     >
-                      Buy Pro / Max
+                      See plans
                     </button>
                   </div>
                 </div>
@@ -2438,7 +2440,9 @@ export function App() {
                 ? 'Generating tailored resume…'
                 : tailorQuota && !tailorQuota.isUnlimited
                   ? (tailorQuota.jobTailorCount ?? 0) > 0
-                    ? `Regenerate tailored resume (${tailorQuota.jobRegenerationsRemaining ?? 0}/${tailorQuota.jobRegenerationsLimit ?? 3} left)`
+                    ? tailorQuota.jobRegenerationsLimit == null
+                      ? 'Regenerate tailored resume'
+                      : `Regenerate tailored resume (${tailorQuota.jobRegenerationsRemaining ?? 0}/${tailorQuota.jobRegenerationsLimit} left)`
                     : `Generate tailored resume & apply (${tailorQuota.remaining ?? 0}/${tailorQuota.dailyLimit ?? 1} job left)`
                   : 'Generate tailored resume & apply'}
             </button>
@@ -2456,8 +2460,8 @@ export function App() {
               >
                 <span>
                   {tailorQuota?.jobRegenLimitReached
-                    ? `Used all ${tailorQuota.jobRegenerationsLimit ?? 3} free regenerations for this job.`
-                    : `Daily free limit of ${tailorQuota?.dailyLimit ?? 1} tailored job reached (${tailorQuota?.planCode ?? 'FREE'}).`}{' '}
+                    ? `Used all ${tailorQuota.jobRegenerationsLimit ?? 3} rewrites for this job.`
+                    : `Daily limit of ${tailorQuota?.dailyLimit ?? 1} tailored resume(s) reached.`}{' '}
                   Continue with normal resume or upgrade to Pro / Max.
                 </span>
                 <div className="action-row">
@@ -2474,7 +2478,7 @@ export function App() {
                     className="btn sm"
                     onClick={() => chrome.tabs.create({ url: `${WEB_URL}/pricing` })}
                   >
-                    Buy Pro / Max
+                    See plans
                   </button>
                 </div>
               </div>

@@ -3,7 +3,7 @@
 import React, { useRef, useState } from 'react';
 import Link from 'next/link';
 import { Menu, Moon, Sun, X } from 'lucide-react';
-import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
+import { PLAN_LIMITS } from '@applypilot/config';
 import { BrandMark } from '@/components/brand-logo';
 import { useTheme } from '@/components/providers';
 import { HeroDemo } from './hero-demo';
@@ -100,7 +100,7 @@ function Hero() {
                 </a>
               </div>
               <p className="lp-fine">
-                Free: 5 autofills, plus {FREE_DAILY_TAILOR_LIMIT} tailored resume and {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day.
+                Free: {PLAN_LIMITS.FREE.autofills} autofills, plus {PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume and {PLAN_LIMITS.FREE.emailChecksPerDay} email checks a day.
               </p>
             </div>
           </div>

@@ -380,13 +380,15 @@ export function ApplyResumePicker({
                 ? `Daily limit reached (${quota.dailyLimit ?? 1}/${quota.dailyLimit ?? 1})`
                 : quota && !quota.isUnlimited
                   ? (quota.jobTailorCount ?? 0) > 0
-                    ? `Regenerate tailored resume (${quota.jobRegenerationsRemaining ?? 0}/${quota.jobRegenerationsLimit ?? 3} left)`
+                    ? quota.jobRegenerationsLimit == null
+                      ? 'Regenerate tailored resume'
+                      : `Regenerate tailored resume (${quota.jobRegenerationsRemaining ?? 0}/${quota.jobRegenerationsLimit} left)`
                     : `Tailor resume (${quota.remaining ?? 0}/${quota.dailyLimit ?? 1} job left today)`
                   : 'Tailor resume for this job'}
         </Button>
         {quota?.upgradeRequired && (
           <Link href="/pricing" className="text-xs font-medium text-primary hover:underline">
-            Use normal resume or Upgrade to Pro →
+            Use your normal resume or see plans
           </Link>
         )}
       </div>

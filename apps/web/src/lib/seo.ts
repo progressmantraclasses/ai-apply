@@ -1,6 +1,5 @@
 import {
-  FREE_DAILY_EMAIL_CHECK_LIMIT,
-  FREE_DAILY_TAILOR_LIMIT,
+  PLAN_LIMITS,
   PRICING_CATALOG,
 } from '@applypilot/config';
 import { FAQ, FEATURE_GROUPS, STEPS, SUPPORTED_SITES } from '@/components/landing/landing-data';
@@ -77,7 +76,7 @@ export function buildWebSiteJsonLd(siteUrl: string) {
 export function buildSoftwareApplicationJsonLd(siteUrl: string) {
   const featureList = [
     'Free Auto Apply Chrome Extension',
-    `Free Apply Jobs Daily Tier (${FREE_DAILY_TAILOR_LIMIT} tailored resume job & ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks/day)`,
+    `Free Apply Jobs Daily Tier (${PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume job & ${PLAN_LIMITS.FREE.emailChecksPerDay} email checks/day)`,
     ...FEATURE_GROUPS.flatMap((group) => group.items.map((item) => item.title)),
     `Supports ${SUPPORTED_SITES.join(', ')}`,
   ];
@@ -88,7 +87,7 @@ export function buildSoftwareApplicationJsonLd(siteUrl: string) {
       name: 'Free Apply Jobs & Auto Apply Daily Plan',
       price: '0',
       priceCurrency: 'INR',
-      description: `Every feature included free daily with ${FREE_DAILY_TAILOR_LIMIT} tailored resume job and ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks per day.`,
+      description: `Every feature included free daily with ${PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume job and ${PLAN_LIMITS.FREE.emailChecksPerDay} email checks per day.`,
       url: `${siteUrl}/#pricing`,
     },
     ...PRICING_CATALOG.map((tier) => ({

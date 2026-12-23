@@ -338,7 +338,7 @@ async function processSingleQueueItem(
       jobTitle: item.job?.title ?? 'Job',
       companyName: item.job?.companyName ?? 'Company',
       status: 'NEEDS_USER',
-      message: prepared.warnings?.[0] || 'Daily free tailored resume limit reached — Upgrade to Pro/Max or enable Normal Resume fallback.',
+      message: prepared.warnings?.[0] || 'Daily tailored resume limit reached. See the plans, or allow your normal resume as a fallback.',
     });
     return;
   }

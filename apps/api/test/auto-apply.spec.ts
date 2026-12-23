@@ -10,12 +10,14 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
     let jobTailorCount = 1; // already tailored once for job-1
     let activePlanCode: 'FREE' | 'STARTER' | 'PRO' | 'MAX' | null = 'FREE';
 
+    let preferences: Record<string, unknown> = {};
     const prisma = {
       subscription: {
         findFirst: jest.fn(async () =>
           activePlanCode && activePlanCode !== 'FREE' ? { planCode: activePlanCode } : null,
         ),
       },
+      userSetting: { findUnique: jest.fn(async () => ({ preferences })) },
       resume: {
         findMany: jest.fn(async () => tailoredRowsToday),
         count: jest.fn(async () => jobTailorCount),
@@ -64,32 +66,39 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
     expect(secondJobQuota.upgradeRequired).toBe(true);
     await expect(svc.tailor('user-1', 'res-1', 'job-2')).rejects.toThrow(ForbiddenException);
 
-    // Starter shares the same 1/day cap
+    // Starter: 5 a day
     activePlanCode = 'STARTER';
     const starterQuota = await svc.getTailorQuota('user-1', 'job-2');
-    expect(starterQuota.planCode).toBe('STARTER');
-    expect(starterQuota.isUnlimited).toBe(false);
-    expect(starterQuota.upgradeRequired).toBe(true);
+    expect(starterQuota).toMatchObject({ planCode: 'STARTER', isUnlimited: false, dailyLimit: 5, remaining: 4, canTailorForThisJob: true });
+    tailoredRowsToday = Array.from({ length: 5 }, (_, i) => ({ id: `t-${i}`, jobId: `job-x${i}` }));
+    expect((await svc.getTailorQuota('user-1', 'job-2')).upgradeRequired).toBe(true);
 
-    // Pro & Max are unlimited
-    tailoredRowsToday = Array.from({ length: 10 }, (_, i) => ({ id: `t-${i}`, jobId: `job-${i}` }));
+    // Pro: 30 a day, rewrites of one job unlimited
     jobTailorCount = 9;
     activePlanCode = 'PRO';
-    const proQuota = await svc.getTailorQuota('user-1', 'job-2');
-    expect(proQuota.isUnlimited).toBe(true);
-    expect(proQuota.dailyLimit).toBeNull();
-    expect(proQuota.canTailorForThisJob).toBe(true);
-    expect(proQuota.upgradeRequired).toBe(false);
+    expect(await svc.getTailorQuota('user-1', 'job-2')).toMatchObject({
+      dailyLimit: 30, remaining: 25, jobRegenerationsLimit: null, jobRegenLimitReached: false, canTailorForThisJob: true,
+    });
+    tailoredRowsToday = Array.from({ length: 30 }, (_, i) => ({ id: `t-${i}`, jobId: `job-x${i}` }));
+    expect((await svc.getTailorQuota('user-1', 'job-2')).upgradeRequired).toBe(true);
+    expect((await svc.getTailorQuota('user-1', 'job-x3')).canTailorForThisJob).toBe(true);
 
+    // Max: 10 a day on our AI, no limits with the user's own key
     activePlanCode = 'MAX';
-    const maxQuota = await svc.getTailorQuota('user-1', 'job-2');
-    expect(maxQuota.isUnlimited).toBe(true);
-    expect(maxQuota.upgradeRequired).toBe(false);
+    jobTailorCount = 0;
+    expect(await svc.getTailorQuota('user-1', 'job-2')).toMatchObject({ dailyLimit: 10, isUnlimited: false, upgradeRequired: true });
+    preferences = { aiKeysEnc: { geminiApiKeyEnc: encryptSecret('AIzaTestKey1234567890') } };
+    expect(await svc.getTailorQuota('user-1', 'job-2')).toMatchObject({ dailyLimit: null, isUnlimited: true, upgradeRequired: false });
+
+    // An own key does not lift the resume limit on the other plans
+    activePlanCode = 'STARTER';
+    expect((await svc.getTailorQuota('user-1', 'job-2')).dailyLimit).toBe(5);
   });
 
   it('enforces 5 free autofills without BYOK key, unlimited with BYOK key, and unlimited on Pro/Max', async () => {
     let activePlanCode: 'FREE' | 'STARTER' | 'PRO' | 'MAX' | null = 'FREE';
     let preferences: Record<string, unknown> = {};
+    let filledAt = new Date();
     let filledJobs = ['j-1', 'j-2', 'j-3', 'j-4', 'j-5'];
 
     const prisma = {
@@ -102,7 +111,7 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
         findUnique: jest.fn(async () => ({ preferences })),
       },
       automationSession: {
-        findMany: jest.fn(async () => filledJobs.map((jobId) => ({ jobId }))),
+        findMany: jest.fn(async () => filledJobs.map((jobId) => ({ jobId, startedAt: filledAt }))),
       },
     } as never;
 
@@ -136,6 +145,15 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
     expect(proQuota.isUnlimited).toBe(true);
     expect(proQuota.unlimitedReason).toBe('PRO_OR_MAX');
     expect(proQuota.upgradeRequired).toBe(false);
+
+    // Starter 49 and Max 29 a day, counted from today only
+    filledJobs = Array.from({ length: 49 }, (_, i) => `d-${i}`);
+    activePlanCode = 'STARTER';
+    expect(await ai.getAutofillQuota('user-1', 'new')).toMatchObject({ limit: 49, period: 'day', usedCount: 49, upgradeRequired: true });
+    activePlanCode = 'MAX';
+    expect(await ai.getAutofillQuota('user-1', 'new')).toMatchObject({ limit: 29, upgradeRequired: true });
+    filledAt = new Date(Date.now() - 48 * 3600 * 1000);
+    expect(await ai.getAutofillQuota('user-1', 'new')).toMatchObject({ usedCount: 0, remaining: 29, upgradeRequired: false });
   });
 
   it('falls back to normal resume or requests upgrade in AutoApplyService.prepareItem when 1/day limit is hit', async () => {

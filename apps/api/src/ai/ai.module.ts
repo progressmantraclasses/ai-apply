@@ -2,11 +2,12 @@ import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get,
 import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Prisma } from '@prisma/client';
-import { FREE_AUTOFILL_LIMIT, hasUnlimitedAutofillPlan } from '@applypilot/config';
-import type { AutofillQuotaDto, CandidateProfileDto, FormField, PlanCode } from '@applypilot/shared-types';
+import { limitAdvice } from '@applypilot/config';
+import type { AutofillQuotaDto, CandidateProfileDto, FormField } from '@applypilot/shared-types';
 import { generateAnswerSchema } from '@applypilot/validation';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { type DecryptedAiKeys, extractDecryptedAiKeys, summarizeAiKeys } from '../common/ai-keys.util';
+import { loadUserPlan, startOfUtcDay } from '../common/plan-limits';
 import { guardAiOutput, sanitizeUntrusted, wrapUntrusted } from '../common/ai-guard';
 import { assertPublicHttpUrl, isSafeProviderBaseUrl } from '../common/security';
 import { canUserAccessJob } from '../common/job-access';
@@ -93,40 +94,34 @@ export class AIService {
   }
 
   async getAutofillQuota(userId: string, jobId?: string | null): Promise<AutofillQuotaDto> {
-    const now = new Date();
-    const [activeSub, settings, sessions] = await Promise.all([
-      this.prisma.subscription.findFirst({
-        where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
-        orderBy: { endsAt: 'desc' },
-        select: { planCode: true },
-      }),
-      this.prisma.userSetting.findUnique({ where: { userId }, select: { preferences: true } }),
+    const [{ planCode, hasOwnKey, limits }, sessions] = await Promise.all([
+      loadUserPlan(this.prisma, userId),
       this.prisma.automationSession.findMany({
         where: { userId, sessionStatus: { in: ['FILLED', 'SUBMITTED'] } },
-        select: { jobId: true },
+        select: { jobId: true, startedAt: true },
       }),
     ]);
 
-    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
-    const keySummary = summarizeAiKeys(settings?.preferences);
-    const hasCustomKey = keySummary.hasAnyCustomKey;
-    const isProOrMax = hasUnlimitedAutofillPlan(planCode);
-    const isUnlimited = isProOrMax || hasCustomKey;
-    const unlimitedReason = isProOrMax ? 'PRO_OR_MAX' : hasCustomKey ? 'BYOK_KEY' : null;
+    const limit = limits.autofills;
+    const isUnlimited = limit === null;
+    const hasCustomKey = hasOwnKey;
+    const unlimitedReason = !isUnlimited ? null : hasOwnKey && planCode !== 'PRO' ? 'BYOK_KEY' : 'PRO_OR_MAX';
 
-    const distinctJobIds = new Set(sessions.map((s) => s.jobId));
-    const usedCount = distinctJobIds.size;
+    const dayStart = startOfUtcDay();
+    const everFilled = new Set(sessions.map((s) => s.jobId));
+    const counted = limits.autofillPeriod === 'day' ? new Set(sessions.filter((s) => s.startedAt >= dayStart).map((s) => s.jobId)) : everFilled;
+    const usedCount = counted.size;
     const cleanJobId = jobId?.trim() || null;
-    const alreadyFilledJob = Boolean(cleanJobId && distinctJobIds.has(cleanJobId));
-    const limit = isUnlimited ? null : FREE_AUTOFILL_LIMIT;
-    const remaining = isUnlimited ? null : Math.max(0, FREE_AUTOFILL_LIMIT - usedCount);
-    const upgradeRequired = !isUnlimited && !alreadyFilledJob && usedCount >= FREE_AUTOFILL_LIMIT;
+    const alreadyFilledJob = Boolean(cleanJobId && everFilled.has(cleanJobId));
+    const remaining = limit === null ? null : Math.max(0, limit - usedCount);
+    const upgradeRequired = limit !== null && !alreadyFilledJob && usedCount >= limit;
 
     return {
       planCode,
       isUnlimited,
       hasCustomKey,
       unlimitedReason,
+      period: limits.autofillPeriod,
       usedCount,
       limit,
       remaining,
@@ -141,7 +136,7 @@ export class AIService {
       throw new ForbiddenException({
         statusCode: 403,
         code: 'AUTOFILL_FREE_LIMIT_REACHED',
-        message: `You have used all ${FREE_AUTOFILL_LIMIT} free application autofills. Upgrade to Pro or Max, or connect your own AI API key in Settings to unlock unlimited autofills.`,
+        message: `You have used all ${quota.limit} autofills${quota.period === 'day' ? ' for today' : ''}. ${limitAdvice(quota.planCode)}`,
         quota,
       });
     }
@@ -254,7 +249,7 @@ export class AIService {
     }
   }
 
-  private async logGeneration(params: {
+  async logGeneration(params: {
     userId: string;
     applicationId?: string;
     provider: string;

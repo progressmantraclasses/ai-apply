@@ -152,15 +152,9 @@ export const FAQ: Array<{ q: string; a: string }> = [
  * What the Free plan includes. The product only limits two things on Free (tailored resumes and email checks per
  * day); everything else is open. `limit` items are shown with a different marker.
  */
-export const FREE_FEATURES: Array<{ text: string; limit?: boolean }> = [
-  { text: 'Discover jobs from any link or company board' },
-  { text: 'Search startup and VC boards from your own Chrome' },
-  { text: 'Live job board, match scores and the job type and experience filter' },
-  { text: 'Resume reader, ATS score and resume suggestions' },
-  { text: 'Cover letters in your voice, PDF and DOCX export' },
-  { text: 'Chrome extension autofill and the auto-apply queue' },
-  { text: 'Smart answers, answer bank and screening answers' },
-  { text: 'Recruiter outreach and your own email templates' },
-  { text: 'Application tracker and dashboard' },
-  { text: 'Bring your own Gemini, Groq, NVIDIA or OpenAI-compatible key' },
+export const FREE_FEATURES: string[] = [
+  'Autofill and auto-apply queue in Chrome',
+  'Match score, ATS score and cover letters',
+  'Recruiter emails and LinkedIn notes',
+  'Job boards and application tracker',
 ];

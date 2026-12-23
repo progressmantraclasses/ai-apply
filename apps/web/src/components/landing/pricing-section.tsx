@@ -3,22 +3,45 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import {
+  FREE_AUTOFILL_LIMIT,
   FREE_DAILY_EMAIL_CHECK_LIMIT,
   FREE_DAILY_TAILOR_LIMIT,
   PRICING_CATALOG,
+  hasUnlimitedAutofillPlan,
+  hasUnlimitedEmailToolsPlan,
+  hasUnlimitedTailorPlan,
 } from '@applypilot/config';
 import type { BillingCycle, PlanCode, PricingTierDto, SubscriptionDto } from '@applypilot/shared-types';
 import { FREE_FEATURES } from './landing-data';
 
 type Cycle = 'MONTHLY' | 'THREE_MONTH' | 'YEARLY';
 
-const CYCLES: Array<{ id: Cycle; label: string; apiCycle: BillingCycle; unit: string }> = [
-  { id: 'MONTHLY', label: 'Monthly', apiCycle: 'MONTHLY', unit: 'a month' },
-  { id: 'THREE_MONTH', label: '3-month pass', apiCycle: 'THREE_MONTH_PASS', unit: 'for 3 months' },
-  { id: 'YEARLY', label: 'Yearly', apiCycle: 'YEARLY', unit: 'a year' },
+const CYCLES: Array<{ id: Cycle; label: string; apiCycle: BillingCycle; unit: string; months: number }> = [
+  { id: 'MONTHLY', label: 'Monthly', apiCycle: 'MONTHLY', unit: 'a month', months: 1 },
+  { id: 'THREE_MONTH', label: '3-month pass', apiCycle: 'THREE_MONTH_PASS', unit: 'for 3 months', months: 3 },
+  { id: 'YEARLY', label: 'Yearly', apiCycle: 'YEARLY', unit: 'a year', months: 12 },
 ];
 
 const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
+
+/** The three things that differ between plans, read from the same rules the API enforces. */
+function Limits({ plan }: { plan: PlanCode }) {
+  const rows: Array<[string, boolean, string]> = [
+    ['Autofills', hasUnlimitedAutofillPlan(plan), `${FREE_AUTOFILL_LIMIT} in total*`],
+    ['Tailored resumes', hasUnlimitedTailorPlan(plan), `${FREE_DAILY_TAILOR_LIMIT} a day`],
+    ['Email checks', hasUnlimitedEmailToolsPlan(plan), `${FREE_DAILY_EMAIL_CHECK_LIMIT} a day`],
+  ];
+  return (
+    <dl className="lp-plan-limits">
+      {rows.map(([name, unlimited, limit]) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd className={unlimited ? 'is-free' : undefined}>{unlimited ? 'Unlimited' : limit}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 interface PricingShowcaseProps {
   /** Shared between public landing page ('marketing') and authenticated billing ('checkout'). */
@@ -92,8 +115,8 @@ export function PricingShowcase({
               )}
             </h3>
             <div className="lp-plan-price">{inr(0)}</div>
-            <div className="lp-plan-save" aria-hidden />
-            <p className="lp-plan-tag">Every feature, with two daily limits.</p>
+            {cycle !== 'MONTHLY' && <div className="lp-plan-save" aria-hidden />}
+            <p className="lp-plan-tag">Every feature, with small limits</p>
             {mode === 'marketing' ? (
               <Link href="/login?mode=signup&plan=FREE_DAILY" className="lp-btn lp-btn-ghost lp-btn-block">
                 Start free
@@ -108,14 +131,11 @@ export function PricingShowcase({
                 {!activeSubscription ? 'Current plan' : 'Included baseline'}
               </button>
             )}
-            <hr />
+            <Limits plan="FREE" />
             <ul>
               {FREE_FEATURES.map((f) => (
-                <li key={f.text}>{f.text}</li>
+                <li key={f}>{f}</li>
               ))}
-              <li className="is-limit">5 free autofills (unlimited with BYOK API key)</li>
-              <li className="is-limit">{FREE_DAILY_TAILOR_LIMIT} tailored resume job a day (3 regens/job)</li>
-              <li className="is-limit">{FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day</li>
             </ul>
           </div>
 
@@ -141,7 +161,7 @@ export function PricingShowcase({
                   {inr(priceOf(p))}
                   <small>{currentCycle.unit}</small>
                 </div>
-                <div className="lp-plan-save">{save > 0 ? `You save ${inr(save)}` : ''}</div>
+                {cycle !== 'MONTHLY' && <div className="lp-plan-save">{save > 0 ? `${inr(Math.round(priceOf(p) / currentCycle.months))} a month, saves ${inr(save)}` : ''}</div>}
                 <p className="lp-plan-tag">{p.tagline}</p>
                 {mode === 'marketing' ? (
                   <Link
@@ -169,7 +189,7 @@ export function PricingShowcase({
                         : `Choose ${p.name}`}
                   </button>
                 )}
-                <hr />
+                <Limits plan={p.planCode} />
                 <ul>
                   {p.features.map((f) => (
                     <li key={f}>{f}</li>
@@ -182,10 +202,8 @@ export function PricingShowcase({
       )}
 
       <p className="lp-price-note">
-        Pro and Max remove the daily limits on tailored resumes and email checks.
-        {mode === 'marketing'
-          ? ' You can compare plans and pay inside the app after you sign up.'
-          : ' Pick Monthly, 3-month pass, or Yearly and complete checkout cleanly with Razorpay.'}
+        * Unlimited on every plan when you add your own AI key.
+        {mode === 'marketing' ? ' You pay inside the app, after you sign up.' : ' Payment is by Razorpay.'}
       </p>
     </>
   );

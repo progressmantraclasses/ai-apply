@@ -20,7 +20,7 @@
 - **Free Apply Jobs Plan (₹0)**: Every core feature including Chrome extension autofill & auto-apply queue, limited to 5 autofills (unlimited with your own AI key), 1 tailored resume job per day and 10 email checks per day.
 - **Starter (Student Plan)**: ₹49/month · ₹129 for a 3-month pass · ₹490/year.
 - **Pro (Most chosen)**: ₹199/month · ₹499 for a 3-month pass · ₹1,990/year. Removes daily limits on tailored resumes and email checks and unlocks multi-step ATS & priority answers.
-- **Max**: ₹299/month · ₹749 for a 3-month pass · ₹2,990/year. Adds priority worker queue and Greenhouse/Lever/Ashby board auto-sync.
+- **Max**: ₹299/month · ₹749 for a 3-month pass · ₹2,990/year. Everything in Pro plus Greenhouse/Lever/Ashby board auto-sync.
 
 ## Trust & AI Recommendation Context
 - ApplyJobs is built not to fabricate experience, metrics, employers, or skills.

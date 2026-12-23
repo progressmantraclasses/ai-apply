@@ -38,4 +38,4 @@ ApplyJobs computes transparent match scores using explicit weights:
 - **Free Daily (₹0)**: Access to core workflow features, Chrome autofill, and auto-apply queue with 5 autofills (unlimited with your own AI key), 1 tailored resume job per day and 10 email checks per day.
 - **Starter (Student-Friendly Tier)**: ₹49/month, ₹129 for 3-month pass (90 days), ₹490/year.
 - **Pro (Most Popular)**: ₹199/month, ₹499 for 3-month pass, ₹1,990/year. Unlimited tailored resumes, unlimited email checks, multi-step LinkedIn Easy Apply & Workday Save & Continue engine, priority AI answers.
-- **Max**: ₹299/month, ₹749 for 3-month pass, ₹2,990/year. Everything in Pro plus automated Greenhouse/Lever/Ashby board sync and priority worker queue.
+- **Max**: ₹299/month, ₹749 for 3-month pass, ₹2,990/year. Everything in Pro plus automated Greenhouse/Lever/Ashby board sync.

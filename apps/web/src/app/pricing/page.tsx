@@ -212,11 +212,9 @@ function PricingContent() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={activeSub ? 'green' : 'neutral'}>
-            Active Plan: {activeSub ? `${activeSub.planCode} (${activeSub.billingCycle.replace(/_/g, ' ')})` : 'FREE'}
+            Your plan: {activeSub ? `${activeSub.planCode} (${activeSub.billingCycle.replace(/_/g, ' ')})` : 'Free'}
           </Badge>
-          <Badge tone={plansData?.gateway === 'RAZORPAY' ? 'green' : 'amber'}>
-            {plansData?.gateway === 'RAZORPAY' ? 'Razorpay Checkout Active' : 'Sandbox Checkout Active'}
-          </Badge>
+          {plansData?.gateway === 'SANDBOX' && <Badge tone="amber">Test payments</Badge>}
         </div>
       </div>
 
@@ -322,9 +320,9 @@ function PricingContent() {
 
       <Card className="p-6 space-y-4">
         <div>
-          <h2 className="font-semibold">Recent Payments &amp; Invoices</h2>
+          <h2 className="font-semibold">Payments</h2>
           <p className="text-xs text-muted-foreground">
-            Every subscription order, Razorpay receipt, 3-month pass, and admin grant appears here.
+            Your past orders and receipts.
           </p>
         </div>
         {statusData?.payments?.length ? (

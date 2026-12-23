@@ -364,9 +364,18 @@
   background: var(--lp-surface);
   box-shadow: var(--lp-hi);
 }
-.lp-plan.is-pop {
-  border-color: var(--lp-ink);
-  box-shadow: var(--lp-shadow), var(--lp-hi);
+/* the recommended (or active) plan sits on the brand green, in both themes */
+.lp .lp-plan.is-pop {
+  --lp-surface: #0d3f30;
+  --lp-ink: #ffffff;
+  --lp-muted: #c3d6ce;
+  --lp-line: rgba(255, 255, 255, 0.18);
+  --lp-go: #3ddc97;
+  --lp-btn: #3ddc97;
+  --lp-btn-ink: #04130d;
+  border-color: transparent;
+  color: var(--lp-ink);
+  box-shadow: var(--lp-shadow);
 }
 .lp-plan h3 {
   display: flex;
@@ -411,11 +420,31 @@
   color: var(--lp-muted);
   font-size: 15px;
 }
-.lp-plan hr {
-  border: 0;
-  border-top: 1px solid var(--lp-line);
-  width: 100%;
+.lp-plan-limits {
   margin: 0;
+  border-block: 1px solid var(--lp-line);
+}
+.lp-plan-limits > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  font-size: 15px;
+}
+.lp-plan-limits > div + div {
+  border-top: 1px solid var(--lp-line);
+}
+.lp-plan-limits dt {
+  color: var(--lp-muted);
+}
+.lp-plan-limits dd {
+  margin: 0;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.lp-plan-limits .is-free {
+  color: var(--lp-go);
 }
 .lp-plan ul {
   display: grid;
@@ -439,12 +468,6 @@
   border-left: 2px solid var(--lp-go);
   border-bottom: 2px solid var(--lp-go);
   transform: rotate(-45deg);
-}
-.lp-plan li.is-limit {
-  color: var(--lp-muted);
-}
-.lp-plan li.is-limit::before {
-  border-color: var(--lp-warn);
 }
 .lp-price-note {
   margin-top: 20px;

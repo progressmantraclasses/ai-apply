@@ -1,11 +1,5 @@
 /* Landing page. Everything is scoped under .lp so it cannot leak into the app. */
 
-/* the landing page is always black, whatever theme the app uses */
-html:has(.lp-black) {
-  background: #000;
-  color-scheme: dark;
-}
-
 .lp {
   --lp-display: 'Bricolage Grotesque', system-ui, sans-serif;
   --lp-body: 'IBM Plex Sans', system-ui, sans-serif;
@@ -47,7 +41,9 @@ html:has(.lp-black) {
 }
 
 /* dark: true black, high-contrast neutral greys, white as the highlight colour (no blue) */
-.dark .lp {
+/* the footer keeps these colours in both themes */
+.dark .lp,
+.lp .lp-foot {
   --lp-bg: #000000;
   --lp-surface: #0c0c0e;
   --lp-raised: #16161a;
@@ -526,6 +522,7 @@ html:has(.lp-black) {
   overflow: hidden;
   border-top: 1px solid var(--lp-line);
   background: var(--lp-bg);
+  color: var(--lp-ink);
 }
 .lp-foot-in {
   display: flex;

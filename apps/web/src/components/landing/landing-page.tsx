@@ -2,9 +2,10 @@
 
 import React, { useRef, useState } from 'react';
 import Link from 'next/link';
-import { Menu, X } from 'lucide-react';
+import { Menu, Moon, Sun, X } from 'lucide-react';
 import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
 import { BrandMark } from '@/components/brand-logo';
+import { useTheme } from '@/components/providers';
 import { HeroDemo } from './hero-demo';
 import { FeatureArt } from './feature-art';
 import { usePlayOnView } from './motion';
@@ -29,6 +30,7 @@ const NAV = [
 ];
 
 function Header() {
+  const { theme, toggleTheme } = useTheme();
   const [open, setOpen] = useState(false);
   return (
     <header className="lp-header">
@@ -45,6 +47,9 @@ function Header() {
           ))}
         </nav>
         <div className="lp-actions">
+          <button type="button" className="lp-icon-btn" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
+            {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+          </button>
           <Link href="/login" className="lp-btn lp-btn-ghost lp-btn-sm lp-hide-sm">
             Sign in
           </Link>
@@ -192,22 +197,20 @@ function Final() {
 
 export function LandingPage() {
   return (
-    <div className="dark lp-black">
-      <div className="lp">
-        <Header />
-        <main>
-          <Hero />
-          <Story />
-          <SiteWall />
-          <Features />
-          <Proof />
-          <Pricing />
-          <FeedbackSection />
-          <Faq />
-          <Final />
-        </main>
-        <SiteFooter />
-      </div>
+    <div className="lp">
+      <Header />
+      <main>
+        <Hero />
+        <Story />
+        <SiteWall />
+        <Features />
+        <Proof />
+        <Pricing />
+        <FeedbackSection />
+        <Faq />
+        <Final />
+      </main>
+      <SiteFooter />
     </div>
   );
 }

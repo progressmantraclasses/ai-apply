@@ -151,7 +151,7 @@ export function WaitlistPricingAndForm({
                   Send Feedback
                 </h3>
                 <p style={{ fontSize: 14, color: 'var(--lp-muted)', marginTop: 4 }}>
-                  Only the essentials — email, topic, and your message.
+                  Your email, a topic and your message.
                 </p>
               </div>
 
@@ -198,12 +198,11 @@ export function WaitlistPricingAndForm({
                   id={`fb-message-${source}`}
                   name="message"
                   required
-                  rows={4}
+                  rows={3}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   placeholder="Tell us what you liked, what broke, or what you'd like to see next..."
-                  className="lp-input"
-                  style={{ height: 'auto', padding: '10px 12px', resize: 'vertical' }}
+                  className="lp-input lp-textarea"
                 />
               </div>
 

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, FileText, MousePointer2, Pause, Play } from 'lucide-react';
-import { prefersReducedMotion, useScrub, writeS } from './motion';
+import { prefersReducedMotion } from './motion';
 
 interface DemoField {
   label: string;
@@ -30,7 +30,7 @@ const FIELDS: DemoField[] = [
   { label: 'Resume', value: 'arjun-rao-northwind.pdf', from: 4, wide: true },
   {
     label: 'Why Northwind?',
-    value: 'At Orbit I rebuilt order sync on Node.js and PostgreSQL and made it 40% faster. Your payments team needs exactly that.',
+    value: 'At Orbit I made order sync 40% faster with Node.js and PostgreSQL.',
     from: 5,
     wide: true,
     long: true,
@@ -40,8 +40,6 @@ const FIELDS: DemoField[] = [
 const LONG = FIELDS[FIELDS.length - 1].value;
 
 type Phase = 'filling' | 'review' | 'press' | 'sent';
-
-const tilt = (_r: DOMRect, vh: number) => window.scrollY / (vh * 0.45);
 
 /**
  * The whole product in one picture: details leave your profile, land in the form, and the last click is yours.
@@ -57,8 +55,6 @@ export function HeroDemo() {
   const [playing, setPlaying] = useState(true);
   const [visible, setVisible] = useState(false);
   const [reduced, setReduced] = useState(false);
-
-  useScrub(root, tilt, writeS);
 
   useEffect(() => {
     if (prefersReducedMotion()) {
@@ -85,9 +81,11 @@ export function HeroDemo() {
 
     const fly = async (i: number) => {
       const el = root.current;
-      const src = el?.querySelector(`[data-src="${FIELDS[i].from}"]`)?.getBoundingClientRect();
+      // On phones the profile is only a slim bar, so details leave from the bar itself.
+      const line = el?.querySelector(`[data-src="${FIELDS[i].from}"]`)?.getBoundingClientRect();
+      const src = line?.width ? line : el?.querySelector('.lp-id-head')?.getBoundingClientRect();
       const dst = el?.querySelector(`[data-dst="${i}"]`)?.getBoundingClientRect();
-      if (!layerEl || !src || !dst) return;
+      if (!layerEl || !src || !dst?.width) return;
       const base = layerEl.getBoundingClientRect();
       const chip = document.createElement('span');
       chip.className = 'lp-fly';
@@ -106,7 +104,7 @@ export function HeroDemo() {
           { transform: `translate(${x1}px, ${y1}px) scale(0.96)`, opacity: 1, offset: 0.94 },
           { transform: `translate(${x1}px, ${y1}px) scale(0.9)`, opacity: 0 },
         ],
-        { duration: 720, easing: 'cubic-bezier(.45,.05,.25,1)' },
+        { duration: 950, easing: 'cubic-bezier(.45,.05,.25,1)' },
       );
       await flight.finished.catch(() => undefined);
       chip.remove();
@@ -195,7 +193,7 @@ export function HeroDemo() {
             {FIELDS.map((f, i) => {
               const on = filled > i;
               return (
-                <div key={f.label} className={`lp-box${f.wide ? ' is-wide' : ''}${f.long ? ' is-long' : ''}${on ? ' is-on' : ''}`}>
+                <div key={f.label} className={`lp-box${f.wide ? ' is-wide' : ''}${f.long ? ' is-long' : ''}${f.label === 'Resume' ? ' is-file' : ''}${on ? ' is-on' : ''}`}>
                   <small>{f.label}</small>
                   <div data-dst={i}>
                     {f.label === 'Resume' && on && <FileText size={14} />}

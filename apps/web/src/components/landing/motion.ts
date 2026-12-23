@@ -69,24 +69,3 @@ export function useScrub(
 
 /** Writes the scroll value to `--s`, which the `.k` classes in landing-motion.css read. */
 export const writeS = (value: number, el: HTMLElement) => el.style.setProperty('--s', value.toFixed(4));
-
-/** Arms every `[data-play]` child, then plays each one once when it scrolls into view. */
-export function usePlayOnView(ref: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    const root = ref.current;
-    if (!root || prefersReducedMotion()) return;
-    const items = Array.from(root.querySelectorAll<HTMLElement>('[data-play]'));
-    items.forEach((i) => (i.dataset.play = 'armed'));
-    const io = new IntersectionObserver(
-      (entries) =>
-        entries.forEach((e) => {
-          if (!e.isIntersecting) return;
-          (e.target as HTMLElement).dataset.play = 'live';
-          io.unobserve(e.target);
-        }),
-      { rootMargin: '0px 0px -12% 0px', threshold: 0.35 },
-    );
-    items.forEach((i) => io.observe(i));
-    return () => io.disconnect();
-  }, [ref]);
-}

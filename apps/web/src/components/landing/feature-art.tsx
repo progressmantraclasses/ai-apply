@@ -2,10 +2,10 @@ import React, { type ReactNode } from 'react';
 
 /**
  * One small drawing per feature. Classes: s = outline, p = paper, f = filled grey, g/gs = green fill/stroke,
- * y/ys = amber fill/stroke, i = ink fill. Motion classes (m-*) play once in view; see landing-motion.css.
+ * y/ys = amber fill/stroke, i = ink fill. Motion classes (m-*) play once when shown, slowed down by --slow; see landing-motion.css.
  * `d(n)` delays a part by n tenths of a second.
  */
-const d = (n: number) => ({ animationDelay: `${n / 10}s` });
+const d = (n: number) => ({ animationDelay: `calc(${n / 10}s * var(--slow, 1))` });
 
 const bar = (x: number, y: number, w: number, cls = 'f', delay?: number) => (
   <rect x={x} y={y} width={w} height="6" rx="3" className={cls} style={delay === undefined ? undefined : d(delay)} />

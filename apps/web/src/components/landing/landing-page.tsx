@@ -1,24 +1,22 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { Menu, Moon, Sun, X } from 'lucide-react';
 import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
 import { BrandMark } from '@/components/brand-logo';
 import { useTheme } from '@/components/providers';
 import { HeroDemo } from './hero-demo';
-import { FeatureArt } from './feature-art';
-import { usePlayOnView } from './motion';
+import { FEATURE_COUNT, FeatureReel } from './feature-reel';
 import { PricingShowcase } from './pricing-section';
 import { Proof, SiteWall } from './proof';
 import { SiteFooter } from './site-footer';
 import { Story } from './story';
 import { WaitlistPricingAndForm } from './waitlist-card';
-import { FAQ, FEATURE_GROUPS } from './landing-data';
+import { FAQ } from './landing-data';
 import './landing.css';
 import './landing-motion.css';
 
-const TOTAL_FEATURES = FEATURE_GROUPS.reduce((n, g) => n + g.items.length, 0);
 
 const NAV = [
   { href: '#how', label: 'How it works' },
@@ -109,38 +107,18 @@ function Hero() {
 }
 
 function Features() {
-  const ref = useRef<HTMLElement>(null);
-  usePlayOnView(ref);
   return (
-    <section className="lp-section" id="features" ref={ref}>
-      <div className="lp-wrap">
-        <div className="lp-head">
-          <h2 className="lp-h2 lp-display">All {TOTAL_FEATURES} features at a glance.</h2>
-          <p className="lp-sub">The pictures tell you most of it.</p>
-        </div>
-        {FEATURE_GROUPS.map((g) => (
-          <div className="lp-fg" key={g.id} id={`f-${g.id}`}>
-            <div className="lp-fg-head">
-              <h3 className="lp-display">{g.title}</h3>
-              <p>{g.intro}</p>
-            </div>
-            <ul className={g.items.length % 3 === 1 ? 'is-four' : undefined}>
-              {g.items.map((f) => (
-                <li key={f.id} data-play="">
-                  <FeatureArt id={f.id} />
-                  <h4>{f.title}</h4>
-                  <p>{f.body}</p>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-        <p className="lp-hiring">
-          <strong>Hiring?</strong> Post roles with your own questions, using your company email.{' '}
-          <Link href="/recruiter">Open the recruiter portal</Link>
-        </p>
+    <div id="features">
+      <div className="lp-wrap lp-reel-head">
+        <h2 className="lp-h2 lp-display">All {FEATURE_COUNT} features, one at a time.</h2>
+        <p className="lp-sub">Keep scrolling. Each one stops and shows you what it does.</p>
       </div>
-    </section>
+      <FeatureReel />
+      <p className="lp-wrap lp-hiring" id="after-features">
+        <strong>Hiring?</strong> Post roles with your own questions, using your company email.{' '}
+        <Link href="/recruiter">Open the recruiter portal</Link>
+      </p>
+    </div>
   );
 }
 

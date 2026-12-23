@@ -4,6 +4,7 @@ import {
   ConflictException,
   Controller,
   Delete,
+  type ExecutionContext,
   Get,
   Injectable,
   Logger,
@@ -28,10 +29,12 @@ import type { OutreachChannel, OutreachTone } from '../ai/ai-provider';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { decryptSecret, encryptSecret } from '../common/ai-keys.util';
 import { CurrentUser, type AuthenticatedUser } from '../common/current-user.decorator';
-import { guardAiOutput, looksLikePromptLeak, sanitizeUntrusted, wrapUntrusted } from '../common/ai-guard';
-import { MockAIProvider } from '../ai/ai-provider';
-import { buildFactBank } from '../ai/quality/fact-bank';
-import { type EmailIntent, TEMPLATE_VARIABLES, writeOutreach } from '../ai/quality/email-engine';
+import { guardAiOutput, looksLikePromptLeak, sanitizeUntrusted } from '../common/ai-guard';
+import { MockAIProvider, buildTemplateOutreach } from '../ai/ai-provider';
+import { type EmailIntent, type OutreachInput, type OutreachOutput, TEMPLATE_VARIABLES, writeOutreach } from '../ai/quality/email-engine';
+import { writeLinkedIn } from '../ai/quality/linkedin-engine';
+import { templateSubjects } from '../ai/quality/outreach-template';
+import { buildOutreachBank, digestContext, dropPrivateLines, roleFromText } from '../ai/quality/outreach-context';
 import { ZodValidationPipe } from '../common/zod-validation.pipe';
 import { jwtAccessSecret } from '../common/security';
 import { PrismaService } from '../prisma/prisma.module';
@@ -145,6 +148,8 @@ const generateSchema = z.object({
   templateId: z.string().uuid().optional(),
   template: z.object({ subject: z.string().max(200).optional(), body: z.string().min(10).max(4000) }).optional(),
   templateMode: z.enum(['asis', 'improve']).default('improve'),
+  /** Return a draft built from the user's own facts right away, without calling an AI model. */
+  instant: z.boolean().optional(),
   conversation: z
     .array(z.object({ from: z.enum(['me', 'them']), text: z.string().trim().min(1).max(1200) }))
     .max(5)
@@ -183,6 +188,14 @@ const logSchema = z.object({
 
 type GenerateInput = z.infer<typeof generateSchema>;
 type SendInput = z.infer<typeof sendSchema>;
+
+const RESUME_SELECT = { id: true, fileName: true, parsedText: true, parsedData: true, profileId: true } as const;
+
+/** The instant draft and the AI draft for one click ask for the same rows; so does the prefetch just before it. */
+const CONTEXT_TTL_MS = 15_000;
+
+const isInstantRequest = (ctx: ExecutionContext): boolean =>
+  (ctx.switchToHttp().getRequest<{ body?: { instant?: unknown } }>().body?.instant ?? false) === true;
 
 @Injectable()
 export class GmailService {
@@ -387,6 +400,8 @@ export class GmailService {
 
 @Injectable()
 export class OutreachService {
+  private readonly logger = new Logger(OutreachService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ai: AIService,
@@ -408,133 +423,201 @@ export class OutreachService {
     return list[0];
   }
 
-  async generate(userId: string, input: GenerateInput) {
-    const profile = await this.resolveProfile(userId, input.profileId);
-    // Prefer the resume tailored for this job; otherwise the default one.
-    const tailored = input.jobId
-      ? await this.prisma.resume.findFirst({
-          where: { userId, kind: 'TAILORED', jobId: input.jobId },
-          orderBy: { createdAt: 'desc' },
-          select: { id: true, fileName: true, parsedText: true, parsedData: true },
+  private readonly contextCache = new Map<string, { at: number; value: ReturnType<OutreachService['fetchContext']> }>();
+  private readonly inFlight = new Map<string, ReturnType<OutreachService['writeDraft']>>();
+
+  /**
+   * The resume tailored for this job, when there is one: by job id, or (the extension only knows what is on the page)
+   * by the company and role the user is writing about.
+   */
+  private async tailoredResume(userId: string, input: GenerateInput) {
+    if (input.jobId) {
+      return this.prisma.resume.findFirst({
+        where: { userId, kind: 'TAILORED', jobId: input.jobId },
+        orderBy: { createdAt: 'desc' },
+        select: RESUME_SELECT,
+      });
+    }
+    const company = input.company?.trim();
+    const role = (input.roleTitle ?? '').toLowerCase().match(/[a-z0-9+#]{2,}/g) ?? [];
+    if (!company || !role.length) return null;
+    const mine = await this.prisma.resume.findMany({
+      where: { userId, kind: 'TAILORED', jobId: { not: null } },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+      select: { id: true, jobId: true },
+    });
+    if (!mine.length) return null;
+    const jobs = await this.prisma.job.findMany({
+      where: { id: { in: mine.map((r) => r.jobId as string) }, companyName: { equals: company, mode: 'insensitive' } },
+      select: { id: true, title: true },
+    });
+    const sameRole = new Set(
+      jobs
+        .filter((j) => {
+          const title = new Set(j.title.toLowerCase().match(/[a-z0-9+#]{2,}/g) ?? []);
+          return role.filter((w) => title.has(w)).length >= Math.max(1, Math.ceil(role.length * 0.6));
         })
-      : null;
-    const resume =
-      tailored ??
-      (await this.prisma.resume.findFirst({
-        where: { userId, isDefault: true },
-        select: { id: true, fileName: true, parsedText: true, parsedData: true },
-      }));
-    const provider = await this.ai.getProviderForUser(userId);
+        .map((j) => j.id),
+    );
+    const match = mine.find((r) => r.jobId && sameRole.has(r.jobId));
+    return match ? this.prisma.resume.findFirst({ where: { id: match.id, userId }, select: RESUME_SELECT }) : null;
+  }
+
+  private async fetchContext(userId: string, input: GenerateInput) {
+    const [profile, tailored, defaultResume, profileResume, recent, savedTemplate] = await Promise.all([
+      this.resolveProfile(userId, input.profileId),
+      this.tailoredResume(userId, input).catch(() => null),
+      this.prisma.resume.findFirst({ where: { userId, isDefault: true }, select: RESUME_SELECT }),
+      input.profileId
+        ? this.prisma.resume.findFirst({ where: { userId, profileId: input.profileId, kind: { not: 'TAILORED' } }, orderBy: { createdAt: 'desc' }, select: RESUME_SELECT })
+        : null,
+      this.prisma.outreachMessage.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 6, select: { body: true } }),
+      !input.template && input.templateId ? this.prisma.emailTemplate.findFirst({ where: { id: input.templateId, userId } }) : null,
+    ]);
+    // The default resume, unless it belongs to another profile and the chosen profile has its own.
+    const defaultFits = defaultResume && (!defaultResume.profileId || !input.profileId || defaultResume.profileId === input.profileId);
+    const resume = tailored ?? (defaultFits ? defaultResume : (profileResume ?? defaultResume));
+    return { profile, resume, usedTailored: Boolean(tailored), recent: recent.map((r) => r.body), savedTemplate };
+  }
+
+  private loadContext(userId: string, input: GenerateInput) {
+    const key = JSON.stringify([userId, input.profileId, input.jobId, input.company, input.roleTitle, input.template ? null : input.templateId]);
+    const now = Date.now();
+    const hit = this.contextCache.get(key);
+    if (hit && now - hit.at < CONTEXT_TTL_MS) return hit.value;
+    for (const [k, v] of this.contextCache) if (now - v.at >= CONTEXT_TTL_MS || this.contextCache.size > 500) this.contextCache.delete(k);
+    const value = this.fetchContext(userId, input);
+    this.contextCache.set(key, { at: now, value });
+    value.catch(() => this.contextCache.delete(key));
+    return value;
+  }
+
+  /** Same request twice at once (double click, two open windows) shares one model call. */
+  generate(userId: string, input: GenerateInput) {
+    if (input.instant) return this.writeDraft(userId, input);
+    const key = createHash('sha256').update(JSON.stringify([userId, input])).digest('hex');
+    const running = this.inFlight.get(key);
+    if (running) return running;
+    const started = this.writeDraft(userId, input).finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, started);
+    return started;
+  }
+
+  private async writeDraft(userId: string, input: GenerateInput) {
+    const [{ profile, resume, usedTailored, recent, savedTemplate }, provider] = await Promise.all([
+      this.loadContext(userId, input),
+      input.instant ? null : this.ai.getProviderForUser(userId),
+    ]);
     // Everything the user pasted or read off a page is untrusted: strip instruction-like text and fence it as data.
     const oneLine = (v?: string) => sanitizeUntrusted(v, 120).text.replace(/\s+/g, ' ') || undefined;
+    const context = input.context ? sanitizeUntrusted(input.context, 12000).text || undefined : undefined;
+    const roleTitle = oneLine(input.roleTitle) ?? (input.contextKind !== 'NONE' ? roleFromText(context) : undefined);
+    const company = oneLine(input.company);
+    const conversation = input.conversation?.map((m) => ({ from: m.from, text: sanitizeUntrusted(m.text, 1200).text }));
+    const senderNote = input.senderNote ? sanitizeUntrusted(input.senderNote, 400).text : undefined;
+    const target = [roleTitle, company, context].filter(Boolean).join('\n');
     const params = {
       channel: input.channel as OutreachChannel,
       tone: input.tone as OutreachTone,
+      intent: input.intent,
       profile,
       resumeText: resume?.parsedText,
       resumeData: resume?.parsedData ?? undefined,
-      conversation: input.conversation?.map((m) => ({ from: m.from, text: sanitizeUntrusted(m.text, 1200).text })),
+      conversation,
       variant: input.variant,
       maxChars: input.maxChars,
       recruiterName: oneLine(input.recruiterName),
-      company: oneLine(input.company),
-      roleTitle: oneLine(input.roleTitle),
-      context: input.context ? wrapUntrusted('pasted_context', input.context, 6000) : undefined,
+      company,
+      roleTitle,
+      context,
       contextKind: input.contextKind,
-      senderNote: input.senderNote ? sanitizeUntrusted(input.senderNote, 400).text : undefined,
+      senderNote,
     };
     const allowedUrls = [profile.linkedinUrl, profile.githubUrl, profile.portfolioUrl].filter((u): u is string => Boolean(u));
+    const resumeRef = resume ? { id: resume.id, fileName: resume.fileName } : null;
     const grounding = {
       profileId: profile.id,
       hasResumeText: Boolean(resume?.parsedText),
       hasResumeData: Boolean(resume?.parsedData),
       usedConversation: Boolean(input.conversation?.length),
-      usedTailoredResume: Boolean(tailored),
+      usedTailoredResume: usedTailored,
     };
-
-    // ---- v2 engine: intent-aware, grounded, human; also handles the user's own template ----------------------------
-    let template = input.template ? { subject: input.template.subject, body: input.template.body, mode: input.templateMode } : undefined;
-    if (!template && input.templateId) {
-      const saved = await this.prisma.emailTemplate.findFirst({ where: { id: input.templateId, userId } });
-      if (saved) template = { subject: saved.subject, body: saved.body, mode: input.templateMode };
-    }
-    const recent = await this.prisma.outreachMessage.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 6, select: { body: true } });
-    const bank = buildFactBank({ profile, resumeData: (resume?.parsedData ?? null) as never, resumeText: resume?.parsedText });
-    let v2 = null as Awaited<ReturnType<typeof writeOutreach>>;
-    try {
-      v2 = await writeOutreach(
-        {
-          channel: input.channel,
-          intent: input.intent as EmailIntent,
-          recruiterName: params.recruiterName,
-          company: params.company,
-          roleTitle: params.roleTitle,
-          context: input.context ? sanitizeUntrusted(input.context, 6000).text : undefined,
-          contextKind: input.contextKind,
-          senderNote: params.senderNote,
-          conversation: params.conversation,
-          variant: input.variant,
-          maxChars: input.maxChars,
-          template,
-          recentMessages: recent.map((r) => r.body),
-        },
-        { provider, bank, profile, useJudge: process.env.AI_JUDGE_EMAIL !== '0' },
-      );
-    } catch {
-      v2 = null; // provider failure: fall back to the original generator below
-    }
-    if (v2) {
-      const body = guardAiOutput(v2.body, { allowedUrls, maxLen: 4000 });
-      if (body && !looksLikePromptLeak(v2.body) && !looksLikePromptLeak(v2.subject || '')) {
-        return {
-          channel: input.channel,
-          intent: input.intent,
-          subject: guardAiOutput(v2.subject || '', { maxLen: 200 }).replace(/\s+/g, ' '),
-          subjectOptions: v2.subjectOptions,
-          body,
-          charCount: body.length,
-          provider: provider.providerName,
-          model: provider.modelName,
-          usedTemplate: false,
-          mode: v2.mode,
-          changes: v2.changes,
-          userClaimWarnings: v2.userClaimWarnings,
-          quality: v2.quality,
-          resume: resume ? { id: resume.id, fileName: resume.fileName } : null,
-          grounding,
-        };
-      }
-    }
-
-    // ---- fallback: the original generator, then the deterministic template ---------------------------------------
-    let result = await provider.generateOutreach(params);
-    let usedTemplate = result.provider === 'mock';
-    // Output guard: no secrets / HTML / foreign links, and never a leaked system prompt. A bad draft is replaced
-    // with the deterministic template, which only contains the candidate's own facts.
-    const cleanBody = guardAiOutput(result.data.body, { allowedUrls, maxLen: 4000 });
-    if (!cleanBody || looksLikePromptLeak(result.data.body) || looksLikePromptLeak(result.data.subject || '')) {
-      result = await new MockAIProvider().generateOutreach(params);
-      usedTemplate = true;
-    } else {
-      result = {
-        ...result,
-        data: { subject: guardAiOutput(result.data.subject || '', { maxLen: 200 }).replace(/\s+/g, ' '), body: cleanBody },
-      };
-    }
-    return {
+    const template = input.template
+      ? { subject: input.template.subject, body: input.template.body, mode: input.templateMode }
+      : savedTemplate
+        ? { subject: savedTemplate.subject, body: savedTemplate.body, mode: input.templateMode }
+        : undefined;
+    const bank = buildOutreachBank({ profile, resumeData: resume?.parsedData, resumeText: resume?.parsedText ? dropPrivateLines(resume.parsedText) : null, target });
+    const engineInput: OutreachInput = {
       channel: input.channel,
-      intent: input.intent,
-      subject: result.data.subject,
-      subjectOptions: result.data.subject ? [result.data.subject] : [],
-      body: result.data.body,
-      charCount: result.data.body.length,
-      provider: result.provider,
-      model: result.model,
-      usedTemplate,
-      mode: 'generated' as const,
-      resume: resume ? { id: resume.id, fileName: resume.fileName } : null,
-      grounding,
+      intent: input.intent as EmailIntent,
+      tone: input.tone,
+      recruiterName: params.recruiterName,
+      company,
+      roleTitle,
+      // The email engine picks from the full text itself; the LinkedIn one is given the parts that matter.
+      context: input.channel === 'LINKEDIN' && context ? digestContext(context, 3000, roleTitle) : context,
+      contextKind: input.contextKind,
+      senderNote,
+      conversation,
+      variant: input.variant,
+      maxChars: input.maxChars,
+      template,
+      recentMessages: recent,
     };
+
+    /** No model: the user's own facts (or their own template with the variables filled). */
+    const localDraft = async (): Promise<OutreachOutput> => {
+      const filled = template
+        ? await writeOutreach({ ...engineInput, template: { ...template, mode: 'asis' } }, { provider: new MockAIProvider(), bank, profile })
+        : null;
+      if (filled) return filled;
+      const d = buildTemplateOutreach(params);
+      return { subject: d.subject, subjectOptions: templateSubjects(params, d.subject), body: d.body, mode: 'generated', quality: { attempts: 0, passed: true, issues: [] } };
+    };
+    const respond = (out: OutreachOutput, from: { provider: string; model: string; usedTemplate: boolean; instant?: boolean }) => {
+      const body = guardAiOutput(out.body, { allowedUrls, maxLen: 4000 });
+      const clean = (s: string) => guardAiOutput(s, { maxLen: 200 }).replace(/\s+/g, ' ');
+      return {
+        channel: input.channel,
+        intent: input.intent,
+        subject: clean(out.subject || ''),
+        subjectOptions: out.subjectOptions.map(clean).filter(Boolean),
+        body,
+        charCount: body.length,
+        provider: from.provider,
+        model: from.model,
+        usedTemplate: from.usedTemplate,
+        /** True when no AI model wrote this text. */
+        instant: from.instant ?? false,
+        mode: out.mode,
+        changes: out.changes,
+        userClaimWarnings: out.userClaimWarnings,
+        quality: out.quality,
+        resume: resumeRef,
+        grounding,
+      };
+    };
+    const local = { provider: 'mock', model: 'grounded-template', usedTemplate: true, instant: true };
+    if (input.instant || !provider) return respond(await localDraft(), local);
+
+    let v2: OutreachOutput | null = null;
+    try {
+      v2 =
+        input.channel === 'LINKEDIN' && !template
+          ? await writeLinkedIn(engineInput, { provider, bank, profile })
+          : await writeOutreach(engineInput, { provider, bank, profile });
+    } catch (err) {
+      this.logger.warn(`Outreach draft failed, using the grounded draft: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}`);
+    }
+    // Output guard: no secrets / HTML / foreign links, and never a leaked system prompt.
+    if (v2 && !looksLikePromptLeak(v2.body) && !looksLikePromptLeak(v2.subject || '')) {
+      const out = respond(v2, { provider: provider.providerName, model: provider.modelName, usedTemplate: false });
+      if (out.body) return out;
+    }
+    // Asking the same provider again with an older prompt only made people wait longer; this draft is already grounded.
+    return respond(await localDraft(), local);
   }
 
   // ---- user email templates ---------------------------------------------------------------------------------------
@@ -629,8 +712,10 @@ export class OutreachService {
       validResumeId = owned.id;
     }
 
-    const { attachment, warning } = await this.loadAttachment(userId, input.attachResume, validResumeId ?? undefined);
-    const fromName = await this.displayName(userId);
+    const [{ attachment, warning }, fromName] = await Promise.all([
+      this.loadAttachment(userId, input.attachResume, validResumeId ?? undefined),
+      this.displayName(userId),
+    ]);
     const base = {
       userId,
       channel: 'EMAIL' as const,
@@ -671,8 +756,10 @@ export class OutreachService {
   async testSend(userId: string, input: z.infer<typeof testSendSchema>) {
     const st = await this.gmail.status(userId);
     if (!st.connected || !st.email) throw new BadRequestException('Connect Gmail first to send a test.');
-    const { attachment, warning } = await this.loadAttachment(userId, input.attachResume, input.resumeId);
-    const fromName = await this.displayName(userId);
+    const [{ attachment, warning }, fromName] = await Promise.all([
+      this.loadAttachment(userId, input.attachResume, input.resumeId),
+      this.displayName(userId),
+    ]);
     const sent = await this.gmail.send(userId, {
       to: st.email,
       subject: `[TEST] ${input.subject}`,
@@ -821,7 +908,15 @@ export class OutreachController {
 
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard)
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  // Instant drafts cost no model call, so they have their own, larger allowance and never use up the AI one.
+  @Throttle({
+    default: {
+      limit: (ctx) => (isInstantRequest(ctx) ? 90 : 20),
+      ttl: 60_000,
+      generateKey: (ctx, tracker, name) =>
+        createHash('sha256').update(`outreach-generate-${isInstantRequest(ctx) ? 'instant' : 'ai'}-${name}-${tracker}`).digest('hex'),
+    },
+  })
   @Post('generate')
   generate(@CurrentUser() user: AuthenticatedUser, @Body(new ZodValidationPipe(generateSchema)) body: GenerateInput) {
     return this.outreach.generate(user.userId, body);

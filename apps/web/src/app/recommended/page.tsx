@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, EyeOff, ListPlus, Package, ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { CandidateProfileDto, GeneratedAnswerResult, JobDto, JobMatchDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
@@ -33,13 +33,21 @@ function RecommendedContent() {
     mutationFn: ({ jobId, signal }: { jobId: string; signal: 'RELEVANT' | 'NOT_RELEVANT' | 'DISMISSED' }) =>
       apiFetch(`/matching/feedback/${jobId}`, { method: 'POST', body: JSON.stringify({ signal }) }),
     onSuccess: (_d, v) => {
-      if (v.signal !== 'RELEVANT') void queryClient.invalidateQueries({ queryKey: ['recommendations'] });
+      if (v.signal !== 'RELEVANT') {
+        // Take the job off the screen now; the re-ranked list follows from the server.
+        queryClient.setQueriesData<Array<{ job: JobDto; match: JobMatchDto }>>({ queryKey: ['recommendations'] }, (old) =>
+          Array.isArray(old) ? old.filter((r) => r.job.id !== v.jobId) : old,
+        );
+        void queryClient.invalidateQueries({ queryKey: ['recommendations'] });
+      }
       setFeedback(v.signal === 'RELEVANT' ? 'Thanks. We will show more jobs like this.' : 'Got it. We will hide this and show fewer like it.');
     },
   });
 
-  const { data: recommendations = [], isLoading } = useQuery({
+  const { data: recommendations = [], isLoading, isError } = useQuery({
     queryKey: ['recommendations', jobFilter],
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
     queryFn: () =>
       apiFetch<Array<{ job: JobDto; match: JobMatchDto }>>(`/matching/recommendations?${appendJobFilter(new URLSearchParams(), jobFilter).toString()}`),
   });
@@ -47,6 +55,7 @@ function RecommendedContent() {
   const { data: profiles = [] } = useQuery({
     queryKey: ['profiles'],
     queryFn: () => apiFetch<CandidateProfileDto[]>('/profiles'),
+    staleTime: 60_000,
   });
 
   const generateMutation = useMutation({
@@ -84,7 +93,9 @@ function RecommendedContent() {
         <Skeleton className="h-64 w-full" />
       ) : recommendations.length === 0 ? (
         <Card className="p-8 text-center text-sm text-muted-foreground">
-          {filterActive
+          {isError
+            ? 'Recommendations could not be loaded. Refresh the page to try again.'
+            : filterActive
             ? 'No recommendations match this job type / experience filter. Try fewer filters.'
             : 'No recommendations available yet. Ensure you have a Candidate Profile and discovered jobs.'}
         </Card>

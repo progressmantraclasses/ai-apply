@@ -67,6 +67,24 @@ const bulletsOf = (desc?: string | null): string[] =>
     .map((l) => l.replace(/^[\s\-•*–·▪●]+/, '').trim())
     .filter((l) => l.length >= 12);
 
+/** Contact lines and personal details are never evidence for anything we write. */
+const PRIVATE_LINE =
+  /@|https?:|www\.|\+?\d[\d\s()-]{8,}|\b(date of birth|dob|father|mother|gender|marital|nationality|religion|passport|aadhaa?r|pan (?:no|card)|address|ctc|salary|notice period|declare|declaration)\b/i;
+
+/** Evidence lines from resume text that was never parsed into sections. Wrapped lines are joined to their bullet. */
+export function looseResumeLines(text?: string | null): string[] {
+  const out: string[] = [];
+  for (const raw of (text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const isBullet = /^[-•*–·▪●]/.test(line);
+    const prev = out[out.length - 1];
+    if (!isBullet && prev && /^[a-z(]/.test(line) && !/[.!?]$/.test(prev)) out[out.length - 1] = `${prev} ${line}`;
+    else out.push(line.replace(/^[-•*–·▪●\s]+/, ''));
+  }
+  return out.filter((l) => l.length >= 25 && l.split(/\s+/).length >= 4 && !PRIVATE_LINE.test(l)).slice(0, 60);
+}
+
 function mk(
   idx: { n: number },
   type: FactType,
@@ -155,6 +173,15 @@ export function buildFactBank(input: {
     );
   }
 
+  // An upload that was never parsed still counts: use its own sentences instead of sending nothing.
+  if (!resumeData?.experiences?.length && !resumeData?.projects?.length && input.resumeText) {
+    const known = facts.map((f) => norm(f.text));
+    for (const line of looseResumeLines(input.resumeText)) {
+      const key = norm(line).slice(0, 60);
+      if (!known.some((k) => k.includes(key))) add(mk(idx, 'experience', 'Resume', line, 0.5, 'resume'));
+    }
+  }
+
   const skillSet = new Set<string>();
   const addSkill = (name?: string | null) => {
     if (!name) return;
@@ -173,8 +200,6 @@ export function buildFactBank(input: {
   const rawPieces = [
     input.resumeText || '',
     profile?.experienceYears != null ? String(profile.experienceYears) : '',
-    profile?.expectedSalary || '',
-    profile?.noticePeriod || '',
     JSON.stringify(profile?.educations ?? []),
     JSON.stringify(profile?.experiences ?? []),
     JSON.stringify(resumeData?.educations ?? []),

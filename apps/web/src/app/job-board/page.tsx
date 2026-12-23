@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BookmarkPlus,
   Briefcase,
@@ -25,6 +25,7 @@ import { ApplyResumePicker } from '@/components/resume-assistant';
 import { Badge, Button, Card, Input, Skeleton } from '@/components/ui';
 import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
+import { useDebounced } from '@/lib/use-debounced';
 import { apiFetch } from '@/lib/api';
 import { safeHref } from '@/lib/safe-url';
 
@@ -92,8 +93,13 @@ function JobBoardContent() {
   const [employmentType, setEmploymentType] = useState('');
   const [closingWindow, setClosingWindow] = useState<'ALL' | '3D' | '7D'>('ALL');
   const [sort, setSort] = useState<'newest' | 'popular' | 'closing_soon'>('newest');
-  const [page, setPage] = useState(1);
   const { filter: jobFilter } = useJobFilter();
+  const locationTerm = useDebounced(location.trim());
+  // The page number belongs to one set of filters. Changing a filter starts at page 1 without first fetching the old page.
+  const filterKey = JSON.stringify([feed, q, atsPlatform, locationTerm, workMode, employmentType, closingWindow, sort, jobFilter]);
+  const [pageOf, setPageOf] = useState({ filterKey, page: 1 });
+  const page = pageOf.filterKey === filterKey ? pageOf.page : 1;
+  const setPage = (update: (p: number) => number) => setPageOf({ filterKey, page: update(page) });
 
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
   const [queuedIds, setQueuedIds] = useState<Record<string, boolean>>({});
@@ -106,17 +112,13 @@ function JobBoardContent() {
   const [applyResumeId, setApplyResumeId] = useState('');
   const [feedback, setFeedback] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
 
-  useEffect(() => {
-    setPage(1);
-  }, [feed, q, atsPlatform, location, workMode, employmentType, closingWindow, sort, jobFilter]);
-
   const { data, isLoading } = useQuery({
     queryKey: [
       'job-board',
       feed,
       q,
       atsPlatform,
-      location,
+      locationTerm,
       workMode,
       employmentType,
       closingWindow,
@@ -124,6 +126,8 @@ function JobBoardContent() {
       jobFilter,
       page,
     ],
+    placeholderData: keepPreviousData,
+    staleTime: 20_000,
     queryFn: () => {
       const params = new URLSearchParams();
       params.set('page', String(page));
@@ -132,7 +136,7 @@ function JobBoardContent() {
       if (feed === 'COMMUNITY') params.set('feed', 'COMMUNITY');
       if (q) params.set('q', q);
       if (atsPlatform) params.set('atsPlatform', atsPlatform);
-      if (location) params.set('location', location);
+      if (locationTerm) params.set('location', locationTerm);
       if (workMode) params.set('workMode', workMode);
       if (employmentType) params.set('employmentType', employmentType);
       if (closingWindow !== 'ALL') params.set('closingWindow', closingWindow);
@@ -144,6 +148,7 @@ function JobBoardContent() {
   const { data: profiles = [] } = useQuery({
     queryKey: ['profiles'],
     queryFn: () => apiFetch<CandidateProfileDto[]>('/profiles'),
+    staleTime: 60_000,
   });
 
   const saveMutation = useMutation({

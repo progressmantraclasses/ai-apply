@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { ParsedResumeData } from '@applypilot/shared-types';
 import * as mammoth from 'mammoth';
 import pdfParse from 'pdf-parse';
+import { pageToText } from './pdf-layout';
+import { extractSkills } from '../ai/quality/skills';
 import { findDateRange, findSingleDate, formatDateParts } from '@applypilot/ats-adapters';
 
 const KNOWN_SKILLS = [
@@ -79,6 +81,14 @@ const SECTION_HEADERS = [
   'technical skills',
   'certifications',
   'achievements',
+  'accomplishments',
+  'awards and achievements',
+  'honors and awards',
+  'licenses and certifications',
+  'certificates',
+  'core competencies',
+  'key skills',
+  'profile summary',
   'summary',
   'who am i',
   'about me',
@@ -98,12 +108,20 @@ const SECTION_HEADERS = [
 ];
 
 function isSectionHeader(line: string): string | null {
-  const clean = line.replace(/[:\-_|]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (/^[•●▪■◦·∙*]/.test(line)) return null;
+  const clean = line.replace(/&/g, ' and ').replace(/[:\-_|]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
   if (clean.length > 35) return null;
   for (const h of SECTION_HEADERS) {
     if (clean === h || clean.startsWith(h + ' ')) return h;
   }
   return null;
+}
+
+/** "Skills: Excel, Tally" or "Languages: Hindi, English": the content sits on the heading line itself. */
+function inlineSection(line: string): { header: string; rest: string } | null {
+  const m = line.match(/^([A-Za-z &]{4,35}):\s*(\S.*)$/);
+  const header = m ? isSectionHeader(m[1]) : null;
+  return m && header ? { header, rest: m[2] } : null;
 }
 
 const BULLET_RE = /^[•●▪■◦·∙*\-–—>]\s*/;
@@ -159,7 +177,9 @@ function splitHeaderPieces(text: string): string[] {
 
 
 const firstToken = (s: string): string =>
-  (s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).find((w) => w.length >= 3) ?? '');
+  (s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).find((w) => w.length >= 3 && !/^(the|and|for)$/.test(w)) ?? '');
+
+const lineCount = (s?: string | null): number => (s ?? '').split('\n').filter((l) => l.trim()).length;
 
 /**
  * Combines the LLM's reading of a resume with the rule-based parse. The LLM is trusted for structure (company,
@@ -187,14 +207,19 @@ export function mergeAiResume(
   const experiences = (ai.experiences ?? [])
     .filter((e) => inText(e.company) && inText(e.designation))
     .map((e) => {
-      const r = rules.experiences.find((x) => sameOrg(x.company, e.company) || sameOrg(x.designation, e.designation));
+      // Company first: two jobs can both be "Software Engineer", and the title alone would take the wrong dates.
+      const r =
+        rules.experiences.find((x) => sameOrg(x.company, e.company) && sameOrg(x.designation, e.designation)) ??
+        rules.experiences.find((x) => sameOrg(x.company, e.company)) ??
+        rules.experiences.find((x) => x.company === 'Company' && sameOrg(x.designation, e.designation));
       const noDates = !e.startDate && !e.endDate;
       return {
         ...e,
         startDate: noDates ? r?.startDate ?? null : e.startDate,
         endDate: noDates ? r?.endDate ?? null : e.endDate,
         isCurrent: noDates ? Boolean(r?.isCurrent) : e.isCurrent,
-        description: e.description || r?.description || null,
+        // The rule parser copies bullets word for word; use it when the model shortened this job.
+        description: (lineCount(r?.description) > lineCount(e.description) && (r?.description?.length ?? 0) > (e.description?.length ?? 0) * 1.3 ? r?.description : e.description) || r?.description || null,
       };
     });
 
@@ -208,6 +233,16 @@ export function mergeAiResume(
   const projects = (ai.projects ?? []).filter((p) => inText(p.title));
   const skills = Array.from(new Map([...rules.skills, ...(ai.skills ?? [])].map((s) => [s.toLowerCase(), s])).values()).slice(0, 80);
 
+  // A summary, award or certificate must be in the resume text too.
+  const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length >= 4);
+  const traceable = (s: string) => {
+    const w = words(s);
+    return !w.length || w.filter((x) => hay.includes(x)).length / w.length >= 0.8;
+  };
+  const summary = ai.summary && traceable(ai.summary) ? ai.summary : rules.summary;
+  const certifications = (ai.certifications ?? []).filter(traceable);
+  const achievements = (ai.achievements ?? []).filter(traceable);
+
   const finalExperiences = experiences.length ? experiences : rules.experiences;
   return {
     ...rules,
@@ -216,12 +251,64 @@ export function mergeAiResume(
     phone: rules.phone ?? ai.phone,
     location: rules.location ?? ai.location,
     currentDesignation: finalExperiences[0]?.designation ?? rules.currentDesignation,
+    summary,
     skills,
+    ...(certifications.length ? { certifications } : {}),
+    ...(achievements.length ? { achievements } : {}),
     experiences: finalExperiences,
     educations: educations.length ? educations : rules.educations,
     projects: projects.length ? projects : rules.projects,
     parsedBy: experiences.length || educations.length ? 'ai' : 'rules',
   };
+}
+
+function htmlToText(html: string): string {
+  return html
+    .replace(/<li[^>]*>/gi, '\n• ')
+    .replace(/<br\s*\/?>|<\/(?:p|li|h\d|tr|td|th|ul|ol|table)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/•\s*\n+/g, '• ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** A new job / project starts here: a date shows up within the next lines before any bullet does. */
+function startsEntry(lines: string[], i: number): boolean {
+  for (let k = i; k < Math.min(lines.length, i + 3); k += 1) {
+    if (isBullet(lines[k]) || lines[k].length > 140) return false;
+    if (findDateRange(lines[k])) return true;
+  }
+  return ROLE_RE.test(lines[i]) && lines[i].length < 80 && /^[A-Z]/.test(lines[i]) && /\s(?:at|@|\||–|—|-)\s/.test(lines[i]) && !/[.;,]$/.test(lines[i]);
+}
+
+const VERB_RE = /^(?:[A-Z][a-z]+(?:ed|ised|ized)|Built|Led|Wrote|Made|Ran|Grew|Cut|Drove|Taught|Sold|Won)\b/;
+
+/** Reads the bullets that start at `from`, joining bullets the PDF wrapped over several lines. */
+function readBullets(lines: string[], from: number, plain: boolean): { bullets: string[]; next: number } {
+  const bullets: string[] = [];
+  let j = from;
+  for (; j < lines.length; j += 1) {
+    const line = lines[j];
+    if (isBullet(line)) {
+      bullets.push(line.replace(BULLET_RE, ''));
+      continue;
+    }
+    if (startsEntry(lines, j)) break;
+    const prev = bullets[bullets.length - 1];
+    if (prev && (/^[a-z(&%\d]/.test(line) || /[,&-]$|\b(?:and|the|with|for|to|of|in|by|a)$/i.test(prev) || (prev.length >= 60 && !/[.!?]$/.test(prev) && !VERB_RE.test(line)))) {
+      bullets[bullets.length - 1] = /[a-z]-$/.test(prev) && /^[a-z]/.test(line) ? `${prev.slice(0, -1)}${line}` : `${prev} ${line}`;
+    } else if (VERB_RE.test(line) && line.length >= 20) bullets.push(line);
+    else if (plain && !prev && line.length >= 40) bullets.push(line);
+    else break;
+  }
+  return { bullets: bullets.map((b) => b.trim()).filter(Boolean).slice(0, 14), next: j };
 }
 
 @Injectable()
@@ -232,12 +319,15 @@ export class ResumeParserService {
     const normalized = fileType.toLowerCase();
     try {
       if (normalized.includes('pdf')) {
-        const parsed = await pdfParse(buffer);
+        // A plain Uint8Array, not a Buffer: with a Buffer this pdf.js version fails at random with "bad XRef entry".
+        const own = new Uint8Array(buffer);
+        const parsed = await pdfParse(own as Buffer, { pagerender: pageToText as never });
         return (parsed.text || '').trim();
       }
       if (normalized.includes('wordprocessingml') || normalized.endsWith('docx') || normalized === 'docx') {
-        const result = await mammoth.extractRawText({ buffer });
-        return (result.value || '').trim();
+        // Raw text loses list markers, and with them where one bullet ends and the next begins.
+        const result = await mammoth.convertToHtml({ buffer }, { convertImage: mammoth.images.imgElement(async () => ({ src: '' })) });
+        return htmlToText(result.value || '');
       }
     } catch (err) {
       this.logger.warn(`Resume binary extraction fallback triggered: ${err instanceof Error ? err.message : String(err)}`);
@@ -265,7 +355,7 @@ export class ResumeParserService {
     const yearsMatch = text.match(/(\d+(?:\.\d+)?)\+?\s+years?\s+of\s+experience/i);
 
     const lower = text.toLowerCase();
-    const skills = KNOWN_SKILLS.filter((skill) => {
+    const knownSkills = KNOWN_SKILLS.filter((skill) => {
       const escaped = skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').toLowerCase();
       return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(lower);
     });
@@ -278,24 +368,60 @@ export class ResumeParserService {
     // Group lines by detected sections
     const sections: Record<string, string[]> = { header: [] };
     let currentSection = 'header';
-    for (const line of lines) {
-      const header = isSectionHeader(line);
+    for (const full of lines) {
+      const inline = inlineSection(full);
+      const header = inline?.header ?? isSectionHeader(full);
+      const line = inline?.rest ?? full;
       if (header) {
-        if (header.includes('project')) {
+        if (header.includes('project') || header === 'products') {
           currentSection = 'projects';
         } else if (header.includes('experience') || header.includes('employment') || header.includes('internship') || header.includes('work history')) {
           currentSection = 'experience';
         } else if (header.includes('education') || header.includes('academic') || header.includes('qualification')) {
           currentSection = 'education';
+        } else if (header.includes('certif')) {
+          currentSection = 'certifications';
+        } else if (/achievement|award|accomplishment|responsibility|publication/.test(header)) {
+          currentSection = 'achievements';
+        } else if (header.includes('skill') || header === 'technologies' || header === 'core competencies') {
+          currentSection = 'skills';
+        } else if (/summary|objective|about me|who am i/.test(header)) {
+          currentSection = 'summary';
         } else {
           currentSection = header;
         }
         sections[currentSection] = sections[currentSection] || [];
+        if (inline) sections[currentSection].push(line);
       } else {
         sections[currentSection] = sections[currentSection] || [];
         sections[currentSection].push(line);
       }
     }
+
+    // Skills as the candidate lists them (any field of work), plus known names found anywhere in the text.
+    const listed = (sections['skills'] ?? [])
+      .flatMap((l) => l.replace(BULLET_RE, '').replace(/^[A-Za-z &/]{3,30}:\s*/, '').split(/[,;|•·]/))
+      .map((x) => x.replace(/^[\s-]+|[\s.]+$/g, '').trim())
+      .filter((x) => x.length >= 1 && x.length <= 40 && x.split(' ').length <= 5 && !/@|https?:/.test(x));
+    const skillMap = new Map<string, string>();
+    for (const x of [...knownSkills, ...listed, ...(sections['skills'] ? extractSkills(sections['skills'].join('\n')) : [])]) {
+      if (!skillMap.has(x.toLowerCase())) skillMap.set(x.toLowerCase(), x);
+    }
+    const skills = [...skillMap.values()].slice(0, 80);
+
+    const itemsOf = (name: string) => {
+      const out: string[] = [];
+      for (const l of sections[name] ?? []) {
+        if (!isBullet(l) && out.length && /^[a-z(&]/.test(l)) out[out.length - 1] += ` ${l}`;
+        else out.push(l.replace(BULLET_RE, '').trim());
+      }
+      return out.filter((x) => x.length >= 4 && x.length <= 300).slice(0, 10);
+    };
+    const certifications = itemsOf('certifications');
+    const achievements = itemsOf('achievements');
+    const intro = (sections['summary'] ?? []).map((l) => l.replace(BULLET_RE, '')).join(' ').trim();
+    const headerProse = sections['header'].slice(1).filter((l) => l.length >= 60 && !/@|https?:|\+?\d[\d\s-]{8,}/.test(l));
+    const summary = (intro || headerProse.join(' ')).slice(0, 1200).replace(/\s+\S*$/, (m, at: number) => (at + m.length >= 1200 ? '' : m)) || undefined;
 
     const educations: ParsedResumeData['educations'] = [];
     const eduLines = sections['education'] ?? [];
@@ -351,7 +477,7 @@ export class ResumeParserService {
 
     const experiences: ParsedResumeData['experiences'] = [];
     const expLines = sections['experience'] ?? [];
-    for (let i = 0; i < expLines.length && experiences.length < 8; i++) {
+    for (let i = 0; i < expLines.length && experiences.length < 15; i++) {
       const line = expLines[i];
       if (isBullet(line)) continue;
       const lineRange = findDateRange(line);
@@ -365,6 +491,7 @@ export class ResumeParserService {
       while (k < expLines.length && header.length < 3 && !isBullet(expLines[k]) && expLines[k].length <= 140) {
         const r = findDateRange(expLines[k]);
         if (r && range) break; // the next dated line starts the next entry
+        if (range && VERB_RE.test(expLines[k])) break; // plain-text bullets start right below the header
         if (!r && range && ROLE_RE.test(expLines[k]) && header.length >= 2) break;
         header.push(expLines[k]);
         if (r) range = r;
@@ -377,7 +504,9 @@ export class ResumeParserService {
       }
 
       const cleaned = header.map((h) => stripDates(h, findDateRange(h)?.matched)).filter(Boolean);
-      const pieces = cleaned.flatMap((h) => splitHeaderPieces(h));
+      let pieces = cleaned.flatMap((h) => splitHeaderPieces(h));
+      // "Software Engineer, Orbit": a comma is the separator only when nothing else split the header.
+      if (pieces.length === 1 && ROLE_RE.test(pieces[0])) pieces = pieces[0].split(/,\s+/).map((x) => x.trim()).filter(Boolean);
       const designation = pieces.find((p) => ROLE_RE.test(p)) || pieces[0] || 'Software Engineer';
       const rawCompany =
         pieces.find((p) => p !== designation && !ROLE_RE.test(p) && !LOCATION_ONLY_RE.test(p) && p.length > 1) ||
@@ -386,12 +515,7 @@ export class ResumeParserService {
       // "Superkalam (YC S23)" -> "Superkalam": forms want the plain company name.
       const company = rawCompany.replace(/\s*\([^)]*\)\s*$/, '').trim() || rawCompany;
 
-      const bullets: string[] = [];
-      let j = k;
-      while (j < expLines.length && bullets.length < 6 && isBullet(expLines[j])) {
-        bullets.push(expLines[j].replace(BULLET_RE, ''));
-        j += 1;
-      }
+      const { bullets, next: j } = readBullets(expLines, k, Boolean(range));
 
       const present = Boolean(range?.end.present);
       experiences.push({
@@ -422,17 +546,42 @@ export class ResumeParserService {
 
     const projects: NonNullable<ParsedResumeData['projects']> = [];
     const projLines = sections['projects'] ?? [];
-    for (let i = 0; i < projLines.length && projects.length < 5; i++) {
+    for (let i = 0; i < projLines.length && projects.length < 12; ) {
       const line = projLines[i];
-      if (!line.startsWith('•') && !line.startsWith('-') && line.length > 2 && line.length < 100) {
-        const desc = projLines[i + 1]?.startsWith('•') || projLines[i + 1]?.startsWith('-')
-          ? projLines[i + 1].replace(/^[•\-]\s*/, '')
-          : undefined;
-        projects.push({
-          title: line.replace(/\|.*$/, '').trim(),
-          description: desc || null,
-        });
+      if (isBullet(line) || line.length <= 2 || line.length >= 140) {
+        i += 1;
+        continue;
       }
+      const technologies: string[] = [];
+      const addTech = (x: string) => technologies.push(...x.split(/[,|/•]/).map((t) => t.replace(/[().]+$/g, '').trim()).filter((t) => t.length > 0 && t.length <= 30));
+      const range = findDateRange(line);
+      const [head, ...tail] = stripDates(line, range?.matched).split(/\s*\|\s*/);
+      const inlineTech = head.match(/^(.*?)\s*\(([^)]*,[^)]*)\)\s*$/);
+      tail.filter((t) => !/https?:|github|live|demo|link/i.test(t)).forEach(addTech);
+      if (inlineTech) addTech(inlineTech[2]);
+      let k = i + 1;
+      const intro: string[] = [];
+      const techLine = (l: string) => l.replace(BULLET_RE, '').match(/^(?:tech(?:nologies|nology)?(?: stack| used)?|stack|tools(?: used)?|built with)\s*[:–-]\s*(.+)$/i);
+      // Lines between the title and the first bullet: a tech list, a tagline, or a paragraph that describes the project.
+      while (k < projLines.length && !isBullet(projLines[k])) {
+        const tech = techLine(projLines[k]);
+        if (tech) addTech(tech[1]);
+        else if (projLines[k].length >= 60 || VERB_RE.test(projLines[k]) || (projLines[k + 1] && isBullet(projLines[k + 1]) && !intro.length && k === i + 1)) intro.push(projLines[k]);
+        else break;
+        k += 1;
+      }
+      const { bullets, next } = readBullets(projLines, k, false);
+      const body = bullets.filter((b) => {
+        const tech = techLine(b);
+        if (tech) addTech(tech[1]);
+        return !tech;
+      });
+      projects.push({
+        title: (inlineTech?.[1] || head || line).slice(0, 120).trim(),
+        description: [...intro, ...body].join('\n') || null,
+        ...(technologies.length ? { technologies: [...new Set(technologies)].slice(0, 25) } : {}),
+      });
+      i = Math.max(next, k, i + 1);
     }
 
     const currentDesignation = experiences[0]?.designation;
@@ -453,7 +602,9 @@ export class ResumeParserService {
       portfolioUrl,
       skills,
       experienceYears: yearsMatch ? Number(yearsMatch[1]) : undefined,
-      summary: lines.slice(0, 4).join(' ').slice(0, 500) || undefined,
+      summary,
+      ...(certifications.length ? { certifications } : {}),
+      ...(achievements.length ? { achievements } : {}),
       educations,
       experiences,
       projects,

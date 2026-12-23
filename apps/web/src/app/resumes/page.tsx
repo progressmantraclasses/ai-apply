@@ -38,6 +38,7 @@ function ResumesManager() {
     onSuccess: (created) => {
       setError(null);
       setSelectedResume(created);
+      queryClient.setQueryData<ResumeDto[]>(['resumes'], (prev = []) => [created, ...prev.filter((r) => r.id !== created.id)]);
       void queryClient.invalidateQueries({ queryKey: ['resumes'] });
     },
     onError: (err) => {
@@ -71,6 +72,7 @@ function ResumesManager() {
     onSuccess: (created) => {
       setError(null);
       setSelectedResume(created);
+      queryClient.setQueryData<ResumeDto[]>(['resumes'], (prev = []) => [created, ...prev.filter((r) => r.id !== created.id)]);
       void queryClient.invalidateQueries({ queryKey: ['resumes'] });
     },
     onError: (err) => setError(err instanceof Error ? err.message : 'Could not generate resume'),

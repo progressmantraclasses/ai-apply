@@ -18,13 +18,26 @@ import type {
 } from '@applypilot/shared-types';
 import {
   API_BASE,
+  ApiError,
   clearTokens,
   extensionApi,
   extensionFetchRaw,
   getTokens,
   logoutSession,
+  readCachedWorkspace,
   saveTokens,
+  tokenUserId,
+  type Workspace,
+  writeCachedWorkspace,
 } from '../lib/api';
+import {
+  injectContentScript,
+  openApplicationForm,
+  readyWithin,
+  waitForNextStep,
+  waitForTabLoad,
+  withTimeout,
+} from '../lib/wait';
 import { linkedInCall, linkedInTabId } from './linkedin-bridge';
 import { OutreachScreen, type ChatInfo, type ComposeOutcome } from './OutreachScreen';
 
@@ -50,6 +63,17 @@ interface InspectResponse {
   formSchema?: FormSchema;
 }
 
+/** Read while React is still starting, so the first paint can already show the workspace. */
+const cachedWorkspaceAtStart = readCachedWorkspace();
+
+/** How old the workspace may get before the panel refreshes it when the person comes back to it. */
+const WORKSPACE_STALE_MS = 60_000;
+
+const keepOrDefault = <T extends { id: string; isDefault: boolean }>(currentId: string, list: T[]): string =>
+  list.some((x) => x.id === currentId) ? currentId : ((list.find((x) => x.isDefault) ?? list[0])?.id ?? '');
+
+const isAuthError = (err: unknown) => err instanceof ApiError && (err.status === 401 || err.status === 403);
+
 export function App() {
   const [screen, setScreen] = useState<Screen>('LOGIN');
   const [user, setUser] = useState<UserSummary | null>(null);
@@ -69,6 +93,8 @@ export function App() {
   const [otpDevHint, setOtpDevHint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The job is on screen but still being saved to the account. */
+  const [savingJob, setSavingJob] = useState(false);
 
   const [inspected, setInspected] = useState<InspectResponse | null>(null);
   const [savedJob, setSavedJob] = useState<JobDto | null>(null);
@@ -110,6 +136,11 @@ export function App() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const intentionalLogoutRef = useRef(false);
+  const workspaceLoadRef = useRef<{ promise: Promise<Workspace | null> | null; at: number }>({ promise: null, at: 0 });
+  const resumeFileRef = useRef<{ key: string; file: Promise<ResumeDto> } | null>(null);
+  const runRef = useRef<AbortController | null>(null);
+  /** Goes up when the account changes; an answer that was asked for before that is dropped. */
+  const sessionRef = useRef(0);
 
   const tryPullWebSession = async (): Promise<boolean> => {
     try {
@@ -122,26 +153,104 @@ export function App() {
     }
   };
 
-  const loadWorkspace = async () => {
-    const [me, profs, resList, quota, afQuota] = await Promise.all([
+  const applyWorkspace = (w: Workspace) => {
+    setUser(w.user);
+    if (w.settings) setSettings(w.settings);
+    if (w.tailorQuota) setTailorQuota(w.tailorQuota);
+    if (w.autofillQuota) setAutofillQuota(w.autofillQuota);
+    setProfiles(w.profiles);
+    setResumes(w.resumes);
+    setSelectedProfileId((id) => keepOrDefault(id, w.profiles));
+    setSelectedResumeId((id) => keepOrDefault(id, w.resumes));
+    // A background refresh must not pull the person away from the screen they are on.
+    setScreen((s) => (s === 'LOGIN' ? 'DASHBOARD' : s));
+  };
+
+  const fetchWorkspace = async (): Promise<Workspace | null> => {
+    const userId = tokenUserId((await getTokens()).accessToken);
+    // The quotas are decoration on two buttons, so they arrive on their own and never hold up the workspace.
+    const quota = extensionApi<TailorQuotaDto>('/resumes/tailor-quota').catch(() => null);
+    const afQuota = extensionApi<AutofillQuotaDto>('/ai/autofill-quota').catch(() => null);
+    const [me, profs, resList] = await Promise.all([
       extensionApi<UserSummary & { settings?: UserSettingsDto }>('/auth/me'),
       extensionApi<CandidateProfileDto[]>('/profiles'),
       extensionApi<ResumeDto[]>('/resumes'),
-      extensionApi<TailorQuotaDto>('/resumes/tailor-quota').catch(() => null),
-      extensionApi<AutofillQuotaDto>('/ai/autofill-quota').catch(() => null),
     ]);
-    setUser(me);
-    if (me.settings) setSettings(me.settings);
-    if (quota) setTailorQuota(quota);
-    if (afQuota) setAutofillQuota(afQuota);
-    setProfiles(profs);
-    setResumes(resList);
-    const defProfile = profs.find((p) => p.isDefault) ?? profs[0];
-    const defResume = resList.find((r) => r.isDefault) ?? resList[0];
-    if (defProfile) setSelectedProfileId(defProfile.id);
-    if (defResume) setSelectedResumeId(defResume.id);
-    setScreen('DASHBOARD');
+    const stillSignedIn = async () => tokenUserId((await getTokens()).accessToken) === userId;
+    // Signed out or switched account while loading: this answer belongs to someone else.
+    if (!(await stillSignedIn())) return null;
+    const workspace: Workspace = {
+      user: me,
+      settings: me.settings ?? null,
+      profiles: profs,
+      resumes: resList,
+      tailorQuota: null,
+      autofillQuota: null,
+    };
+    applyWorkspace(workspace);
+    void Promise.all([quota, afQuota]).then(async ([q, af]) => {
+      if (!(await stillSignedIn())) return;
+      if (q) setTailorQuota(q);
+      if (af) setAutofillQuota(af);
+    });
+    return workspace;
   };
+
+  /** Loads the workspace; calls that overlap share one load. */
+  const loadWorkspace = (): Promise<Workspace | null> => {
+    const load = workspaceLoadRef.current;
+    if (!load.promise) {
+      load.promise = fetchWorkspace()
+        .then((w) => {
+          load.at = Date.now();
+          return w;
+        })
+        .finally(() => {
+          load.promise = null;
+        });
+    }
+    return load.promise;
+  };
+
+  /** Drops everything that belongs to the signed-in person. */
+  const resetWorkspace = () => {
+    runRef.current?.abort();
+    sessionRef.current += 1;
+    setBusy(false);
+    setTailoring(false);
+    setSavingJob(false);
+    workspaceLoadRef.current = { promise: null, at: 0 };
+    resumeFileRef.current = null;
+    setUser(null);
+    setSettings(null);
+    setProfiles([]);
+    setResumes([]);
+    setSelectedProfileId('');
+    setSelectedResumeId('');
+    setInspected(null);
+    setSavedJob(null);
+    setMatchResult(null);
+    setTailoredResult(null);
+    setTailorQuota(null);
+    setAutofillQuota(null);
+    setTailorLimitHit(false);
+    setAutofillLimitHit(false);
+    setAnswers({});
+    setFillResult(null);
+    setChatMessages([]);
+    setAiAnswerResult(null);
+    setAiQuestion('');
+    setSubmissionMessage('');
+    setError(null);
+    setStatusLog('');
+    setScreen('LOGIN');
+  };
+
+  // Keep the cached copy in step with what is on screen (new tailored resume, quota used, ...).
+  useEffect(() => {
+    if (!user) return;
+    void writeCachedWorkspace({ user, settings, profiles, resumes, tailorQuota, autofillQuota });
+  }, [user, settings, profiles, resumes, tailorQuota, autofillQuota]);
 
   useEffect(() => {
     let mounted = true;
@@ -156,13 +265,25 @@ export function App() {
           if (mounted) setScreen('LOGIN');
           return;
         }
+        // Show the last known workspace at once, then replace it with fresh data below.
+        const cached = await cachedWorkspaceAtStart;
+        if (cached && mounted && cached.user.id === tokenUserId(accessToken)) {
+          applyWorkspace(cached);
+          setCheckingAuth(false);
+        }
         try {
           await loadWorkspace();
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
-          if (/failed to fetch|networkerror|err_connection/i.test(msg)) {
-            setError(`Cannot connect to ApplyJobs API (${API_BASE}). Please check your connection and try again.`);
-            if (mounted) setScreen('LOGIN');
+          if (!isAuthError(err)) {
+            // Offline, slow or failing server: the session may be fine, so keep it and say what happened.
+            if (mounted) {
+              setError(
+                /failed to fetch|networkerror|err_connection/i.test(msg)
+                  ? `Cannot connect to ApplyJobs API (${API_BASE}). Please check your connection and try again.`
+                  : msg || 'Could not load your workspace. Please try again.',
+              );
+            }
             return;
           }
           await clearTokens().catch(() => undefined);
@@ -182,15 +303,6 @@ export function App() {
       }
     })();
 
-    const jwtSub = (token?: unknown): string | null => {
-      if (typeof token !== 'string' || !token.includes('.')) return null;
-      try {
-        return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))?.sub ?? null;
-      } catch {
-        return null;
-      }
-    };
-
     const onStorageChange = (
       changes: Record<string, chrome.storage.StorageChange>,
       areaName: string,
@@ -199,13 +311,13 @@ export function App() {
       const next = changes.accessToken.newValue as string | undefined;
       const prev = changes.accessToken.oldValue as string | undefined;
       if (!next) {
-        setUser(null);
-        setScreen('LOGIN');
+        resetWorkspace();
         return;
       }
       // Auto-sign in (or switch account) when Web Google Sign-In writes fresh tokens;
       // ignore routine 15-minute accessToken refreshes for the same user.
-      if (!prev || jwtSub(next) !== jwtSub(prev)) {
+      if (!prev || tokenUserId(next) !== tokenUserId(prev)) {
+        if (prev) resetWorkspace();
         setError(null);
         setStatusLog('');
         void loadWorkspace().catch(() => undefined);
@@ -240,6 +352,17 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [screen, checkingAuth]);
+
+  // The side panel stays open for hours while profiles and resumes are edited on the web: refresh on return.
+  useEffect(() => {
+    if (!user) return;
+    const refresh = () => {
+      const { promise, at } = workspaceLoadRef.current;
+      if (!promise && Date.now() - at > WORKSPACE_STALE_MS) void loadWorkspace().catch(() => undefined);
+    };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [user?.id]);
 
   useEffect(() => {
     if (!profileMenuOpen) return;
@@ -398,6 +521,7 @@ export function App() {
       setError('Enter or paste a question from the tab');
       return;
     }
+    const session = sessionRef.current;
     setBusy(true);
     setError(null);
     setCopiedAnswer(false);
@@ -414,6 +538,7 @@ export function App() {
           method: 'POST',
           body: JSON.stringify({
             profileId: selectedProfileId,
+            resumeId: selectedResumeId || undefined,
             jobId: savedJob?.id,
             question: promptText,
             jobDescription:
@@ -424,6 +549,7 @@ export function App() {
           }),
         },
       );
+      if (session !== sessionRef.current) return;
       setAiAnswerResult(res);
       setChatMessages((prev) => [
         ...prev,
@@ -448,6 +574,7 @@ export function App() {
   };
 
   const inspectActiveTab = async () => {
+    const session = sessionRef.current;
     setError(null);
     setBusy(true);
     try {
@@ -465,12 +592,21 @@ export function App() {
       }
 
       const res = await sendTabMessage<InspectResponse>(tab.id, { type: 'INSPECT_PAGE' });
+      if (session !== sessionRef.current) return;
 
       setInspected(res);
       if (!res?.supported || !res.jobDetails) {
         setScreen('UNSUPPORTED');
         return;
       }
+
+      // Show what was read straight away; the buttons unlock once the job is stored.
+      setSavedJob(null);
+      setAnswers({}); // answers belong to the page they were written for
+      setTailoredResult(null);
+      setTailorLimitHit(false);
+      setSavingJob(true);
+      setScreen('JOB_DETECTED');
 
       // Normalize & store job in backend
       const safeJobPayload = {
@@ -490,11 +626,10 @@ export function App() {
         method: 'POST',
         body: JSON.stringify(safeJobPayload),
       });
+      if (session !== sessionRef.current) return;
       setSavedJob(job);
-      setTailoredResult(null);
-      setTailorLimitHit(false);
-      setScreen('JOB_DETECTED');
     } catch (err) {
+      setScreen((s) => (s === 'JOB_DETECTED' ? 'DASHBOARD' : s));
       const msg = err instanceof Error ? err.message : 'Failed to inspect current page';
       if (/cannot access contents of the page|manifest must request permission|cannot be scripted/i.test(msg)) {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
@@ -505,24 +640,28 @@ export function App() {
         setError(msg);
       }
     } finally {
+      setSavingJob(false);
       setBusy(false);
     }
   };
 
   const analyzeMatch = async () => {
     if (!savedJob || !selectedProfileId) return;
+    const session = sessionRef.current;
     setBusy(true);
     setError(null);
     try {
-      const match = await extensionApi<JobMatchDto>(`/matching/analyze/${savedJob.id}`, {
+      const match = await withProgress('Scoring this job against your profile…', extensionApi<JobMatchDto>(`/matching/analyze/${savedJob.id}`, {
         method: 'POST',
         body: JSON.stringify({ profileId: selectedProfileId }),
-      });
+      }));
+      if (session !== sessionRef.current) return;
       setMatchResult(match);
       setScreen('MATCH_DETAILS');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Match analysis failed');
     } finally {
+      setStatusLog('');
       setBusy(false);
     }
   };
@@ -536,43 +675,19 @@ export function App() {
     });
   }, []);
 
-  const waitForTabComplete = async (tabId: number): Promise<void> => {
-    // Allow brief window for Chrome to transition tab status to 'loading' on anchor/script navigation
-    await new Promise((r) => setTimeout(r, 250));
-    const deadline = Date.now() + 7000;
-    while (Date.now() < deadline) {
-      const info = await chrome.tabs.get(tabId).catch(() => null);
-      if (info?.status === 'complete') break;
-      await new Promise((r) => setTimeout(r, 200));
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  };
-
-  const injectTopFrameContentScript = async (tabId: number): Promise<void> => {
-    const manifest = chrome.runtime.getManifest();
-    const scriptFile = manifest.content_scripts?.[0]?.js?.[0] || 'content.js';
-    await chrome.scripting.executeScript({
-      target: { tabId, frameIds: [0] },
-      files: [scriptFile],
-    });
-  };
-
-  const rawSendTopFrame = async <T,>(tabId: number, payload: unknown): Promise<T> => {
-    const timer = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Page response timed out. Refresh the tab and try again.')), 45000),
-    );
-    return Promise.race([
+  const rawSendTopFrame = <T,>(tabId: number, payload: { type: string }): Promise<T> =>
+    withTimeout(
       chrome.tabs.sendMessage(tabId, payload, { frameId: 0 }) as Promise<T>,
-      timer,
-    ]);
-  };
+      payload.type === 'AUTOFILL_PAGE' ? 120_000 : 45_000,
+      'Page response timed out. Refresh the tab and try again.',
+    );
 
-  const sendTabMessage = async <T,>(tabId: number, payload: unknown): Promise<T> => {
+  const sendTabMessage = async <T,>(tabId: number, payload: { type: string; [key: string]: unknown }): Promise<T> => {
     try {
       const res = await rawSendTopFrame<T & { navigated?: boolean }>(tabId, payload);
       if (res && typeof res === 'object' && res.navigated) {
-        await waitForTabComplete(tabId);
-        await injectTopFrameContentScript(tabId);
+        await waitForTabLoad(tabId, 7000);
+        await injectContentScript(tabId);
         return await rawSendTopFrame<T>(tabId, payload);
       }
       return res;
@@ -583,85 +698,69 @@ export function App() {
           msg,
         )
       ) {
-        await waitForTabComplete(tabId);
-        await injectTopFrameContentScript(tabId);
+        // Injection waits for the document itself, so there is nothing else to wait for here.
+        await injectContentScript(tabId);
         return await rawSendTopFrame<T>(tabId, payload);
       }
       throw err;
     }
   };
 
-  const fetchResumePayload = async (selectedResume: ResumeDto | null): Promise<ResumeDto | null> => {
-    if (!selectedResume) return null;
-    try {
-      const fileRes = await extensionFetchRaw(`/resumes/${selectedResume.id}/file`);
-      if (fileRes.ok) {
-        const buf = await fileRes.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        const parts: string[] = [];
-        const chunkSize = 0x8000;
-        for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-          parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
-        }
-        return { ...selectedResume, fileBase64: btoa(parts.join('')) };
-      }
-    } catch {
-      // Fallback gracefully
+  const downloadResumeFile = async (selectedResume: ResumeDto): Promise<ResumeDto> => {
+    const fileRes = await extensionFetchRaw(`/resumes/${selectedResume.id}/file`);
+    if (!fileRes.ok) throw new Error('Resume file unavailable');
+    const bytes = new Uint8Array(await fileRes.arrayBuffer());
+    const parts: string[] = [];
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+      parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
     }
-    return selectedResume;
+    return { ...selectedResume, fileBase64: btoa(parts.join('')) };
   };
 
-  const ensureFormOpenAndReady = async (tabId: number, platform?: string): Promise<void> => {
-    const initial = await sendTabMessage<{ ready: boolean; stepSignature?: string; error?: string }>(tabId, {
-      type: 'GET_FORM_STATUS',
-      platform,
-    });
-    if (initial?.stepSignature === 'auth-required' && initial.error) {
-      throw new Error(initial.error);
+  /** The resume with its file attached. The last file is kept, so filling again does not download it again. */
+  const fetchResumePayload = (selectedResume: ResumeDto | null): Promise<ResumeDto | null> => {
+    if (!selectedResume) return Promise.resolve(null);
+    const key = `${selectedResume.id}|${selectedResume.updatedAt}`;
+    if (resumeFileRef.current?.key !== key) {
+      const file = downloadResumeFile(selectedResume);
+      const entry = { key, file };
+      resumeFileRef.current = entry;
+      file.catch(() => {
+        if (resumeFileRef.current === entry) resumeFileRef.current = null;
+      });
     }
-    if (initial?.ready) return;
+    // Without the file the form is still filled; the person attaches the resume by hand.
+    return resumeFileRef.current!.file.catch(() => selectedResume);
+  };
 
-    setStatusLog('Opening application form (Apply / Easy Apply)...');
-    const trigger = await sendTabMessage<{ triggered: boolean; error?: string }>(tabId, {
-      type: 'TRIGGER_APPLY',
+  const ensureFormOpenAndReady = async (tabId: number, platform?: ATSPlatform, signal?: AbortSignal): Promise<void> => {
+    const res = await openApplicationForm(tabId, {
       platform,
+      signal,
+      trigger: () => sendTabMessage<{ triggered: boolean; error?: string }>(tabId, { type: 'TRIGGER_APPLY', platform }),
+      onStage: (stage) =>
+        setStatusLog(
+          stage === 'choice'
+            ? 'Selecting Apply Manually on Workday...'
+            : 'Opening application form (Apply / Easy Apply)...',
+        ),
     });
-    if (!trigger?.triggered) {
-      if (trigger?.error) throw new Error(trigger.error);
-      return;
-    }
+    if (!res.ready && res.error) throw new Error(res.error);
+  };
 
-    let clickedSecondaryChoice = false;
-    const deadline = Date.now() + 8000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 300));
-      const info = await chrome.tabs.get(tabId).catch(() => null);
-      if (info?.status === 'loading') {
-        await waitForTabComplete(tabId);
-      }
-      try {
-        const status = await sendTabMessage<{ ready: boolean; stepSignature?: string; error?: string }>(tabId, {
-          type: 'GET_FORM_STATUS',
-          platform,
-        });
-        if (status?.stepSignature === 'auth-required' && status.error) {
-          throw new Error(status.error);
-        }
-        if (status?.ready) {
-          await new Promise((r) => setTimeout(r, 350));
-          return;
-        }
-        if (status?.stepSignature === 'apply-choice-open' && !clickedSecondaryChoice) {
-          clickedSecondaryChoice = true;
-          setStatusLog('Selecting Apply Manually on Workday...');
-          await sendTabMessage(tabId, { type: 'TRIGGER_APPLY', platform });
-        }
-      } catch (pollErr) {
-        if (pollErr instanceof Error && /sign in/i.test(pollErr.message)) {
-          throw pollErr;
-        }
-        // Tab still transitioning; keep polling until timeout
-      }
+  /** Runs a slow server call with a status line that counts the seconds, so a wait never looks like a freeze. */
+  const withProgress = async <T,>(label: string, work: Promise<T>): Promise<T> => {
+    const startedAt = Date.now();
+    setStatusLog(label);
+    const id = window.setInterval(
+      () => setStatusLog(`${label} ${Math.round((Date.now() - startedAt) / 1000)}s`),
+      1000,
+    );
+    try {
+      return await work;
+    } finally {
+      window.clearInterval(id);
     }
   };
 
@@ -669,15 +768,19 @@ export function App() {
     seedAnswers: Record<string, string> = answers,
     ensureOpen = false,
     overrideResumeId?: string,
+    signal?: AbortSignal,
+    /** Runs alongside the AI call. With it, a failed AI call is returned as `aiError` instead of thrown. */
+    whileMapping?: (schema: FormSchema) => Promise<void>,
   ): Promise<{
     schema: FormSchema;
     mappedAnswers: Record<string, string>;
+    aiError?: string;
   }> => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('No active tab');
 
     if (ensureOpen) {
-      await ensureFormOpenAndReady(tab.id, inspected?.platform);
+      await ensureFormOpenAndReady(tab.id, inspected?.platform, signal);
     }
 
     setStatusLog('Inspecting form fields & dropdown options...');
@@ -701,14 +804,18 @@ export function App() {
 
     const nextAnswers = { ...seedAnswers };
     if (targetFields.length > 0) {
-      setStatusLog(`AI analyzing ${targetFields.length} fields & screen options...`);
-      const res = await extensionApi<{
+      const sidePass = whileMapping?.(schema) ?? Promise.resolve();
+      const label = whileMapping
+        ? `Filling your saved details, AI answering ${targetFields.length} fields...`
+        : `AI analyzing ${targetFields.length} fields & screen options...`;
+      const aiCall = withProgress(label, extensionApi<{
         mappedValues: Record<string, string>;
         missingFields: string[];
         provider: string;
         model: string;
       }>('/ai/fill-form', {
         method: 'POST',
+        signal,
         body: JSON.stringify({
           profileId: selectedProfileId,
           resumeId: overrideResumeId || selectedResumeId || undefined,
@@ -719,7 +826,15 @@ export function App() {
           companyName: deepInspect?.jobDetails?.companyName || inspected?.jobDetails?.companyName,
           jobDescription: deepInspect?.jobDetails?.description || inspected?.jobDetails?.description,
         }),
-      });
+      }));
+      // Both must be over before anything else touches the page, whichever one fails.
+      const [ai, side] = await Promise.allSettled([aiCall, sidePass]);
+      if (side.status === 'rejected') throw side.reason;
+      if (ai.status === 'rejected') {
+        if (!whileMapping || signal?.aborted) throw ai.reason;
+        return { schema, mappedAnswers: nextAnswers, aiError: ai.reason instanceof Error ? ai.reason.message : 'AI is unavailable' };
+      }
+      const res = ai.value;
       Object.assign(nextAnswers, res.mappedValues ?? {});
       setAnswers(nextAnswers);
       setAiProviderUsed(`${res.provider} (${res.model})`);
@@ -728,18 +843,49 @@ export function App() {
     return { schema, mappedAnswers: nextAnswers };
   };
 
+  /** If a refresh is running (popup just opened from its cached copy), fill from its result, not the older copy. */
+  const latestWorkspace = async (): Promise<Pick<Workspace, 'profiles' | 'resumes'>> => {
+    const loading = workspaceLoadRef.current.promise;
+    const fresh = loading ? await withTimeout(loading, 3000, 'slow').catch(() => null) : null;
+    return fresh ?? { profiles, resumes };
+  };
+
   const runEndToEndAutoFill = async (resumeOverride?: ResumeDto | null) => {
-    const profile = profiles.find((p) => p.id === selectedProfileId);
+    const run = new AbortController();
+    runRef.current = run;
+    const { signal } = run;
+    setBusy(true);
+    setError(null);
+    const latest = await latestWorkspace();
+    const profile = latest.profiles.find((p) => p.id === selectedProfileId);
     const selectedResume =
       (resumeOverride && typeof resumeOverride === 'object' && 'id' in resumeOverride
         ? resumeOverride
-        : resumes.find((r) => r.id === selectedResumeId)) ?? null;
+        : latest.resumes.find((r) => r.id === selectedResumeId)) ?? null;
     if (!profile) {
       setError('Select a candidate profile first');
+      setBusy(false);
       return;
     }
-    setBusy(true);
-    setError(null);
+    // Downloads alongside the checks and AI mapping below; it is only needed when the form is filled.
+    const resumePayloadPromise = fetchResumePayload(selectedResume);
+    // One free autofill is used per job, however many steps and passes it takes, and also when it is cut short.
+    let filledSoFar = 0;
+    let usageRecorded = false;
+    const recordUsage = () => {
+      if (usageRecorded || !savedJob?.id || filledSoFar === 0) return;
+      usageRecorded = true;
+      void extensionApi<AutofillQuotaDto>('/ai/autofill/record', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId: savedJob.id,
+          platform: inspected?.platform ?? 'UNKNOWN',
+          filledCount: filledSoFar,
+        }),
+      })
+        .then((q) => setAutofillQuota(q))
+        .catch(() => undefined);
+    };
     try {
       // Gate free autofills server-side before opening/filling a new job (Pro/Max or BYOK = unlimited).
       if (savedJob?.id) {
@@ -752,10 +898,13 @@ export function App() {
           setAutofillLimitHit(false);
         } catch (qErr) {
           const msg = qErr instanceof Error ? qErr.message : 'Free autofill limit reached.';
-          setAutofillLimitHit(true);
-          extensionApi<AutofillQuotaDto>(`/ai/autofill-quota?jobId=${encodeURIComponent(savedJob.id)}`)
-            .then((q) => setAutofillQuota(q))
-            .catch(() => undefined);
+          // A timeout, a dropped connection or a server fault is not "limit reached".
+          if (qErr instanceof ApiError && qErr.status < 500 && ![401, 408].includes(qErr.status)) {
+            setAutofillLimitHit(true);
+            extensionApi<AutofillQuotaDto>(`/ai/autofill-quota?jobId=${encodeURIComponent(savedJob.id)}`)
+              .then((q) => setAutofillQuota(q))
+              .catch(() => undefined);
+          }
           setError(msg);
           setStatusLog('');
           setBusy(false);
@@ -763,20 +912,35 @@ export function App() {
         }
       }
 
-      const resumePayload = await fetchResumePayload(selectedResume);
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab?.id) throw new Error('No active tab');
+      const tabId = tab.id;
 
       let combinedFill: FillResult | null = null;
       let rollingAnswers = { ...answers };
       const maxSteps = 8;
 
       for (let step = 1; step <= maxSteps; step++) {
-        const { schema, mappedAnswers } = await readScreenAndMapAllFields(
+        const { schema, mappedAnswers, aiError } = await readScreenAndMapAllFields(
           rollingAnswers,
           step === 1,
           selectedResume?.id,
+          signal,
+          // Saved details go in at once, while the AI works on the rest. The full pass below keeps what is filled.
+          async (screen) => {
+            if (screen.hasCaptcha) return;
+            const res = await sendTabMessage<{ fillResult?: FillResult }>(tabId, {
+              type: 'AUTOFILL_PAGE',
+              profile,
+              resume: await readyWithin(resumePayloadPromise, 150),
+              // Answers the person already reviewed belong to the first screen and win over saved data.
+              answers: step === 1 ? answers : {},
+              savedOnly: true,
+            }).catch(() => null);
+            if (!combinedFill) filledSoFar = res?.fillResult?.filledCount ?? 0;
+          },
         );
+        signal.throwIfAborted();
         rollingAnswers = mappedAnswers;
 
         if (schema.hasCaptcha) {
@@ -800,19 +964,15 @@ export function App() {
           throw new Error('No active form or Easy Apply modal found on this page. Click Apply/Easy Apply first.');
         }
 
-        const beforeStatus = await sendTabMessage<{ stepSignature: string; atFinalReview?: boolean }>(tab.id, {
-          type: 'GET_FORM_STATUS',
-          platform: inspected?.platform,
-        });
-
         if (schema.fields.length > 0) {
           setStatusLog(`Step ${step}: filling fields, radios, dropdowns & resume...`);
           const res = await sendTabMessage<{ fillResult?: FillResult; error?: string }>(tab.id, {
             type: 'AUTOFILL_PAGE',
             profile,
-            resume: resumePayload,
+            resume: await resumePayloadPromise,
             answers: rollingAnswers,
           });
+          signal.throwIfAborted();
           if (res.error) throw new Error(res.error);
           if (res.fillResult) {
             if (!combinedFill) {
@@ -829,8 +989,20 @@ export function App() {
               combinedFill.missingFields.push(...res.fillResult.missingFields);
               combinedFill.warnings.push(...res.fillResult.warnings);
             }
+            filledSoFar = combinedFill.filledCount;
           }
         }
+
+        if (aiError) {
+          combinedFill?.warnings.push(`AI answers were not available (${aiError}). Only your saved details were filled.`);
+          break;
+        }
+
+        // Read after filling: an answer can reveal more fields, which must not look like a new step.
+        const beforeStatus = await sendTabMessage<{ stepSignature: string; atFinalReview?: boolean }>(tab.id, {
+          type: 'GET_FORM_STATUS',
+          platform: inspected?.platform,
+        });
 
         const nextTrigger = await sendTabMessage<{
           triggered: boolean;
@@ -849,41 +1021,11 @@ export function App() {
         }
 
         setStatusLog(`Step ${step}: saving & advancing to next screen...`);
-        let advanced = false;
-        let atFinalReview = false;
-        let stepError: string | undefined;
-        const stepDeadline = Date.now() + 6500;
-        while (Date.now() < stepDeadline) {
-          await new Promise((r) => setTimeout(r, 250));
-          const info = await chrome.tabs.get(tab.id).catch(() => null);
-          if (info?.status === 'loading') {
-            await waitForTabComplete(tab.id);
-          }
-          const afterStatus = await sendTabMessage<{
-            ready: boolean;
-            stepSignature: string;
-            atFinalReview?: boolean;
-            error?: string;
-          }>(tab.id, {
-            type: 'GET_FORM_STATUS',
-            platform: inspected?.platform,
-          }).catch(() => null);
-          if (!afterStatus) continue;
-          if (afterStatus.atFinalReview) {
-            advanced = true;
-            atFinalReview = true;
-            break;
-          }
-          if (afterStatus.ready && afterStatus.stepSignature !== beforeStatus?.stepSignature) {
-            await new Promise((r) => setTimeout(r, 450));
-            advanced = true;
-            break;
-          }
-          if (afterStatus.error) {
-            stepError = afterStatus.error;
-            break;
-          }
-        }
+        const { advanced, atFinalReview, error: stepError } = await waitForNextStep(tabId, {
+          platform: inspected?.platform,
+          previousSignature: beforeStatus?.stepSignature,
+          signal,
+        });
 
         if (atFinalReview) {
           if (combinedFill) {
@@ -900,18 +1042,7 @@ export function App() {
       }
 
       if (combinedFill && combinedFill.filledCount > 0) {
-        if (savedJob?.id) {
-          void extensionApi<AutofillQuotaDto>('/ai/autofill/record', {
-            method: 'POST',
-            body: JSON.stringify({
-              jobId: savedJob.id,
-              platform: inspected?.platform ?? 'UNKNOWN',
-              filledCount: combinedFill.filledCount,
-            }),
-          })
-            .then((q) => setAutofillQuota(q))
-            .catch(() => undefined);
-        }
+        recordUsage();
         void extensionApi('/jobs/record-extension-fill', {
           method: 'POST',
           body: JSON.stringify({
@@ -934,10 +1065,12 @@ export function App() {
       setStatusLog('');
       setScreen('REVIEW');
     } catch (err) {
+      recordUsage();
+      if (signal.aborted) return; // cancelled: the Cancel button already reset the screen
       setError(err instanceof Error ? err.message : 'End-to-end autofill failed');
       setStatusLog('');
     } finally {
-      setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   };
 
@@ -966,6 +1099,11 @@ export function App() {
     }
   };
 
+  /** This job already has a tailored resume, so pressing the button again asks for a new version of it. */
+  const alreadyTailored = Boolean(
+    savedJob && (tailoredResult || resumes.some((r) => r.kind === 'TAILORED' && r.jobId === savedJob.id)),
+  );
+
   const tailorResumeAndApply = async (autoApplyAfter = true) => {
     if (!savedJob?.id) {
       setError('Detect a job on this tab first.');
@@ -983,6 +1121,8 @@ export function App() {
       return;
     }
 
+    const run = new AbortController();
+    runRef.current = run;
     setBusy(true);
     setTailoring(true);
     setError(null);
@@ -993,12 +1133,12 @@ export function App() {
         setStatusLog('Parsing base resume before tailoring…');
         activeSource = await extensionApi<ResumeDto>(`/resumes/${activeSource.id}/parse`, {
           method: 'POST',
+          signal: run.signal,
         });
         setResumes((prev) => prev.map((r) => (r.id === activeSource.id ? activeSource : r)));
       }
 
-      setStatusLog(`Generating customized resume PDF for ${savedJob.companyName}…`);
-      const res = await extensionApi<{
+      const res = await withProgress(`Generating customized resume PDF for ${savedJob.companyName}…`, extensionApi<{
         resume: ResumeDto;
         changes: Array<{ section: string; label: string; before: string; after: string }>;
         rejected: string[];
@@ -1007,8 +1147,11 @@ export function App() {
         quota?: TailorQuotaDto;
       }>(`/resumes/${encodeURIComponent(activeSource.id)}/tailor`, {
         method: 'POST',
-        body: JSON.stringify({ jobId: savedJob.id }),
-      });
+        signal: run.signal,
+        // Without the flag the server may hand back the version it just saved.
+        body: JSON.stringify({ jobId: savedJob.id, ...(alreadyTailored ? { regenerate: true } : {}) }),
+      }));
+      run.signal.throwIfAborted();
 
       setResumes((prev) => [res.resume, ...prev.filter((r) => r.id !== res.resume.id)]);
       setSelectedResumeId(res.resume.id);
@@ -1018,6 +1161,7 @@ export function App() {
       setAiProviderUsed(`${res.provider} (${res.model})`);
       readyToApply = res.resume;
     } catch (err) {
+      if (run.signal.aborted) return;
       const msg = err instanceof Error ? err.message : 'Failed to generate customized resume';
       if (/daily free limit|daily limit|regenerations for this job|customized resumes/i.test(msg)) {
         setTailorLimitHit(true);
@@ -1044,17 +1188,21 @@ export function App() {
 
   const generateSuggestedAnswers = async () => {
     if (!inspected?.formSchema || !selectedProfileId) return;
+    const run = new AbortController();
+    runRef.current = run;
     setBusy(true);
     setError(null);
     try {
-      await readScreenAndMapAllFields(answers, true);
+      await readScreenAndMapAllFields(answers, true, undefined, run.signal);
+      run.signal.throwIfAborted();
       setStatusLog('');
       setScreen('AUTOFILL_ASSISTANT');
     } catch (err) {
+      if (run.signal.aborted) return;
       setError(err instanceof Error ? err.message : 'AI full-form mapping failed');
       setStatusLog('');
     } finally {
-      setBusy(false);
+      if (!run.signal.aborted) setBusy(false);
     }
   };
 
@@ -1068,8 +1216,10 @@ export function App() {
     setBusy(true);
     setError(null);
     try {
-      const resumePayload = await fetchResumePayload(selectedResume);
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const [resumePayload, [tab]] = await Promise.all([
+        fetchResumePayload(selectedResume),
+        chrome.tabs.query({ active: true, currentWindow: true }),
+      ]);
       if (!tab?.id) throw new Error('No active tab');
       const res = await sendTabMessage<{ fillResult?: FillResult; error?: string }>(tab.id, {
         type: 'AUTOFILL_PAGE',
@@ -1464,28 +1614,7 @@ export function App() {
                       setProfileMenuOpen(false);
                       intentionalLogoutRef.current = true;
                       await logoutSession();
-                      setUser(null);
-                      setSettings(null);
-                      setProfiles([]);
-                      setResumes([]);
-                      setSelectedProfileId('');
-                      setSelectedResumeId('');
-                      setInspected(null);
-                      setSavedJob(null);
-                      setMatchResult(null);
-                      setTailoredResult(null);
-                      setTailorQuota(null);
-                      setAutofillQuota(null);
-                      setTailorLimitHit(false);
-                      setAutofillLimitHit(false);
-                      setAnswers({});
-                      setFillResult(null);
-                      setChatMessages([]);
-                      setAiAnswerResult(null);
-                      setAiQuestion('');
-                      setError(null);
-                      setStatusLog('');
-                      setScreen('LOGIN');
+                      resetWorkspace();
                     }}
                   >
                     <span className="profile-dd-item-left">
@@ -1544,6 +1673,8 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
+                  runRef.current?.abort();
+                  setTailoring(false);
                   setBusy(false);
                   setStatusLog('');
                 }}
@@ -2125,7 +2256,9 @@ export function App() {
               <button className="btn block" onClick={() => void runEndToEndAutoFill()} disabled={busy}>
                 {busy && !tailoring ? <span className="spinner" /> : <Icon name="bolt" />}
                 {busy && !tailoring
-                  ? 'Reading & filling…'
+                  ? savingJob
+                    ? 'Saving job…'
+                    : 'Reading & filling…'
                   : tailoredResult?.resume.id === selectedResumeId
                     ? 'Auto-fill with tailored resume'
                     : autofillQuota && !autofillQuota.isUnlimited
@@ -2178,7 +2311,7 @@ export function App() {
                   <span>
                     {tailoring
                       ? 'Generating tailored resume…'
-                      : tailorQuota && !tailorQuota.isUnlimited && (tailorQuota.jobTailorCount ?? 0) > 0
+                      : alreadyTailored
                         ? 'Regenerate tailored resume'
                         : 'Tailor resume & apply'}
                   </span>

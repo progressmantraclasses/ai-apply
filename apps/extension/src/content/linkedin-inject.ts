@@ -3,7 +3,8 @@
  * content-script listener, no message-channel races). Exposes one global used by the next call.
  */
 import { readOpenChat } from './linkedin-chat';
-import { composeLinkedInMessage, sendLinkedInMessage } from './linkedin-compose';
+import { composeLinkedInMessage, peekComposeTarget, sendLinkedInMessage } from './linkedin-compose';
+import { extractOutreachContext } from './outreach-extract';
 
 import { composeGmailDraft } from './gmail-compose';
 
@@ -13,9 +14,10 @@ declare global {
     __apLinkedIn?: {
       version: number;
       readChat: (readMessages: boolean) => ReturnType<typeof readOpenChat>;
-      compose: (text: string) => ReturnType<typeof composeLinkedInMessage>;
+      compose: (text: string, onlyIf?: string) => ReturnType<typeof composeLinkedInMessage>;
       send: () => ReturnType<typeof sendLinkedInMessage>;
       selection: () => string;
+      page: () => ReturnType<typeof extractOutreachContext>;
     };
   }
 }
@@ -26,8 +28,9 @@ window.__apGmail = {
 
 window.__apLinkedIn = {
   version: Date.now(),
-  readChat: (readMessages) => readOpenChat(document, readMessages === true),
-  compose: (text) => composeLinkedInMessage(document, text),
+  readChat: (readMessages) => ({ ...readOpenChat(document, readMessages === true), compose: peekComposeTarget(document) }),
+  compose: (text, onlyIf) => composeLinkedInMessage(document, text, onlyIf),
   send: () => sendLinkedInMessage(document),
   selection: () => (window.getSelection()?.toString() || '').trim().slice(0, 6000),
+  page: () => extractOutreachContext(document, window.location),
 };

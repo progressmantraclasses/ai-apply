@@ -242,7 +242,8 @@ const NICE_HEADER = /(nice to have|good to have|preferred|bonus|plus|desirable|o
 
 /** Splits a JD into must-have vs nice-to-have skills by section headings and repetition. */
 export function extractJdKeywords(jd: string): JdKeywords {
-  const text = jd || '';
+  // "You will excel in..." is a verb, not the spreadsheet.
+  const text = (jd || '').replace(/\bexcel(?=\s+(?:in|at|as|within)\b)/g, 'succeed');
   const lines = text.split(/\r?\n/);
   let inNice = false;
   const niceChunks: string[] = [];

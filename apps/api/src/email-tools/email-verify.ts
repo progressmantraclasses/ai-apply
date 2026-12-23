@@ -174,29 +174,23 @@ export interface DomainAuthInfo {
 /** Checks SPF and DMARC TXT records to confirm an actively configured receiving/sending mail domain. */
 export async function resolveDomainAuth(domain: string): Promise<DomainAuthInfo> {
   if (typeof resolveTxt !== 'function') return { spf: null, dmarc: null, dmarcPolicy: null };
-  let spf: boolean | null = null;
-  let dmarc: boolean | null = null;
-  let dmarcPolicy: DomainAuthInfo['dmarcPolicy'] = null;
-  try {
-    const records = await resolveTxt(domain);
-    spf = records.some((chunks) => /\bv=spf1\b/i.test(chunks.join('')));
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    spf = code && ['ENODATA', 'ENOTFOUND', 'ENODOMAIN'].includes(code) ? false : null;
-  }
-  try {
-    const records = await resolveTxt(`_dmarc.${domain}`);
-    const hit = records.map((c) => c.join('')).find((txt) => /\bv=DMARC1\b/i.test(txt));
-    dmarc = Boolean(hit);
-    if (hit) {
-      const pm = hit.match(/\bp\s*=\s*(none|quarantine|reject)\b/i);
-      if (pm) dmarcPolicy = pm[1].toLowerCase() as 'none' | 'quarantine' | 'reject';
+  /** TXT records as strings, [] when the record does not exist, null when the lookup itself failed. */
+  const txt = async (host: string): Promise<string[] | null> => {
+    try {
+      return (await resolveTxt(host)).map((chunks) => chunks.join(''));
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      return code && ['ENODATA', 'ENOTFOUND', 'ENODOMAIN'].includes(code) ? [] : null;
     }
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    dmarc = code && ['ENODATA', 'ENOTFOUND', 'ENODOMAIN'].includes(code) ? false : null;
-  }
-  return { spf, dmarc, dmarcPolicy };
+  };
+  const [root, dmarcTxt] = await Promise.all([txt(domain), txt(`_dmarc.${domain}`)]);
+  const hit = dmarcTxt?.find((t) => /\bv=DMARC1\b/i.test(t));
+  const policy = hit?.match(/\bp\s*=\s*(none|quarantine|reject)\b/i)?.[1].toLowerCase() as DomainAuthInfo['dmarcPolicy'] | undefined;
+  return {
+    spf: root ? root.some((t) => /\bv=spf1\b/i.test(t)) : null,
+    dmarc: dmarcTxt ? Boolean(hit) : null,
+    dmarcPolicy: policy ?? null,
+  };
 }
 
 /** Chooses a clean FQDN for SMTP EHLO/MAIL FROM — never emits bare localhost.localdomain which servers distrust. */
@@ -288,6 +282,8 @@ export interface SmtpDetailedResult {
   blockReason?: SmtpBlockReason;
   code: number;
   text: string;
+  /** The TCP connection was never made (port 25 blocked, host down). */
+  unreachable?: boolean;
 }
 
 export function isPolicyRejection(reply: SmtpReply): boolean {
@@ -377,6 +373,8 @@ export interface SmtpProbeOptions {
   from: string;
   rcpts: string[];
   timeoutMs?: number;
+  /** Time allowed for the TCP connection alone. */
+  connectTimeoutMs?: number;
   starttls?: boolean;
 }
 
@@ -387,7 +385,13 @@ export interface SmtpProbeOptions {
 export async function smtpProbeDetailed(opts: SmtpProbeOptions): Promise<SmtpDetailedResult[]> {
   const timeoutMs = opts.timeoutMs ?? 8500;
   const rawSocket = connect({ host: opts.host, port: opts.port ?? 25 });
-  rawSocket.setTimeout(timeoutMs);
+  // A blocked port 25 never connects, so give up on that early; a connected server still gets the full time to answer.
+  let connected = false;
+  rawSocket.setTimeout(Math.min(timeoutMs, opts.connectTimeoutMs ?? 4000));
+  rawSocket.once('connect', () => {
+    connected = true;
+    rawSocket.setTimeout(timeoutMs);
+  });
   let client = new SmtpClient(rawSocket);
   const results: SmtpDetailedResult[] = [];
   try {
@@ -448,7 +452,7 @@ export async function smtpProbeDetailed(opts: SmtpProbeOptions): Promise<SmtpDet
     client.socket.destroy();
   }
   while (results.length < opts.rcpts.length) {
-    results.push({ outcome: 'unknown', policyRejected: false, code: 0, text: '' });
+    results.push({ outcome: 'unknown', policyRejected: false, code: 0, text: '', ...(connected ? {} : { unreachable: true }) });
   }
   return results;
 }

@@ -3,11 +3,13 @@
  * No customer counts, testimonials or invented performance numbers.
  */
 
+import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
+
 export interface Feature {
+  /** Key of the drawing in feature-art.tsx. */
+  id: string;
   title: string;
   body: string;
-  /** Where it lives in the product, shown as a small tag. */
-  where?: 'Web app' | 'Chrome extension' | 'Web app + extension';
 }
 
 export interface FeatureGroup {
@@ -20,155 +22,61 @@ export interface FeatureGroup {
 export const FEATURE_GROUPS: FeatureGroup[] = [
   {
     id: 'find',
-    title: 'Find the right roles',
-    intro: 'Company career pages, startup boards and links you paste, in one list.',
+    title: 'Find',
+    intro: 'Every opening in one list.',
     items: [
-      {
-        title: 'Discover jobs',
-        body: 'Paste a job link, or a company board on Greenhouse, Lever, Ashby, Workable or SmartRecruiters. ApplyJobs reads the role and keeps it in your list.',
-        where: 'Web app',
-      },
-      {
-        title: 'Startup and VC boards',
-        body: 'Search Wellfound, Y Combinator Work at a Startup, Himalayas, Entrepreneur First, and the job boards of Sequoia, a16z, Accel, Peak XV, Lightspeed and Techstars, plus RemoteOK and We Work Remotely. It searches in your own Chrome, keeps only listings that match your search, and stores them in your browser.',
-        where: 'Web app + extension',
-      },
-      {
-        title: 'Job board',
-        body: 'Roles posted directly by recruiters on ApplyJobs, each with the recruiter’s own application questions.',
-        where: 'Web app',
-      },
-      {
-        title: 'Match scores you can read',
-        body: 'Each job is scored on skills (55%), experience (20%), location (15%) and work-type preference (10%). You see which skills you have and which are missing.',
-        where: 'Web app',
-      },
+      { id: 'discover', title: 'Discover jobs', body: 'Paste a job link or a company board. The role is saved to your list.' },
+      { id: 'boards', title: 'Startup and VC boards', body: 'Search YC, Wellfound, a16z, Sequoia, Peak XV and more from your own Chrome.' },
+      { id: 'board', title: 'Job board', body: 'Roles that recruiters post directly on ApplyJobs.' },
+      { id: 'match', title: 'Match score', body: 'See which skills fit and which are missing, before you apply.' },
     ],
   },
   {
     id: 'prepare',
-    title: 'Get your resume and writing ready',
-    intro: 'One resume, reshaped for each job, using only what is true about you.',
+    title: 'Prepare',
+    intro: 'One resume, reshaped for each job.',
     items: [
-      {
-        title: 'Resume reader',
-        body: 'Upload a PDF or DOCX. AI pulls out your roles, dates, projects and skills, then checks the result against your resume text so nothing is invented.',
-        where: 'Web app',
-      },
-      {
-        title: 'Tailor for each job',
-        body: 'Rewrites your bullets with the job’s own keywords, only where they are true for you. Every change comes with a reason, and you see an ATS estimate before and after.',
-        where: 'Web app',
-      },
-      {
-        title: 'ATS score with the working shown',
-        body: 'Keyword match, title fit, sections, parseable format and content strength, each explained. It is an estimate: no ATS publishes its exact formula.',
-        where: 'Web app',
-      },
-      {
-        title: 'PDF and DOCX export',
-        body: 'Three ATS-safe templates (classic, compact, modern), fitted to one or two pages. Names with accents print correctly.',
-        where: 'Web app',
-      },
-      {
-        title: 'Cover letters',
-        body: 'A letter for one job at one company, full or short, in your voice. It names the company and role, and only uses your real experience. Edit it, then copy it or download PDF or DOCX.',
-        where: 'Web app',
-      },
-      {
-        title: 'Resume suggestions',
-        body: 'Gaps against a job, bullet ideas, and project ideas. Numbers are left as placeholders for you to fill with real results.',
-        where: 'Web app',
-      },
-      {
-        title: 'Your writing voice',
-        body: 'Pick a tone, add a short about-me, your signature, a few samples of your own writing and phrases you never use. Emails, letters and long answers follow it.',
-        where: 'Web app',
-      },
+      { id: 'reader', title: 'Resume reader', body: 'Upload a PDF or DOCX. Roles, skills and projects are picked out for you.' },
+      { id: 'tailor', title: 'Tailor for each job', body: 'Rewrites your bullets with the job’s keywords and gives a reason for each change.' },
+      { id: 'ats', title: 'ATS score', body: 'An estimate with the working shown: keywords, title, sections, format.' },
+      { id: 'export', title: 'PDF and DOCX export', body: 'Three ATS-safe templates, fitted to one or two pages.' },
+      { id: 'letter', title: 'Cover letters', body: 'Written for one job at one company, in your voice.' },
+      { id: 'suggest', title: 'Resume suggestions', body: 'Bullet and project ideas, with blanks for your real numbers.' },
+      { id: 'voice', title: 'Your writing voice', body: 'Set a tone, samples and words you never use. Drafts follow it.' },
     ],
   },
   {
     id: 'apply',
-    title: 'Fill the applications',
-    intro: 'Stop retyping the same details into every form.',
+    title: 'Apply',
+    intro: 'Forms filled, last click yours.',
     items: [
-      {
-        title: 'Autofill in Chrome',
-        body: 'The extension fills application forms on 1,000+ company career pages and job portals, including multi-step forms and resume upload, using the profile and resume you chose.',
-        where: 'Chrome extension',
-      },
-      {
-        title: 'Auto-apply queue',
-        body: 'Queue many jobs, choose a resume for each, and let the extension work through them in your browser while you do something else.',
-        where: 'Web app + extension',
-      },
-      {
-        title: 'Answers that match you',
-        body: 'Sponsorship, work authorization, relocation, salary and notice period come from details you set once, so Yes/No questions are never guessed. Open questions such as “Why this company?” are written from your real experience, at the length the question asks for.',
-        where: 'Web app + extension',
-      },
-      {
-        title: 'Answer bank',
-        body: 'Answers you approve are saved and used as a starting point the next time a similar question comes up.',
-        where: 'Web app',
-      },
-      {
-        title: 'Verification checks',
-        body: 'Simple image captchas are read by AI and typed in. For reCAPTCHA and similar checks, ApplyJobs fills everything else and waits for you.',
-        where: 'Chrome extension',
-      },
-      {
-        title: 'You press submit',
-        body: 'Forms are filled for your review. Automatic submit is limited to supported sites and only runs if you turn automation on.',
-        where: 'Chrome extension',
-      },
+      { id: 'autofill', title: 'Autofill in Chrome', body: 'Fills long, multi-step forms and attaches your resume.' },
+      { id: 'queue', title: 'Auto-apply queue', body: 'Line up many jobs and let the extension work through them.' },
+      { id: 'answers', title: 'Screening answers', body: 'Visa, salary and notice period come from you, never from a guess.' },
+      { id: 'bank', title: 'Answer bank', body: 'Approve an answer once and reuse it next time.' },
+      { id: 'captcha', title: 'Verification checks', body: 'Reads simple image captchas. For the rest, it waits for you.' },
+      { id: 'submit', title: 'You press submit', body: 'Auto-submit works only on supported sites, and only if you turn it on.' },
     ],
   },
   {
     id: 'reach',
-    title: 'Reach the people hiring',
-    intro: 'Messages that sound like you and mention things you have really done.',
+    title: 'Reach',
+    intro: 'Talk to the people hiring.',
     items: [
-      {
-        title: 'Recruiter outreach',
-        body: 'Write a LinkedIn note or message, or send an email from your own Gmail. Choose first message, referral, follow-up, thank-you or reply. Subject lines come in three options.',
-        where: 'Web app + extension',
-      },
-      {
-        title: 'Your own email templates',
-        body: 'Save your wording with {{company}} and {{role}} placeholders. ApplyJobs can fill in the names only, or improve the text, keep your structure and show exactly what it changed.',
-        where: 'Web app',
-      },
-      {
-        title: 'Email finder and checker',
-        body: 'Find recruiter emails from a company domain and check whether an address can receive mail, before you send.',
-        where: 'Web app',
-      },
+      { id: 'outreach', title: 'Recruiter outreach', body: 'LinkedIn notes, or emails from your own Gmail: first message, referral, follow-up.' },
+      { id: 'template', title: 'Email templates', body: 'Your wording. Names and roles are filled in, and edits are shown.' },
+      { id: 'email', title: 'Email finder and checker', body: 'Find recruiter emails and check that they can receive mail.' },
     ],
   },
   {
     id: 'track',
-    title: 'Keep track',
-    intro: 'See where every application stands.',
+    title: 'Track',
+    intro: 'Know where everything stands.',
     items: [
-      {
-        title: 'Dashboard',
-        body: 'Jobs discovered, matched, applied, interviews and offers, with your latest activity.',
-        where: 'Web app',
-      },
-      {
-        title: 'Applications',
-        body: 'Status, the answers you gave and a timeline for each application, so a follow-up never starts from zero.',
-        where: 'Web app',
-      },
+      { id: 'dashboard', title: 'Dashboard', body: 'Discovered, matched, applied, interviews and offers at a glance.' },
+      { id: 'applications', title: 'Applications', body: 'Status, answers and a timeline for every application.' },
     ],
   },
-];
-
-export const RECRUITER_POINTS: string[] = [
-  'Post roles to the ApplyJobs job board',
-  'Add your own application questions',
-  'Accounts need a company email, not a personal one',
 ];
 
 /** Sites the autofill extension is set up for (names from the product's adapter list). */
@@ -205,21 +113,6 @@ export const STEPS: Array<{ title: string; body: string }> = [
   { title: 'Review and submit', body: 'Check what was filled, finish any verification check, and press submit yourself.' },
 ];
 
-export const PRINCIPLES: Array<{ title: string; body: string }> = [
-  {
-    title: 'It only writes what is true about you.',
-    body: 'Every email, letter and answer is checked against your profile and resume. Numbers, tools, employers and claims it cannot find there are removed, or left for you.',
-  },
-  {
-    title: 'You press submit.',
-    body: 'Forms are filled for review. When a site asks for a verification check ApplyJobs cannot pass, it stops and tells you.',
-  },
-  {
-    title: 'Your browser, your keys.',
-    body: 'It works in your own signed-in Chrome, so it never needs your job-site passwords. Add your own Gemini, Groq, NVIDIA or OpenAI-compatible key if you want; keys are stored encrypted. Startup-board results stay in your browser.',
-  },
-];
-
 export const FAQ: Array<{ q: string; a: string }> = [
   {
     q: 'Will it submit applications without me?',
@@ -247,20 +140,12 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'What does the free plan include?',
-    a: 'Free accounts can tailor 5 resumes a day and run 10 email checks a day. Pro and Max remove those limits, and the paid plans add more, such as multi-step apply engines.',
+    a: `Free accounts get 5 autofills (unlimited with your own AI key), ${FREE_DAILY_TAILOR_LIMIT} tailored resume job and ${FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day. Pro and Max remove the daily limits.`,
   },
   {
     q: 'Which browser do I need?',
     a: 'The extension is built for Google Chrome. The web app runs in any modern browser.',
   },
-];
-
-/** Facts that are true of the product today (counts come from the product's own lists). */
-export const FACTS: Array<{ value: string; label: string }> = [
-  { value: '1000+', label: 'company career pages & job portals the extension can fill' },
-  { value: '12+', label: 'startup and VC job boards you can search in Chrome' },
-  { value: '100+', label: 'application fields, dropdowns & screening rules mapped' },
-  { value: '100+', label: 'ATS keyword checks, bullet ideas & tailored outputs supported' },
 ];
 
 /**
@@ -279,11 +164,3 @@ export const FREE_FEATURES: Array<{ text: string; limit?: boolean }> = [
   { text: 'Application tracker and dashboard' },
   { text: 'Bring your own Gemini, Groq, NVIDIA or OpenAI-compatible key' },
 ];
-
-export const FEATURE_INDEX_LABELS: Record<string, string> = {
-  find: 'Find roles',
-  prepare: 'Resume and writing',
-  apply: 'Fill applications',
-  reach: 'Reach recruiters',
-  track: 'Track',
-};

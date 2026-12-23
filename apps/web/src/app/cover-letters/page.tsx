@@ -68,6 +68,8 @@ function CoverLettersContent() {
       }),
     onSuccess: (letter) => {
       setError(null);
+      // Show the letter from the reply itself instead of waiting for the list to load again.
+      queryClient.setQueryData<CoverLetter[]>(['cover-letters'], (prev = []) => [letter, ...prev.filter((l) => l.id !== letter.id)]);
       setActiveId(letter.id);
       setDraft(letter.text);
       void queryClient.invalidateQueries({ queryKey: ['cover-letters'] });

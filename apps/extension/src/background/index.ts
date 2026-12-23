@@ -10,7 +10,18 @@ import type {
   UserSettingsDto,
   UserSummary,
 } from '@applypilot/shared-types';
-import { extensionApi, extensionFetchRaw, getTokens, saveTokens } from '../lib/api';
+import { extensionApi, extensionFetchRaw, getTokens, saveTokens, tokenUserId } from '../lib/api';
+import {
+  delay,
+  injectContentScript,
+  keepWorkerAlive,
+  openApplicationForm,
+  readyWithin,
+  waitForContentReady,
+  waitForNextStep,
+  waitForTabLoad,
+  withTimeout,
+} from '../lib/wait';
 import {
   DISCOVERY_PLATFORMS,
   type DiscoveryRequest,
@@ -143,7 +154,7 @@ async function tryPullWebSession(): Promise<{ synced: boolean }> {
   const sorted = [...webTabs].sort((a, b) => Number(b.active) - Number(a.active));
 
   for (const tab of sorted) {
-    if (!tab.id || !tab.url) continue;
+    if (!tab.id || !tab.url || tab.discarded) continue;
     let tabOrigin = '';
     try {
       tabOrigin = new URL(tab.url).origin;
@@ -152,28 +163,19 @@ async function tryPullWebSession(): Promise<{ synced: boolean }> {
     }
     if (!allowedOrigins.has(tabOrigin)) continue;
 
-    const msgTokens = await new Promise<{ accessToken?: string | null; refreshToken?: string | null } | null>(
-      (resolve) => {
-        try {
-          chrome.tabs.sendMessage(tab.id!, { type: 'PULL_WEB_TOKENS' }, (resp) => {
-            if (chrome.runtime.lastError || !resp) {
-              resolve(null);
-            } else {
-              resolve(resp as { accessToken?: string | null; refreshToken?: string | null });
-            }
-          });
-        } catch {
-          resolve(null);
-        }
-      },
-    );
+    // A frozen tab never answers: do not let it hold up the sign-in screen.
+    const msgTokens = (await withTimeout(
+      chrome.tabs.sendMessage(tab.id, { type: 'PULL_WEB_TOKENS' }),
+      1000,
+      'Web tab did not answer',
+    ).catch(() => null)) as { accessToken?: string | null; refreshToken?: string | null } | null | undefined;
 
     let accessToken = msgTokens?.accessToken ?? null;
     let refreshToken = msgTokens?.refreshToken ?? null;
 
     if (!accessToken || !refreshToken) {
-      const injected = await chrome.scripting
-        .executeScript({
+      const injected = await withTimeout(
+        chrome.scripting.executeScript({
           target: { tabId: tab.id },
           func: (expectedOrigin: string) => {
             try {
@@ -187,8 +189,10 @@ async function tryPullWebSession(): Promise<{ synced: boolean }> {
             }
           },
           args: [tabOrigin],
-        })
-        .catch(() => null);
+        }),
+        1500,
+        'Web tab did not answer',
+      ).catch(() => null);
       const res = injected?.[0]?.result as { accessToken?: string | null; refreshToken?: string | null } | undefined;
       accessToken = res?.accessToken ?? null;
       refreshToken = res?.refreshToken ?? null;
@@ -200,6 +204,14 @@ async function tryPullWebSession(): Promise<{ synced: boolean }> {
     }
   }
   return { synced: false };
+}
+
+/** The live batch, or the last saved one after a service-worker restart (which ended any run in progress). */
+async function currentBatchState(): Promise<BatchState> {
+  if (batchState.startedAt) return batchState;
+  const stored = await chrome.storage.local.get('applypilotBatchState').catch(() => null);
+  const saved = stored?.applypilotBatchState as BatchState | undefined;
+  return saved ? { ...saved, running: false } : batchState;
 }
 
 async function persistAndBroadcastBatch() {
@@ -252,51 +264,13 @@ async function fetchResumePayload(resume: ResumeDto | null): Promise<ResumeDto |
   return resume;
 }
 
-async function waitForTabComplete(tabId: number, timeoutMs = 20000): Promise<void> {
-  const existing = await chrome.tabs.get(tabId).catch(() => null);
-  if (existing?.status === 'complete') {
-    await new Promise((r) => setTimeout(r, 1100));
-    return;
-  }
-
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      chrome.tabs.onUpdated.removeListener(onUpdated);
-      resolve();
-    }, timeoutMs);
-
-    const onUpdated = (updatedTabId: number, info: chrome.tabs.TabChangeInfo) => {
-      if (updatedTabId === tabId && info.status === 'complete') {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(onUpdated);
-        resolve();
-      }
-    };
-    chrome.tabs.onUpdated.addListener(onUpdated);
-  });
-
-  await new Promise((r) => setTimeout(r, 1200));
-}
-
-async function injectContentScript(tabId: number): Promise<void> {
-  const manifest = chrome.runtime.getManifest();
-  const scriptFile = manifest.content_scripts?.[0]?.js?.[0] || 'dist/content.js';
-  await chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
-    files: [scriptFile],
-  });
-}
-
 async function sendToTab<T>(tabId: number, payload: unknown, timeoutMs = 45000): Promise<T> {
-  const callOnce = () => {
-    const timer = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Tab response timed out')), timeoutMs),
-    );
-    return Promise.race([
+  const callOnce = () =>
+    withTimeout(
       chrome.tabs.sendMessage(tabId, payload, { frameId: 0 }) as Promise<T>,
-      timer,
-    ]);
-  };
+      timeoutMs,
+      'Tab response timed out',
+    );
 
   try {
     return await callOnce();
@@ -304,63 +278,10 @@ async function sendToTab<T>(tabId: number, payload: unknown, timeoutMs = 45000):
     const msg = err instanceof Error ? err.message : String(err);
     if (/receiving end does not exist|could not establish connection|message port closed/i.test(msg)) {
       await injectContentScript(tabId);
-      await new Promise((r) => setTimeout(r, 300));
       return await callOnce();
     }
     throw err;
   }
-}
-
-async function ensureFormOpen(
-  tabId: number,
-  platform?: ATSPlatform,
-): Promise<{ ready: boolean; authRequired?: boolean; error?: string }> {
-  const initial = await sendToTab<{ ready: boolean; stepSignature?: string; error?: string }>(tabId, {
-    type: 'GET_FORM_STATUS',
-    platform,
-  }).catch((): { ready: boolean; stepSignature?: string; error?: string } => ({ ready: false }));
-
-  if (initial?.stepSignature === 'auth-required' && initial.error) {
-    return { ready: false, authRequired: true, error: initial.error };
-  }
-  if (initial?.ready) return { ready: true };
-
-  const trigger = await sendToTab<{ triggered: boolean; error?: string }>(tabId, {
-    type: 'TRIGGER_APPLY',
-    platform,
-  }).catch((): { triggered: boolean; error?: string } => ({ triggered: false }));
-
-  if (!trigger?.triggered) {
-    return { ready: false, error: trigger?.error };
-  }
-
-  let clickedSecondaryChoice = false;
-  const deadline = Date.now() + 8000;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 350));
-    const info = await chrome.tabs.get(tabId).catch(() => null);
-    if (info?.status === 'loading') {
-      await waitForTabComplete(tabId, 12000);
-    }
-    const status = await sendToTab<{ ready: boolean; stepSignature?: string; error?: string }>(tabId, {
-      type: 'GET_FORM_STATUS',
-      platform,
-    }).catch(() => null);
-    if (!status) continue;
-    if (status.stepSignature === 'auth-required' && status.error) {
-      return { ready: false, authRequired: true, error: status.error };
-    }
-    if (status.ready) {
-      await new Promise((r) => setTimeout(r, 400));
-      return { ready: true };
-    }
-    if (status.stepSignature === 'apply-choice-open' && !clickedSecondaryChoice) {
-      clickedSecondaryChoice = true;
-      await sendToTab(tabId, { type: 'TRIGGER_APPLY', platform }).catch(() => undefined);
-    }
-  }
-
-  return { ready: false };
 }
 
 async function processSingleQueueItem(
@@ -474,7 +395,8 @@ async function processSingleQueueItem(
     return;
   }
 
-  const resumePayload = await fetchResumePayload(prepared.resume);
+  // The file downloads while the page opens; it is only needed once the form is ready to fill.
+  const resumePayloadPromise = fetchResumePayload(prepared.resume);
   batchState.currentStep = `Opening ${targetUrl} in Chrome…`;
   await persistAndBroadcastBatch();
 
@@ -496,12 +418,16 @@ async function processSingleQueueItem(
   }
 
   try {
-    await waitForTabComplete(tab.id);
-    await injectContentScript(tab.id);
-    await new Promise((r) => setTimeout(r, 400));
+    const tabId = tab.id;
+    await waitForContentReady(tabId);
 
     const platform = (item.job?.atsPlatform as ATSPlatform | undefined) ?? undefined;
-    const openState = await ensureFormOpen(tab.id, platform);
+    const openState = await openApplicationForm(tabId, {
+      platform,
+      freshTab: true,
+      trigger: () =>
+        sendToTab<{ triggered: boolean; error?: string }>(tabId, { type: 'TRIGGER_APPLY', platform }).catch(() => null),
+    });
     if (openState.authRequired) {
       const tabInfo = await chrome.tabs.get(tab.id).catch(() => null);
       await extensionApi(`/auto-apply/queue/${item.id}/result`, {
@@ -567,8 +493,18 @@ async function processSingleQueueItem(
       );
 
       if (targetFields.length > 0) {
-        batchState.currentStep = `Step ${step}: AI mapping ${targetFields.length} fields…`;
+        batchState.currentStep = `Step ${step}: filling saved details, AI answering ${targetFields.length} fields…`;
         await persistAndBroadcastBatch();
+        // Saved details go in at once, while the AI works on the rest. The full pass below keeps what is already
+        // filled and is the one that counts, so a problem here is not reported separately.
+        const savedPass = (async () =>
+          sendToTab(tabId, {
+            type: 'AUTOFILL_PAGE',
+            profile: prepared.profile,
+            resume: await readyWithin(resumePayloadPromise, 150),
+            answers: {},
+            savedOnly: true,
+          }, 120_000))().catch(() => undefined);
         try {
           const aiRes = await extensionApi<{ mappedValues: Record<string, string> }>('/ai/fill-form', {
             method: 'POST',
@@ -587,12 +523,8 @@ async function processSingleQueueItem(
         } catch {
           // Proceed with profile/rules-based autofill even if AI mapping throttles
         }
+        await savedPass; // two passes must never type into the page at the same time
       }
-
-      const beforeStatus = await sendToTab<{ stepSignature: string; atFinalReview?: boolean }>(tab.id, {
-        type: 'GET_FORM_STATUS',
-        platform: inspectRes?.platform ?? platform,
-      }).catch(() => ({ stepSignature: 'unknown' }));
 
       batchState.currentStep = `Step ${step}: autofilling fields & attaching resume…`;
       await persistAndBroadcastBatch();
@@ -600,9 +532,9 @@ async function processSingleQueueItem(
       const fillResp = await sendToTab<{ fillResult?: FillResult; error?: string }>(tab.id, {
         type: 'AUTOFILL_PAGE',
         profile: prepared.profile,
-        resume: resumePayload,
+        resume: await resumePayloadPromise,
         answers: rollingAnswers,
-      }).catch((e) => ({ error: e instanceof Error ? e.message : 'Autofill failed' }) as { fillResult?: FillResult; error?: string });
+      }, 120_000).catch((e) => ({ error: e instanceof Error ? e.message : 'Autofill failed' }) as { fillResult?: FillResult; error?: string });
 
       if (fillResp?.error && step === 1) {
         throw new Error(fillResp.error);
@@ -630,6 +562,12 @@ async function processSingleQueueItem(
         break;
       }
 
+      // Read after filling: an answer can reveal more fields, which must not look like a new step.
+      const beforeStatus = await sendToTab<{ stepSignature: string; atFinalReview?: boolean }>(tab.id, {
+        type: 'GET_FORM_STATUS',
+        platform: inspectRes?.platform ?? platform,
+      }).catch(() => ({ stepSignature: 'unknown' }));
+
       const nextTrigger = await sendToTab<{ triggered: boolean; atFinalReview?: boolean }>(tab.id, {
         type: 'TRIGGER_NEXT_STEP',
         platform: inspectRes?.platform ?? platform,
@@ -642,35 +580,10 @@ async function processSingleQueueItem(
         break;
       }
 
-      let advanced = false;
-      let atFinalReview = false;
-      const deadline = Date.now() + 6500;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 250));
-        const info = await chrome.tabs.get(tab.id).catch(() => null);
-        if (info?.status === 'loading') {
-          await waitForTabComplete(tab.id, 12000);
-        }
-        const afterStatus = await sendToTab<{
-          ready: boolean;
-          stepSignature: string;
-          atFinalReview?: boolean;
-        }>(tab.id, {
-          type: 'GET_FORM_STATUS',
-          platform: inspectRes?.platform ?? platform,
-        }).catch(() => null);
-        if (!afterStatus) continue;
-        if (afterStatus.atFinalReview) {
-          advanced = true;
-          atFinalReview = true;
-          break;
-        }
-        if (afterStatus.ready && afterStatus.stepSignature !== beforeStatus?.stepSignature) {
-          await new Promise((r) => setTimeout(r, 450));
-          advanced = true;
-          break;
-        }
-      }
+      const { advanced, atFinalReview } = await waitForNextStep(tabId, {
+        platform: inspectRes?.platform ?? platform,
+        previousSignature: beforeStatus?.stepSignature,
+      });
 
       if (atFinalReview) {
         combinedFill?.warnings.push('Reached Final Review in open tab — verify & click Submit.');
@@ -794,7 +707,7 @@ async function runBatchApply(payload: {
   };
   await persistAndBroadcastBatch();
 
-  void (async () => {
+  void keepWorkerAlive(async () => {
     try {
       const me = await extensionApi<UserSummary & { settings?: UserSettingsDto }>('/auth/me').catch(
         () => null,
@@ -815,7 +728,7 @@ async function runBatchApply(payload: {
         batchState.completed = idx + 1;
         await persistAndBroadcastBatch();
         if (!batchState.stopRequested && idx < targets.length - 1) {
-          await new Promise((r) => setTimeout(r, 700));
+          await delay(700); // deliberate pause between two employers' sites, not a readiness wait
         }
       }
     } catch (err) {
@@ -826,10 +739,43 @@ async function runBatchApply(payload: {
       batchState.finishedAt = new Date().toISOString();
       await persistAndBroadcastBatch();
     }
-  })();
+  });
 
   return batchState;
 }
+
+const QUICK_MATCH_TTL_MS = 5 * 60_000;
+const quickMatches = new Map<string, { at: number; result: Promise<unknown> }>();
+
+/** Scores one job for the page badge. Going back and forth between the same jobs does not ask the server again. */
+async function quickMatch(body: string): Promise<unknown> {
+  const { accessToken } = await getTokens();
+  if (!accessToken) return null;
+  const key = `${tokenUserId(accessToken)}|${body}`;
+  const known = quickMatches.get(key);
+  if (known && Date.now() - known.at < QUICK_MATCH_TTL_MS) return known.result;
+
+  const result = extensionApi<unknown>('/career/quick-match', { method: 'POST', body });
+  quickMatches.delete(key);
+  quickMatches.set(key, { at: Date.now(), result });
+  result.catch(() => quickMatches.delete(key));
+  if (quickMatches.size > 40) quickMatches.delete(quickMatches.keys().next().value as string);
+  return result;
+}
+
+// Another account (or nobody) is signed in now: stop work running for the previous one and forget what it left in memory.
+chrome.storage.onChanged.addListener((changes, area) => {
+  const token = changes.accessToken;
+  if (area !== 'local' || !token || tokenUserId(token.newValue) === tokenUserId(token.oldValue)) return;
+  quickMatches.clear();
+  if (!token.oldValue) return;
+  if (batchState.running) batchState.stopRequested = true;
+  else batchState = { ...batchState, startedAt: null, finishedAt: null, currentStep: null, currentJobLabel: null, results: [] };
+  void getDiscoveryState().then(async ({ status }) => {
+    if (status.running) await stopDiscovery();
+    else await clearDiscovery();
+  });
+});
 
 function enableSidePanelByDefault() {
   chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => undefined);
@@ -902,17 +848,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'BRIDGE_GET_BATCH_STATUS') {
     if (!isTrustedWebBridge && !isExtensionPage) return false;
-    if (batchState.startedAt) {
-      sendResponse(batchState);
-      return false;
-    }
-    chrome.storage.local
-      .get('applypilotBatchState')
-      .then((stored) => {
-        const saved = stored?.applypilotBatchState as BatchState | undefined;
-        sendResponse(saved ? { ...saved, running: false } : batchState);
-      })
-      .catch(() => sendResponse(batchState));
+    currentBatchState().then(sendResponse);
     return true;
   }
 
@@ -935,11 +871,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       jobFilter: sanitizeJobFilter(p.jobFilter),
     };
     // Runs in the background; the web app polls BRIDGE_GET_DISCOVERY for progress.
-    runDiscovery(request, (tabId) => waitForTabComplete(tabId, 20000)).catch(() => undefined);
-    // Respond once the run has registered so the first poll already sees "running".
-    setTimeout(() => {
-      getDiscoveryState().then((s) => sendResponse(s.status), () => sendResponse({ error: 'Could not start discovery' }));
-    }, 150);
+    // The run registers itself synchronously, so the status read below already says "running".
+    keepWorkerAlive(() => runDiscovery(request, (tabId) => waitForTabLoad(tabId, 20000))).catch(() => undefined);
+    getDiscoveryState().then((s) => sendResponse(s.status), () => sendResponse({ error: 'Could not start discovery' }));
     return true;
   }
 
@@ -963,10 +897,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'BRIDGE_STOP_BATCH_APPLY') {
     if (!isTrustedWebBridge) return false;
-    batchState.stopRequested = true;
-    void persistAndBroadcastBatch();
-    sendResponse(batchState);
-    return false;
+    if (batchState.running) {
+      batchState.stopRequested = true;
+      void persistAndBroadcastBatch();
+    }
+    // After a worker restart there is nothing to stop: report the saved run instead of overwriting it with a blank one.
+    currentBatchState().then(sendResponse);
+    return true;
   }
 
   if (message?.type === 'BRIDGE_START_BATCH_APPLY') {
@@ -990,19 +927,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message?.type === 'QUICK_MATCH') {
     if (!sender.tab) return false;
-    getTokens()
-      .then(async ({ accessToken }) => {
-        if (!accessToken) return null;
-        return extensionApi<unknown>('/career/quick-match', {
-          method: 'POST',
-          body: JSON.stringify({
-            title: String(message.job?.title ?? '').slice(0, 200),
-            company: String(message.job?.company ?? '').slice(0, 200),
-            description: String(message.job?.description ?? '').slice(0, 30000),
-            location: message.job?.location ? String(message.job.location).slice(0, 200) : undefined,
-          }),
-        });
-      })
+    quickMatch(
+      JSON.stringify({
+        title: String(message.job?.title ?? '').slice(0, 200),
+        company: String(message.job?.company ?? '').slice(0, 200),
+        description: String(message.job?.description ?? '').slice(0, 30000),
+        location: message.job?.location ? String(message.job.location).slice(0, 200) : undefined,
+      }),
+    )
       .then((data) => sendResponse(data ? { ok: true, data } : { ok: false }))
       .catch(() => sendResponse({ ok: false }));
     return true;

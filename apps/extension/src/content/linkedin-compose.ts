@@ -10,6 +10,8 @@ export interface ComposeResult {
   stage: 'message' | 'connect-note' | 'none';
   typed: boolean;
   truncatedTo?: number;
+  /** The box no longer holds the text we typed (the user changed it, or it was sent). Nothing was touched. */
+  changed?: boolean;
   reason?: string;
 }
 export interface SendResult {
@@ -17,27 +19,17 @@ export interface SendResult {
   reason?: string;
 }
 
-import { deepQueryAll, isVisibleEl } from './dom-deep';
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFor<T>(fn: () => T | null | undefined, timeoutMs = 6000, step = 150): Promise<T | null> {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    const v = fn();
-    if (v) return v;
-    await sleep(step);
-  }
-  return fn() ?? null;
-}
+import { isVisibleEl } from './dom-deep';
+import { queryIn, searchRoots, waitForDom } from './linkedin-dom';
 
 const isVisible = isVisibleEl;
 
 const norm = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 function findClickable(root: ParentNode, test: (label: string, text: string, el: HTMLElement) => boolean): HTMLElement | null {
-  const nodes = deepQueryAll<HTMLElement>(root, 'button, a[role="button"], a[href], div[role="button"]');
-  return nodes.find((el) => isVisible(el) && test(norm(el.getAttribute('aria-label')), norm(el.innerText || el.textContent), el)) ?? null;
+  const nodes = queryIn<HTMLElement>(searchRoots(root), 'button, a[role="button"], a[href], div[role="button"]');
+  // textContent first and visibility last: innerText and getBoundingClientRect both force a layout.
+  return nodes.find((el) => test(norm(el.getAttribute('aria-label')), norm(el.textContent), el) && isVisible(el)) ?? null;
 }
 
 const COMPOSER_SELECTORS = [
@@ -51,56 +43,58 @@ const COMPOSER_SELECTORS = [
 ];
 const NOTE_SELECTORS = ['textarea#custom-message', 'textarea[name="message"]', '.send-invite textarea'];
 
-function findComposer(doc: Document): HTMLElement | null {
-  const seen = new Set<HTMLElement>();
-  for (const sel of COMPOSER_SELECTORS) {
-    for (const el of deepQueryAll<HTMLElement>(doc, sel)) if (isVisible(el)) seen.add(el);
-  }
-  const all = Array.from(seen);
+function findComposer(doc: Document, roots = searchRoots(doc)): HTMLElement | null {
+  const all = queryIn<HTMLElement>(roots, COMPOSER_SELECTORS.join(', ')).filter(isVisible);
   if (!all.length) return null;
   const active = doc.activeElement;
   return all.find((el) => el === active || el.contains(active)) ?? all[all.length - 1];
 }
-function findNoteBox(doc: Document): HTMLTextAreaElement | null {
-  for (const sel of NOTE_SELECTORS) {
-    const el = deepQueryAll<HTMLTextAreaElement>(doc, sel).find(isVisible);
-    if (el) return el;
-  }
-  return null;
+function findNoteBox(doc: Document, roots = searchRoots(doc)): HTMLTextAreaElement | null {
+  return queryIn<HTMLTextAreaElement>(roots, NOTE_SELECTORS.join(', ')).find(isVisible) ?? null;
 }
 
-function typeIntoEditable(el: HTMLElement, text: string): boolean {
-  el.focus();
+const visibleLines = (t: string): string => t.split(/\r?\n/).map(norm).filter(Boolean).join('\n');
+
+function selectAll(el: HTMLElement): void {
   const doc = el.ownerDocument;
   const sel = doc.getSelection();
   const range = doc.createRange();
   range.selectNodeContents(el);
   sel?.removeAllRanges();
   sel?.addRange(range);
-  // Replace anything already there, then insert line by line: insertText fires the beforeinput/input events
-  // LinkedIn's editor listens to (this enables the Send button) and insertLineBreak keeps paragraphs without sending.
-  let done = false;
+}
+
+/** Replaces the content of the box. The whole text goes in as one edit; the other two ways are fallbacks. */
+function typeIntoEditable(el: HTMLElement, text: string): boolean {
+  const doc = el.ownerDocument;
+  const wanted = visibleLines(text);
+  const landed = () => visibleLines(el.innerText) === wanted;
+  el.focus();
   try {
+    // insertText fires the beforeinput/input events LinkedIn's editor listens to, which enables its Send button.
+    selectAll(el);
+    doc.execCommand('insertText', false, text);
+    if (landed()) return true;
+    // An editor that drops line breaks from one edit gets them one by one.
+    selectAll(el);
     doc.execCommand('delete', false);
-    const lines = text.split(/\r?\n/);
-    done = true;
-    lines.forEach((line, i) => {
-      if (i > 0) done = doc.execCommand('insertLineBreak', false) && done;
-      if (line) done = doc.execCommand('insertText', false, line) && done;
+    text.split(/\r?\n/).forEach((line, i) => {
+      if (i > 0) doc.execCommand('insertLineBreak', false);
+      if (line) doc.execCommand('insertText', false, line);
     });
+    if (landed()) return true;
   } catch {
-    done = false;
+    /* use the DOM directly below */
   }
-  if (!done || !norm(el.innerText)) {
-    el.textContent = '';
-    for (const line of text.split(/\r?\n/)) {
+  el.replaceChildren(
+    ...text.split(/\r?\n/).map((line) => {
       const p = doc.createElement('p');
       if (line) p.textContent = line;
       else p.appendChild(doc.createElement('br'));
-      el.appendChild(p);
-    }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-  }
+      return p;
+    }),
+  );
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
   return norm(el.innerText).length > 0;
 }
 
@@ -113,17 +107,37 @@ function typeIntoTextarea(el: HTMLTextAreaElement, text: string): boolean {
   return el.value === text;
 }
 
+function findMessageButton(main: ParentNode): HTMLElement | null {
+  return findClickable(main, (label, text, el) => {
+    if (el.closest('.msg-overlay-list-bubble, .msg-overlay-bubble-header')) return false;
+    return /^message\b/.test(label) || text === 'message';
+  });
+}
+
+/**
+ * Which box a draft would go into, without clicking anything, so the right length is written the first time.
+ * Undefined when the page has neither.
+ */
+export function peekComposeTarget(doc: Document): { stage: 'message' | 'connect-note'; noteMax?: number } | undefined {
+  const roots = searchRoots(doc);
+  if (findComposer(doc, roots)) return { stage: 'message' };
+  const note = findNoteBox(doc, roots);
+  if (note) return { stage: 'connect-note', noteMax: noteLimit(note) };
+  if (!/^\/in\//.test(doc.location.pathname)) return undefined;
+  const main = doc.querySelector('main') ?? doc;
+  if (findMessageButton(main)) return { stage: 'message' };
+  return findClickable(main, (label, text) => /^invite .* to connect/.test(label) || text === 'connect') ? { stage: 'connect-note' } : undefined;
+}
+
+const noteLimit = (box: HTMLTextAreaElement): number => (box.maxLength > 0 ? box.maxLength : 200);
+
 async function openMessageComposer(doc: Document): Promise<'message' | 'connect-note' | null> {
   const main = doc.querySelector('main') ?? doc;
 
-  const messageBtn =
-    findClickable(main, (label, text, el) => {
-      if (el.closest('.msg-overlay-list-bubble, .msg-overlay-bubble-header')) return false;
-      return /^message\b/.test(label) || text === 'message';
-    }) ?? null;
+  const messageBtn = findMessageButton(main);
   if (messageBtn) {
     messageBtn.click();
-    if (await waitFor(() => findComposer(doc), 7000)) return 'message';
+    if (await waitForDom(doc, () => findComposer(doc), 7000)) return 'message';
   }
 
   // Not a 1st-degree connection: Connect -> Add a note
@@ -132,24 +146,35 @@ async function openMessageComposer(doc: Document): Promise<'message' | 'connect-
     const more = findClickable(main, (label, text) => label === 'more actions' || text === 'more');
     if (more) {
       more.click();
-      await sleep(400);
-      connect = findClickable(doc, (label, text) => /invite .* to connect/.test(label) || text === 'connect');
+      connect = await waitForDom(doc, () => findClickable(doc, (label, text) => /invite .* to connect/.test(label) || text === 'connect'), 2000);
     }
   }
   if (connect) {
     connect.click();
-    const addNote = await waitFor(() => findClickable(doc, (label, text) => label === 'add a note' || text === 'add a note'), 5000);
-    if (addNote) addNote.click();
-    if (await waitFor(() => findNoteBox(doc), 5000)) return 'connect-note';
+    const isAddNote = (label: string, text: string) => label === 'add a note' || text === 'add a note';
+    const next = await waitForDom<HTMLElement>(doc, () => findNoteBox(doc) ?? findClickable(doc, isAddNote), 5000);
+    if (next && !(next instanceof HTMLTextAreaElement)) next.click();
+    if (next && (await waitForDom(doc, () => findNoteBox(doc), 5000))) return 'connect-note';
   }
   return null;
 }
 
-export async function composeLinkedInMessage(doc: Document, text: string): Promise<ComposeResult> {
+/**
+ * Types `text` into the open box, opening one if needed. With `onlyIf`, the box must still hold exactly that text:
+ * used to replace our own instant draft with the AI one without ever overwriting something the user wrote.
+ */
+export async function composeLinkedInMessage(doc: Document, text: string, onlyIf?: string): Promise<ComposeResult> {
   if (!/(^|\.)linkedin\.com$/i.test(doc.location.hostname)) {
     return { ok: false, stage: 'none', typed: false, reason: 'Open a LinkedIn profile or conversation first.' };
   }
   let stage: 'message' | 'connect-note' | null = findComposer(doc) ? 'message' : findNoteBox(doc) ? 'connect-note' : null;
+  if (onlyIf !== undefined) {
+    const box = stage === 'message' ? findComposer(doc)! : stage === 'connect-note' ? findNoteBox(doc)! : null;
+    const current = box instanceof HTMLTextAreaElement ? box.value : (box?.innerText ?? '');
+    if (visibleLines(current) !== visibleLines(onlyIf)) {
+      return { ok: false, stage: stage ?? 'none', typed: false, changed: true, reason: 'The text in the LinkedIn box was changed, so it was left as it is.' };
+    }
+  }
   if (!stage) {
     stage = await openMessageComposer(doc);
   }
@@ -165,33 +190,25 @@ export async function composeLinkedInMessage(doc: Document, text: string): Promi
 
   if (stage === 'connect-note') {
     const box = findNoteBox(doc)!;
-    const max = box.maxLength > 0 ? box.maxLength : 200;
-    const finalText = text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
-    const typed = typeIntoTextarea(box, finalText);
-    return {
-      ok: typed,
-      stage,
-      typed,
-      truncatedTo: text.length > max ? max : undefined,
-      reason: typed ? undefined : 'Typing into the note box failed.',
-    };
+    const max = noteLimit(box);
+    // Never type a cut-off note: the caller writes one that fits.
+    if (text.length > max) {
+      return { ok: false, stage, typed: false, truncatedTo: max, reason: `This note box holds ${max} characters.` };
+    }
+    const typed = typeIntoTextarea(box, text);
+    return { ok: typed, stage, typed, reason: typed ? undefined : 'Typing into the note box failed.' };
   }
 
   const composer = findComposer(doc)!;
   const typed = typeIntoEditable(composer, text);
   if (typed) {
-    const sendBtn = () => findClickable(doc, (label, txt, el) => (el.classList.contains('msg-form__send-button') || label === 'send' || txt === 'send'));
-    let ready = await waitFor(() => {
-      const b = sendBtn();
+    const ready = () => {
+      const b = findClickable(doc, (label, txt, el) => el.classList.contains('msg-form__send-button') || label === 'send' || txt === 'send');
       return b && !(b as HTMLButtonElement).disabled ? b : null;
-    }, 2500);
-    if (!ready) {
+    };
+    if (!(await waitForDom(doc, ready, 600))) {
       // LinkedIn's editor missed the input: nudge it once more with a real input event.
       composer.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' ' }));
-      ready = await waitFor(() => {
-        const b = sendBtn();
-        return b && !(b as HTMLButtonElement).disabled ? b : null;
-      }, 1500);
     }
   }
   return { ok: typed, stage, typed, reason: typed ? undefined : 'Typing into the message box failed.' };
@@ -206,7 +223,7 @@ export async function sendLinkedInMessage(doc: Document): Promise<SendResult> {
     hasNote
       ? findClickable(doc, (label, text) => label === 'send invitation' || label === 'send' || text === 'send')
       : findClickable(doc, (label, text, el) => el.classList.contains('msg-form__send-button') || label === 'send' || text === 'send');
-  const btn = await waitFor(() => {
+  const btn = await waitForDom(doc, () => {
     const b = find();
     return b && !(b as HTMLButtonElement).disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
   }, 3500);

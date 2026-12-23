@@ -600,5 +600,120 @@ export function hasUnlimitedEmailToolsPlan(planCode?: string | null): boolean {
 
 export const ACCOUNT_DELETION_GRACE_DAYS = 30;
 
+export interface AutofillFieldGroup {
+  id: string;
+  label: string;
+  fields: Array<{ key: string; label: string }>;
+}
+
+/**
+ * Canonical field groups shown in "Fields to autofill" settings.
+ * Similar existing fields are intentionally unified (Full Name = Legal Name, Portfolio = Website).
+ */
+export const AUTOFILL_FIELD_GROUPS: AutofillFieldGroup[] = [
+  {
+    id: 'personal',
+    label: 'Personal Information',
+    fields: [
+      { key: 'firstName', label: 'First Name' },
+      { key: 'lastName', label: 'Last Name' },
+      { key: 'fullName', label: 'Full / Legal Name' },
+      { key: 'middleName', label: 'Middle Name' },
+      { key: 'preferredName', label: 'Preferred Name' },
+      { key: 'email', label: 'Email' },
+      { key: 'phone', label: 'Phone' },
+      { key: 'phoneType', label: 'Phone Type' },
+      { key: 'phoneCountryCode', label: 'Phone Country' },
+      { key: 'username', label: 'Username' },
+      { key: 'birthday', label: 'Birthday' },
+    ],
+  },
+  {
+    id: 'location',
+    label: 'Location',
+    fields: [
+      { key: 'location', label: 'Location' },
+      { key: 'streetAddress', label: 'Address' },
+      { key: 'city', label: 'City' },
+      { key: 'state', label: 'State' },
+      { key: 'country', label: 'Country' },
+      { key: 'postalCode', label: 'Postal Code' },
+    ],
+  },
+  {
+    id: 'documents',
+    label: 'Documents',
+    fields: [
+      { key: 'resume', label: 'Resume' },
+      { key: 'coverLetter', label: 'Cover Letter' },
+    ],
+  },
+  {
+    id: 'education',
+    label: 'Education',
+    fields: [
+      { key: 'education', label: 'Education Details' },
+      { key: 'highestDegree', label: 'Highest Degree' },
+      { key: 'graduationDate', label: 'Graduation Date' },
+    ],
+  },
+  {
+    id: 'experience',
+    label: 'Experience',
+    fields: [
+      { key: 'experience', label: 'Experience History' },
+      { key: 'currentCompany', label: 'Current Company' },
+      { key: 'experienceCurrent', label: 'Currently Working' },
+    ],
+  },
+  {
+    id: 'eeo',
+    label: 'EEO (Self-Identification)',
+    fields: [
+      { key: 'eeoGender', label: 'Gender' },
+      { key: 'eeoEthnicity', label: 'Ethnicity' },
+      { key: 'eeoHispanic', label: 'Hispanic' },
+      { key: 'eeoVeteran', label: 'Veteran Status' },
+      { key: 'eeoArmedForces', label: 'Armed Forces' },
+      { key: 'eeoDisability', label: 'Disability' },
+      { key: 'eeoLgbt', label: 'LGBT' },
+    ],
+  },
+  {
+    id: 'workAuth',
+    label: 'Work Authorization',
+    fields: [
+      { key: 'workAuth', label: 'Work Authorization' },
+      { key: 'workAuthUS', label: 'Work Authorization (US)' },
+      { key: 'workAuthCanada', label: 'Work Authorization (Canada)' },
+      { key: 'sponsorship', label: 'Sponsorship' },
+    ],
+  },
+  {
+    id: 'links',
+    label: 'Social & Links',
+    fields: [
+      { key: 'linkedinUrl', label: 'LinkedIn' },
+      { key: 'githubUrl', label: 'GitHub' },
+      { key: 'portfolioUrl', label: 'Portfolio / Website' },
+      { key: 'twitterUrl', label: 'Twitter / X' },
+      { key: 'behanceUrl', label: 'Behance' },
+      { key: 'dribbbleUrl', label: 'Dribbble' },
+      { key: 'otherWebsites', label: 'Additional Websites' },
+    ],
+  },
+  {
+    id: 'other',
+    label: 'Other',
+    fields: [
+      { key: 'skills', label: 'Skills' },
+      { key: 'languages', label: 'Language' },
+      { key: 'defaultSource', label: 'Source' },
+      { key: 'referredBy', label: 'Referred By' },
+      { key: 'currentDate', label: 'Current Date' },
+    ],
+  },
+];
+
 export * from './job-level';
 export * from './india-mnc-careers';

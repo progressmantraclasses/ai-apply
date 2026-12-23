@@ -18,6 +18,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import type { CoverLetter } from '@prisma/client';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { AIModule, AIService } from '../ai/ai.module';
@@ -69,29 +70,47 @@ export class CoverLettersService {
     return letter;
   }
 
+  /** A double click or a client retry while the first request is running gets the same letter, not a second one. */
+  private readonly running = new Map<string, Promise<CoverLetter>>();
+
   async generate(userId: string, input: GenerateInput) {
+    const runKey = `${userId}:${JSON.stringify(input)}`;
+    const current = this.running.get(runKey);
+    if (current) return current;
+    const run = this.writeLetter(userId, input).finally(() => this.running.delete(runKey));
+    this.running.set(runKey, run);
+    return run;
+  }
+
+  private async writeLetter(userId: string, input: GenerateInput): Promise<CoverLetter> {
     let companyName = input.companyName ? sanitizeUntrusted(input.companyName, 160).text : '';
     let jobTitle = input.jobTitle ? sanitizeUntrusted(input.jobTitle, 200).text : '';
     let jobDescription = input.jobDescription;
+    // Independent reads run together. Facts come from the resume tailored for this job when there is one.
+    const [job, tailored, profileId, recent] = await Promise.all([
+      input.jobId
+        ? this.prisma.job.findUnique({
+            where: { id: input.jobId },
+            select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+          })
+        : null,
+      input.jobId && !input.resumeId
+        ? this.prisma.resume.findFirst({ where: { userId, kind: 'TAILORED', jobId: input.jobId }, orderBy: { createdAt: 'desc' }, select: { id: true } })
+        : null,
+      input.profileId ?? this.ai.getProfileForUser(userId).then((p) => p?.id ?? null),
+      this.prisma.coverLetter.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 5, select: { text: true } }),
+    ]);
     if (input.jobId) {
-      const job = await this.prisma.job.findUnique({
-        where: { id: input.jobId },
-        select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
-      });
       if (!job || !canUserAccessJob(job, userId)) throw new NotFoundException('Job not found');
       companyName = job.companyName;
       jobTitle = job.title;
       jobDescription = job.description;
     }
-    // Facts come from the resume tailored for this job when there is one.
-    const tailored = input.jobId
-      ? await this.prisma.resume.findFirst({ where: { userId, kind: 'TAILORED', jobId: input.jobId }, orderBy: { createdAt: 'desc' }, select: { id: true } })
-      : null;
-    const ctx = await this.ai.loadWritingContext(userId, input.profileId ?? (await this.defaultProfileId(userId)), {
+    if (!profileId) throw new BadRequestException('Create your profile first so the letter can use your real details.');
+    const ctx = await this.ai.loadWritingContext(userId, profileId, {
       resumeId: input.resumeId ?? tailored?.id,
       job: { title: jobTitle, company: companyName, description: jobDescription },
     });
-    const recent = await this.prisma.coverLetter.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 5, select: { text: true } });
 
     let out;
     try {
@@ -106,7 +125,7 @@ export class CoverLettersService {
           note: input.note,
           recentLetters: recent.map((r) => r.text),
         },
-        { provider: ctx.provider, bank: ctx.bank, profile: ctx.profile, useJudge: process.env.AI_JUDGE_COVER_LETTER !== '0' },
+        { provider: ctx.provider, bank: ctx.bank, profile: ctx.profile, useJudge: process.env.AI_JUDGE_COVER_LETTER === '1' },
       );
     } catch {
       throw new ServiceUnavailableException('AI is unavailable right now. Check your API key in Settings and try again.');
@@ -137,7 +156,7 @@ export class CoverLettersService {
         quality: out.quality as never,
       },
     });
-    await this.prisma.aiGeneration
+    void this.prisma.aiGeneration
       .create({
         data: {
           userId,
@@ -150,12 +169,6 @@ export class CoverLettersService {
       })
       .catch(() => undefined);
     return saved;
-  }
-
-  private async defaultProfileId(userId: string): Promise<string> {
-    const p = await this.ai.getProfileForUser(userId);
-    if (!p) throw new BadRequestException('Create your profile first so the letter can use your real details.');
-    return p.id;
   }
 
   /** The user's edits are kept; originalText stays so quality (edit ratio) can be measured. */
@@ -178,7 +191,8 @@ export class CoverLettersService {
 
   async export(userId: string, id: string, format: 'pdf' | 'docx', template?: ResumeTemplate) {
     const letter = await this.get(userId, id);
-    const profile = await this.ai.getProfileForUser(userId, letter.profileId);
+    // The profile may have been deleted since: fall back to the default one so the letter still carries a name.
+    const profile = (await this.ai.getProfileForUser(userId, letter.profileId)) ?? (letter.profileId ? await this.ai.getProfileForUser(userId) : null);
     const contact = [profile?.email, profile?.phone, profile?.location].filter(Boolean).join('  |  ');
     const doc = { name: profile?.fullName ?? '', contact, text: letter.text };
     const base = `${(profile?.fullName ?? 'cover-letter').replace(/[^a-zA-Z0-9]+/g, '_')}_${letter.companyName.replace(/[^a-zA-Z0-9]+/g, '_')}_cover_letter`.slice(0, 90);

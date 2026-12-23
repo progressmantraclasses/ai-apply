@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { extensionApi } from '../lib/api';
-import { gmailCompose, type GmailComposeOutcome } from './linkedin-bridge';
+import type { OutreachPageContext } from '../content/outreach-extract';
+import { gmailCompose, linkedInCall, linkedInTabId, readActivePage, type GmailComposeOutcome } from './linkedin-bridge';
+import { createDraftStore, intentFromChat, type DraftRequest, type DraftStore } from './outreach-drafts';
 
 type Channel = 'EMAIL' | 'LINKEDIN';
 type ContextKind = 'JD' | 'POST';
@@ -16,13 +18,16 @@ interface Draft {
   provider: string;
   model: string;
   resume: { id: string; fileName: string } | null;
-  grounding?: { hasResumeData?: boolean; usedConversation?: boolean };
+  grounding?: { hasResumeData?: boolean; usedConversation?: boolean; usedTailoredResume?: boolean };
+  /** Written from the user's own facts without an AI model. */
+  instant?: boolean;
 }
 export interface ComposeOutcome {
   ok: boolean;
   stage: 'message' | 'connect-note' | 'none';
   typed: boolean;
   truncatedTo?: number;
+  changed?: boolean;
   reason?: string;
 }
 export interface ChatInfo {
@@ -30,6 +35,7 @@ export interface ChatInfo {
   recruiterName?: string;
   linkedinUrl?: string;
   messages: Array<{ from: 'me' | 'them'; text: string }>;
+  compose?: { stage: 'message' | 'connect-note'; noteMax?: number };
 }
 
 interface Props {
@@ -48,6 +54,10 @@ interface Props {
 const CONSENT_KEY = 'outreachReadChat';
 const LAST_DRAFTS_KEY = 'outreachLastDrafts';
 const LINKEDIN_LIMIT = 900;
+/** Connection notes on free LinkedIn accounts. */
+const NOTE_LIMIT = 200;
+/** Right after the text changes by itself, Send ignores clicks: the user has not seen the new version yet. */
+const SWAP_GUARD_MS = 800;
 
 const TOP_TARGET_ROLES = [
   'Software Engineer',
@@ -168,8 +178,31 @@ export function OutreachScreen({
   const [gmail, setGmail] = useState<GmailStatus | null>(null);
   const [busy, setBusy] = useState<'' | 'write' | 'type' | 'send' | 'test'>('');
   const [ok, setOk] = useState<string | null>(null);
+  /** The AI draft: being written, finished but not shown because the user edited the text, or not available. */
+  const [aiState, setAiState] = useState<'' | 'pending' | 'failed'>('');
+  const [aiOffer, setAiOffer] = useState<Draft | null>(null);
+  const [limit, setLimit] = useState(LINKEDIN_LIMIT);
+  /** Who and what is on the active LinkedIn tab, read before the click so the instant draft can be prepared. */
+  const [guess, setGuess] = useState<{ name?: string; compose?: ChatInfo['compose'] }>({});
+  const [autoRole, setAutoRole] = useState('');
+  const [roleTouched, setRoleTouched] = useState(false);
 
-  const activeRole = (customRole.trim() || role).trim();
+  const [drafts] = useState<DraftStore<Draft>>(() =>
+    createDraftStore<Draft>((req) => extensionApi<Draft>('/outreach/generate', { method: 'POST', body: JSON.stringify(req) })),
+  );
+  /** Text on screen now, and the text we last put there. Different = the user edited it. */
+  const current = useRef({ subject: '', body: '' });
+  const placed = useRef({ subject: '', body: '' });
+  /** What we last typed into the LinkedIn box. */
+  const typedText = useRef<string | null>(null);
+  const runId = useRef(0);
+  const busyRef = useRef(false);
+  const swappedAt = useRef(0);
+  const auto = useRef<{ url?: string; company?: string; context?: string }>({});
+  current.current = { subject, body };
+  busyRef.current = busy !== '';
+
+  const activeRole = (customRole.trim() || (roleTouched ? '' : autoRole) || role).trim();
 
   const allRoleOptions = Array.from(
     new Set([...roles, ...TOP_TARGET_ROLES].map((r) => r.trim()).filter(Boolean)),
@@ -178,6 +211,20 @@ export function OutreachScreen({
   const filteredRoles = roleQuery
     ? allRoleOptions.filter((r) => r.toLowerCase().includes(roleQuery))
     : allRoleOptions;
+
+  /** An AI draft that is still on its way must not touch the screen any more. */
+  const forgetRun = () => {
+    runId.current += 1;
+    typedText.current = null;
+    setAiState('');
+    setAiOffer(null);
+  };
+  useEffect(
+    () => () => {
+      runId.current += 1;
+    },
+    [],
+  );
 
   const persistChannelDraft = (ch: Channel, entry: SavedOutreachDraft) => {
     setSavedDrafts((prev) => {
@@ -204,10 +251,13 @@ export function OutreachScreen({
     setHasOutput(true);
     setOk(null);
     onError(null);
+    forgetRun();
+    placed.current = { subject: saved.subject ?? '', body: saved.body };
   };
 
   const switchChannel = (next: Channel) => {
     if (next === channel) return;
+    forgetRun();
     setChannel(next);
     setHasOutput(false);
     setDraft(null);
@@ -289,96 +339,274 @@ export function OutreachScreen({
       setContext(t);
     });
 
-  const generate = async (opts: {
-    recruiterName?: string;
-    messages?: ChatInfo['messages'];
-    variant?: 'dm' | 'note';
-    maxChars?: number;
-  }) =>
-    extensionApi<Draft>('/outreach/generate', {
-      method: 'POST',
-      body: JSON.stringify({
-        channel,
-        profileId: profileId || undefined,
-        roleTitle: activeRole || undefined,
-        company: company.trim() || undefined,
-        recruiterName: opts.recruiterName || undefined,
-        contextKind: context.trim() ? kind : 'NONE',
-        context: context.trim() || undefined,
-        conversation: opts.messages?.length ? opts.messages : undefined,
-        variant: channel === 'LINKEDIN' ? opts.variant ?? 'dm' : undefined,
-        maxChars: opts.maxChars,
-      }),
+  /**
+   * Fills company, role and job text from the page, only into fields the user left empty or that still hold the values
+   * of the previous page. Returns the values to use now (state updates arrive a render later).
+   */
+  const applyPage = (page: OutreachPageContext | null, chat: ChatInfo | null, explicit = false) => {
+    const now = { company: company.trim(), context: context.trim(), kind, role: activeRole };
+    if (!page) return now;
+    const permalink = page.source === 'linkedin-post' && /\/(feed\/update|posts)\//.test(page.sourceUrl);
+    // Feeds and ordinary websites are only read when the user asks for it.
+    if (!explicit && !permalink && page.source !== 'linkedin-job' && page.source !== 'linkedin-profile') return now;
+    // A chat with one person can be open on top of another person's profile.
+    const otherPerson = page.source === 'linkedin-profile' && chat?.source === 'chat' && chat.recruiterName !== page.recruiterName;
+    const next = {
+      company: otherPerson ? '' : (page.company ?? ''),
+      context: page.kind === 'NONE' ? '' : page.text.trim(),
+    };
+    // Already read: anything the user cleared since then stays cleared.
+    if (!explicit && auto.current.url === page.sourceUrl && (auto.current.company || auto.current.context)) return now;
+    // From a job to the recruiter's profile: the message is still about that job.
+    if (!explicit && page.source === 'linkedin-profile' && now.context && now.context === auto.current.context) return now;
+    if (!now.company || now.company === auto.current.company || explicit) {
+      now.company = next.company || (explicit ? now.company : '');
+      setCompany(now.company);
+    }
+    if (!now.context || now.context === auto.current.context || explicit) {
+      now.context = next.context || (explicit ? now.context : '');
+      setContext(now.context);
+      if (next.context) {
+        now.kind = page.kind === 'POST' ? 'POST' : 'JD';
+        setKind(now.kind);
+      }
+    }
+    if (!customRole.trim() && !roleTouched) {
+      const inPost = allRoleOptions.filter((o) => next.context.toLowerCase().includes(o.toLowerCase())).sort((a, b) => b.length - a.length)[0];
+      const found = page.source === 'linkedin-job' ? (page.roleTitle ?? '').slice(0, 160) : (inPost ?? '');
+      setAutoRole(found);
+      now.role = found || role;
+    }
+    auto.current = { url: page.sourceUrl, company: next.company || undefined, context: next.context || undefined };
+    return now;
+  };
+
+  const applyPageNow = useRef(applyPage);
+  applyPageNow.current = applyPage;
+
+  const usePage = () =>
+    run('', async () => {
+      const page = await readActivePage();
+      if (!page || (!page.text && !page.company)) throw new Error('Nothing to read on this page. Select the text and use Grab selected.');
+      applyPage(page, null, true);
+      if (page.email && !to.trim()) setTo(page.email);
+      if (channel === 'EMAIL' && page.recruiterName && !manualName.trim()) setManualName(page.recruiterName);
     });
+
+  // Look at the tab before the click: name (never the messages), company, role. Errors just mean "no hints".
+  useEffect(() => {
+    if (hasOutput || !profileId) return;
+    let live = true;
+    const look = async () => {
+      const [chat, page] = await Promise.all([channel === 'LINKEDIN' ? readChat(false).catch(() => null) : null, readActivePage().catch(() => null)]);
+      if (!live) return;
+      setGuess({ name: chat?.recruiterName, compose: chat?.compose });
+      applyPageNow.current(page, chat);
+    };
+    void look();
+    window.addEventListener('focus', look);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', look);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channel, hasOutput, profileId]);
+
+
+  const draftRequest = (over: Partial<DraftRequest> & { compose?: ChatInfo['compose'] } = {}): DraftRequest => {
+    const { compose, ...rest } = over;
+    const text = context.trim();
+    const note = channel === 'LINKEDIN' && compose?.stage === 'connect-note';
+    return {
+      channel,
+      intent: 'COLD',
+      profileId: profileId || undefined,
+      roleTitle: activeRole.slice(0, 160) || undefined,
+      company: company.trim() || undefined,
+      contextKind: text ? kind : 'NONE',
+      context: text.slice(0, 12000) || undefined,
+      ...(channel === 'LINKEDIN' ? { variant: note ? ('note' as const) : ('dm' as const) } : {}),
+      ...(note ? { maxChars: Math.min(compose?.noteMax ?? NOTE_LIMIT, 300) } : {}),
+      ...rest,
+    };
+  };
+  /** The instant draft does not use the chat text, so it is not sent for it. */
+  const instantOf = (req: DraftRequest): DraftRequest => ({ ...req, conversation: undefined, instant: true });
+
+  // Prepare the instant draft while the user is still looking at the form. It costs no AI call.
+  const prepared = JSON.stringify(
+    instantOf(draftRequest({ recruiterName: manualName.trim() || (channel === 'LINKEDIN' ? guess.name : undefined) || undefined, compose: guess.compose })),
+  );
+  useEffect(() => {
+    if (hasOutput || !profileId) return;
+    const t = setTimeout(() => void drafts.get(JSON.parse(prepared) as DraftRequest).catch(() => undefined), 200);
+    return () => clearTimeout(t);
+  }, [prepared, hasOutput, profileId, drafts]);
+
+  const show = (d: Draft) => {
+    placed.current = { subject: d.subject, body: d.body };
+    current.current = { ...placed.current };
+    setDraft(d);
+    setSubject(d.subject);
+    setBody(d.body);
+    setShowPrev(false);
+    setHasOutput(true);
+  };
+
+  const saveDraft = (d: Draft, name?: string) =>
+    persistChannelDraft(channel, {
+      ...d,
+      recruiterName: name,
+      to: channel === 'EMAIL' ? to.trim() || undefined : undefined,
+      company: company.trim() || undefined,
+      roleTitle: activeRole || undefined,
+      updatedAt: new Date().toISOString(),
+    });
+
+  /** Puts the AI draft on screen, and into LinkedIn / Gmail when that is where the text was going. */
+  const applyAi = async (d: Draft, name: string | undefined, typeIt: boolean) => {
+    const before = { ...current.current };
+    if (before.body.trim() && before.body.trim() !== d.body.trim()) setPrevVersion((p) => p ?? before);
+    setAiOffer(null);
+    show(d);
+    saveDraft(d, name);
+    swappedAt.current = Date.now();
+    if (channel === 'EMAIL') {
+      if (typeIt) await typeInGmail(d.subject, d.body);
+      return;
+    }
+    if (typedText.current === null) {
+      setTyped(false);
+      return;
+    }
+    const r = await linkedInCall<ComposeOutcome>(await linkedInTabId(), 'compose', [d.body, typedText.current]);
+    if (r.ok) {
+      typedText.current = d.body;
+      setTyped(true);
+      setOk('AI version typed into LinkedIn. Review before sending.');
+    } else {
+      setTyped(false);
+      setOk(r.changed ? 'AI version ready below. You changed the text on LinkedIn, so it was left alone. Press Type to replace it.' : `AI version ready below. ${r.reason || 'Could not type it.'}`);
+    }
+    swappedAt.current = Date.now();
+  };
+
+  /** Waits for the AI draft without blocking the screen. Swaps it in only if the text was not edited meanwhile. */
+  const followAi = async (id: number, pending: Promise<Draft>, name: string | undefined) => {
+    setAiState('pending');
+    let d: Draft;
+    try {
+      d = await pending;
+    } catch (e) {
+      if (runId.current !== id) return;
+      setAiState('failed');
+      setOk(`${e instanceof Error ? e.message : 'The AI did not answer'}. The text below is ready to use.`);
+      return;
+    }
+    if (runId.current !== id) return;
+    const edited = current.current.body !== placed.current.body || current.current.subject !== placed.current.subject;
+    if (d.instant && current.current.body.trim()) {
+      // The server could not get a draft that passed the fact check; what is on screen is just as good.
+      setAiState('failed');
+      if (channel === 'EMAIL' && !edited && !busyRef.current) await run('type', () => typeInGmail(current.current.subject, current.current.body));
+      return;
+    }
+    setAiState('');
+    if (edited || busyRef.current) {
+      setAiOffer(d);
+      return;
+    }
+    await run('type', () => applyAi(d, name, true));
+  };
+
+  const useAiVersion = () => aiOffer && run('type', () => applyAi(aiOffer, recruiter?.name, false));
+
+  const startRun = () => {
+    const id = ++runId.current;
+    setAiOffer(null);
+    setAiState('');
+    // "Regenerate" keeps the text on screen until the new one is there; edits made before the click do not count.
+    placed.current = { ...current.current };
+    setPrevVersion(current.current.body.trim() ? { ...current.current } : null);
+    return id;
+  };
 
   const writeLinkedIn = () =>
     run('write', async () => {
-      let chat: ChatInfo = { source: 'none', messages: [] };
-      let tabProblem = '';
-      try {
-        chat = await readChat(consent);
-      } catch (e) {
-        tabProblem = e instanceof Error ? e.message : 'Could not read the LinkedIn tab';
+      const again = hasOutput;
+      const id = startRun();
+      if (!again) {
+        const ready = drafts.peek(JSON.parse(prepared) as DraftRequest);
+        if (ready) show(ready);
       }
+      let tabProblem = '';
+      const [chat, page] = await Promise.all([
+        readChat(consent).catch((e): ChatInfo => {
+          tabProblem = e instanceof Error ? e.message : 'Could not read the LinkedIn tab';
+          return { source: 'none', messages: [] };
+        }),
+        again ? null : readActivePage().catch(() => null),
+      ]);
+      const from = applyPage(page, chat);
       const name = manualName.trim() || chat.recruiterName;
       setRecruiter({ name, url: chat.linkedinUrl, msgs: chat.messages.length, detected: Boolean(chat.recruiterName) });
 
-      const d = await generate({ recruiterName: name, messages: chat.messages });
-      if (body.trim() && body.trim() !== d.body.trim()) {
-        setPrevVersion({ subject: '', body });
+      const base = {
+        recruiterName: name || undefined,
+        intent: intentFromChat(chat.messages),
+        roleTitle: from.role.slice(0, 160) || undefined,
+        company: from.company || undefined,
+        context: from.context.slice(0, 12000) || undefined,
+        contextKind: from.context ? from.kind : ('NONE' as const),
+        conversation: chat.messages.length ? chat.messages.slice(-5) : undefined,
+      };
+      let req = draftRequest({ ...base, compose: chat.compose });
+      let ai = drafts.get(req, { fresh: again });
+      ai.catch(() => undefined);
+      setLimit(req.maxChars ?? LINKEDIN_LIMIT);
+      if (again) {
+        void followAi(id, ai, name);
+        return;
       }
-      setShowPrev(false);
-      setDraft(d);
-      setBody(d.body);
-      setHasOutput(true);
-      setTyped(false);
-      persistChannelDraft('LINKEDIN', {
-        ...d,
-        recruiterName: name,
-        roleTitle: activeRole || undefined,
-        updatedAt: new Date().toISOString(),
-      });
 
+      let first = await drafts.get(instantOf(req));
+      // The prepared draft may already be on screen, and already edited.
+      if (current.current.body === placed.current.body) show(first);
+      else first = { ...first, body: current.current.body };
+      saveDraft(first, name);
       if (tabProblem) {
         setOk(`Draft ready below. ${tabProblem}`);
+        void followAi(id, ai, name);
         return;
       }
-      let r: ComposeOutcome;
       try {
-        r = await composeOnTab(d.body);
+        let r = await composeOnTab(first.body);
+        if (!r.ok && r.stage === 'connect-note' && r.truncatedTo) {
+          // Only a connection note is possible here, and that was not visible before the click.
+          req = draftRequest({ ...base, compose: { stage: 'connect-note', noteMax: r.truncatedTo } });
+          setLimit(req.maxChars ?? NOTE_LIMIT);
+          ai = drafts.get(req);
+          ai.catch(() => undefined);
+          first = await drafts.get(instantOf(req));
+          show(first);
+          saveDraft(first, name);
+          r = await composeOnTab(first.body);
+        }
+        if (r.ok) {
+          typedText.current = first.body;
+          setTyped(true);
+          setOk(
+            (r.stage === 'connect-note' ? 'Typed into the connection note.' : 'Typed into the LinkedIn message box.') +
+              (chat.recruiterName ? '' : ' Recruiter name not detected, so a generic greeting was used.') +
+              ' Review before sending.',
+          );
+        } else {
+          setOk(`Draft ready below. Could not auto-type: ${r.reason || 'unknown reason'}. Use Copy or Type.`);
+        }
       } catch (e) {
         setOk(`Draft ready below. ${e instanceof Error ? e.message : 'Could not reach the LinkedIn tab.'}`);
-        return;
       }
-      if (!r.ok) {
-        setOk(`Draft ready below. Could not auto-type: ${r.reason || 'unknown reason'}. Use Copy or Type.`);
-        return;
-      }
-      if (r.stage === 'connect-note' && r.truncatedTo) {
-        const short = await generate({ recruiterName: name, messages: chat.messages, variant: 'note', maxChars: r.truncatedTo });
-        setDraft(short);
-        setBody(short.body);
-        persistChannelDraft('LINKEDIN', {
-          ...short,
-          recruiterName: name,
-          roleTitle: activeRole || undefined,
-          updatedAt: new Date().toISOString(),
-        });
-        const again = await composeOnTab(short.body);
-        if (!again.ok) {
-          setOk(`Short note ready below. Could not auto-type: ${again.reason || 'unknown reason'}. Use Copy.`);
-          return;
-        }
-        r = again;
-      }
-      setTyped(true);
-      setOk(
-        (r.stage === 'connect-note'
-          ? `Typed into the connection note${r.truncatedTo ? ` (${r.truncatedTo} chars)` : ''}.`
-          : 'Typed into the LinkedIn message box.') +
-          (chat.recruiterName ? '' : ' Recruiter name not detected — generic greeting used.') +
-          ' Review before sending.',
-      );
+      void followAi(id, ai, name);
     });
 
   const typeLinkedInDraft = () =>
@@ -387,6 +615,7 @@ export function OutreachScreen({
       setTyped(false);
       const r = await composeOnTab(body);
       if (!r.ok) throw new Error(r.reason || 'Could not find an active LinkedIn message box on this tab.');
+      typedText.current = body;
       setTyped(true);
       setOk('Typed into the active LinkedIn box. Review before sending.');
     });
@@ -403,32 +632,31 @@ export function OutreachScreen({
       setOk(`Email draft ready below. ${r.reason || 'Could not auto-type into Gmail.'} Use Copy or Type.`);
       return;
     }
+    if (r.reason) {
+      // Typed, but something needs attention first: a warning, not a line inside the success message.
+      onError(`Typed into Gmail, but check this first: ${r.reason} Then open the Gmail tab to review and send.`);
+      return;
+    }
     setOk(
       `Typed into a Gmail compose window${to.trim() ? '' : ' (add the recipient there)'}.` +
-        (r.reason ? ` ${r.reason}` : '') +
         (attachResume ? ' Attach your resume in Gmail, review, and click Send.' : ' Review and click Send in Gmail.'),
     );
   };
 
   const writeEmail = () =>
     run('write', async () => {
-      const d = await generate({});
-      if (body.trim() && body.trim() !== d.body.trim()) {
-        setPrevVersion({ subject, body });
+      const again = hasOutput;
+      const id = startRun();
+      const req = draftRequest({ recruiterName: manualName.trim() || undefined });
+      const ai = drafts.get(req, { fresh: again });
+      ai.catch(() => undefined);
+      if (!again) {
+        const first = drafts.peek(instantOf(req)) ?? (await drafts.get(instantOf(req)));
+        show(first);
+        saveDraft(first);
       }
-      setShowPrev(false);
-      setDraft(d);
-      setSubject(d.subject);
-      setBody(d.body);
-      setHasOutput(true);
-      persistChannelDraft('EMAIL', {
-        ...d,
-        to: to.trim() || undefined,
-        company: company.trim() || undefined,
-        roleTitle: activeRole || undefined,
-        updatedAt: new Date().toISOString(),
-      });
-      await typeInGmail(d.subject, d.body);
+      // Gmail comes to the front when it is typed into, so that waits for the final text.
+      void followAi(id, ai, undefined);
     });
 
   const retypeEmail = () =>
@@ -453,6 +681,8 @@ export function OutreachScreen({
 
   const sendLinkedIn = () =>
     run('send', async () => {
+      if (Date.now() - swappedAt.current < SWAP_GUARD_MS) throw new Error('The text just changed to the AI version. Check it, then press Send again.');
+      forgetRun();
       const r = await sendOnTab();
       if (!r.ok) throw new Error(r.reason || 'LinkedIn did not accept the send click.');
       await extensionApi('/outreach/log', {
@@ -472,17 +702,19 @@ export function OutreachScreen({
     });
 
   const emailMeta = {
-    recipientName: undefined,
+    recipientName: manualName.trim() || undefined,
     company: company.trim() || undefined,
     roleTitle: activeRole || undefined,
     contextKind: context.trim() ? kind : 'NONE',
   };
   const sendEmail = (allowDuplicate = false): Promise<void> =>
     run('send', async () => {
+      if (Date.now() - swappedAt.current < SWAP_GUARD_MS) throw new Error('The text just changed to the AI version. Check it, then press Send again.');
+      forgetRun();
       try {
         const r = await extensionApi<{ attached: boolean }>('/outreach/send', {
           method: 'POST',
-          body: JSON.stringify({ ...emailMeta, to: to.trim(), subject, body, attachResume, allowDuplicate }),
+          body: JSON.stringify({ ...emailMeta, to: to.trim(), subject, body, attachResume, resumeId: draft?.resume?.id, allowDuplicate }),
         });
         setOk(`Sent to ${to.trim()}${r.attached ? ' with resume' : ''}.`);
       } catch (e) {
@@ -490,7 +722,7 @@ export function OutreachScreen({
         if (!allowDuplicate && /already emailed/i.test(msg) && window.confirm(`${msg}\n\nSend anyway?`)) {
           const r = await extensionApi<{ attached: boolean }>('/outreach/send', {
             method: 'POST',
-            body: JSON.stringify({ ...emailMeta, to: to.trim(), subject, body, attachResume, allowDuplicate: true }),
+            body: JSON.stringify({ ...emailMeta, to: to.trim(), subject, body, attachResume, resumeId: draft?.resume?.id, allowDuplicate: true }),
           });
           setOk(`Sent to ${to.trim()}${r.attached ? ' with resume' : ''}.`);
           return;
@@ -503,7 +735,7 @@ export function OutreachScreen({
     run('test', async () => {
       const r = await extensionApi<{ sentTo: string }>('/outreach/test-send', {
         method: 'POST',
-        body: JSON.stringify({ subject, body, attachResume }),
+        body: JSON.stringify({ subject, body, attachResume, resumeId: draft?.resume?.id }),
       });
       setOk(`Test email sent to your inbox (${r.sentTo}).`);
     });
@@ -524,7 +756,7 @@ export function OutreachScreen({
       setOk('Finish Google consent in the new tab, then return here.');
     });
 
-  const over = channel === 'LINKEDIN' && body.length > LINKEDIN_LIMIT;
+  const over = channel === 'LINKEDIN' && body.length > limit;
   const hasBody = Boolean(body.trim());
   const emailReady = Boolean(subject.trim() && body.trim().length >= 10);
 
@@ -572,8 +804,8 @@ export function OutreachScreen({
       <div className="outreach-scroll">
         {!hasOutput ? (
           <>
-            {channel === 'EMAIL' && (
-              <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 9 }}>
+            <div style={{ flex: 'none', display: 'flex', flexDirection: 'column', gap: 9 }}>
+              {channel === 'EMAIL' && (
                 <div className="field-group">
                   <label style={{ color: 'var(--text)' }}>Recruiter email</label>
                   <input
@@ -585,18 +817,31 @@ export function OutreachScreen({
                     placeholder="recruiter@company.com"
                   />
                 </div>
+              )}
+              {channel === 'EMAIL' && (
                 <div className="field-group">
-                  <label style={{ color: 'var(--text)' }}>Company (optional)</label>
+                  <label style={{ color: 'var(--text)' }}>Recruiter name (optional)</label>
                   <input
                     className="input"
                     style={{ height: 38, padding: '7px 11px', background: 'var(--surface)' }}
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    placeholder="e.g. Razorpay"
+                    value={manualName}
+                    maxLength={120}
+                    onChange={(e) => setManualName(e.target.value)}
+                    placeholder="e.g. Priya Nair"
                   />
                 </div>
+              )}
+              <div className="field-group">
+                <label style={{ color: 'var(--text)' }}>Company (optional)</label>
+                <input
+                  className="input"
+                  style={{ height: 38, padding: '7px 11px', background: 'var(--surface)' }}
+                  value={company}
+                  onChange={(e) => setCompany(e.target.value)}
+                  placeholder="e.g. Razorpay"
+                />
               </div>
-            )}
+            </div>
 
             {/* Target Role (single active pill opposite label + searchable top 20+ role selector) */}
             <div className="outreach-section">
@@ -652,6 +897,7 @@ export function OutreachScreen({
                             onMouseDown={(e) => {
                               e.preventDefault();
                               setRole(r);
+                              setRoleTouched(true);
                               setCustomRole('');
                               setRoleOpen(false);
                             }}
@@ -668,6 +914,7 @@ export function OutreachScreen({
                         onMouseDown={(e) => {
                           e.preventDefault();
                           setRole(customRole.trim());
+                          setRoleTouched(true);
                           setCustomRole('');
                           setRoleOpen(false);
                         }}
@@ -713,6 +960,15 @@ export function OutreachScreen({
                       Clear
                     </button>
                   )}
+                  <button
+                    className="outreach-mini-btn"
+                    type="button"
+                    onClick={usePage}
+                    disabled={busy !== ''}
+                    title="Read the job or post on the active browser tab"
+                  >
+                    Use page
+                  </button>
                   <button
                     className="outreach-mini-btn"
                     type="button"
@@ -770,6 +1026,7 @@ export function OutreachScreen({
                 type="button"
                 disabled={busy !== ''}
                 onClick={() => {
+                  forgetRun();
                   setHasOutput(false);
                   setOk(null);
                   onError(null);
@@ -833,7 +1090,7 @@ export function OutreachScreen({
                         color: over ? 'var(--danger)' : 'var(--text-3)',
                       }}
                     >
-                      {body.length}/{LINKEDIN_LIMIT}
+                      {body.length}/{limit}
                     </span>
                   )}
                 </div>
@@ -892,18 +1149,35 @@ export function OutreachScreen({
                 }}
               />
 
+              {aiOffer && (
+                <div className="outreach-history-bar" role="status">
+                  <span>The AI version is ready. Your edits were kept.</span>
+                  <button className="outreach-mini-btn" type="button" onClick={useAiVersion} disabled={busy !== ''}>
+                    <OutreachIcon name="sparkles" size={12} />
+                    Use AI version
+                  </button>
+                </div>
+              )}
+
               <div className="outreach-compact-bar">
-                <span style={{ fontSize: 11.5, color: 'var(--text-3)' }}>
-                  {draft
-                    ? `${draft.provider === 'mock' ? 'template' : draft.provider}${draft.grounding?.hasResumeData ? ' · from resume' : ''}`
-                    : 'Generated draft'}
+                <span style={{ fontSize: 11.5, color: 'var(--text-3)' }} aria-live="polite">
+                  {`${
+                    !draft
+                      ? 'Your text'
+                      : body !== placed.current.body
+                        ? 'Edited by you'
+                        : draft.instant || draft.provider === 'mock'
+                          ? 'Instant draft (no AI)'
+                          : `AI draft · ${draft.provider}`
+                  }${draft?.grounding?.usedTailoredResume ? ' · tailored resume' : draft?.grounding?.hasResumeData ? ' · from resume' : ''}`}
+                  {aiState === 'pending' ? ' · AI version on its way...' : aiState === 'failed' ? ' · AI version not available' : ''}
                 </span>
                 <div className="outreach-compact-btns">
                   <button
                     className="outreach-mini-btn"
                     type="button"
                     onClick={channel === 'LINKEDIN' ? writeLinkedIn : writeEmail}
-                    disabled={busy !== ''}
+                    disabled={busy !== '' || aiState === 'pending'}
                     title="Regenerate message"
                   >
                     {busy === 'write' ? <span className="spinner" /> : <OutreachIcon name="refresh" size={12} />}
@@ -997,16 +1271,16 @@ export function OutreachScreen({
             disabled={busy !== ''}
           >
             {busy === 'send' ? <span className="spinner" /> : <OutreachIcon name="send" size={14} />}
-            I reviewed it — Send on LinkedIn
+            {aiState === 'pending' ? 'I reviewed it — Send this version' : 'I reviewed it — Send on LinkedIn'}
           </button>
         )}
         <button
           className="btn primary block"
           type="button"
           onClick={channel === 'LINKEDIN' ? writeLinkedIn : writeEmail}
-          disabled={busy !== '' || !profileId}
+          disabled={busy !== '' || aiState === 'pending' || !profileId}
         >
-          {busy === 'write' ? (
+          {busy === 'write' || aiState === 'pending' ? (
             <span className="spinner" />
           ) : (
             <OutreachIcon name={hasOutput ? 'refresh' : 'sparkles'} size={15} />

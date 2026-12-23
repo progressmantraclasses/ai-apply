@@ -1,11 +1,14 @@
 import JSZip from 'jszip';
 import type { ParsedResumeData } from '@applypilot/shared-types';
+import { toLatin } from './pdf-text';
+
+export { toLatin };
 
 /**
  * Dependency-light, ATS-friendly resume output.
  *  - PDF: single column, standard Helvetica (real selectable text, no images or tables), A4, automatic wrapping.
- *    Latin letters with accents (é, ñ, ü, ø ...) render correctly; non-Latin scripts fall back to "?" in the PDF
- *    (use the DOCX export for those).
+ *    Latin letters with accents (é, ñ, ü, ø ...) render as they are; other scripts are romanised in the PDF
+ *    (see pdf-text.ts), the DOCX export keeps them.
  *  - DOCX: Unicode safe, plain paragraphs with real text, same sections and templates.
  *  - 3 templates (classic / compact / modern) and a page-fit step so a resume stays within 1 or 2 pages.
  */
@@ -17,6 +20,8 @@ export interface RenderOptions {
   template?: ResumeTemplate;
   /** Trim the least important bullets (oldest roles first) until the PDF fits. */
   maxPages?: number;
+  /** Use the dense template when that brings the resume down to fewer pages. */
+  preferFewerPages?: boolean;
 }
 
 interface TemplateCfg {
@@ -49,28 +54,6 @@ const HELV = [
 // Plain hyphen: every ATS/text extractor reads it, unlike WinAnsi bullet code 0x95 which some extractors show as "?".
 const BULLET = '-';
 
-/** Map text to what WinAnsi/Helvetica can show. Latin-1 letters pass through; other accents are stripped; the rest becomes "?". */
-export function toLatin(text: string): string {
-  return text
-    .replace(/[‘’]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[–—]/g, '-')
-    .replace(/•/g, BULLET)
-    .replace(/\u0095/g, BULLET)
-    .replace(/…/g, '...')
-    .replace(/[   ]/g, ' ')
-    .replace(/[\r\t]/g, ' ')
-    .split('')
-    .map((ch) => {
-      const c = ch.charCodeAt(0);
-      if ((c >= 0x20 && c <= 0x7e) || (c >= 0xa1 && c <= 0xff)) return ch;
-      // Outside Latin-1 (e.g. "ł", "ş"): drop the accent when a base letter exists, otherwise "?".
-      const base = ch.normalize('NFD').replace(/[̀-ͯ]/g, '');
-      return /^[\x20-\x7e]$/.test(base) ? base : '?';
-    })
-    .join('');
-}
-
 function charWidth(code: number): number {
   if (code >= 32 && code <= 126) return HELV[code - 32];
   if (code >= 0xc0 && code <= 0xdf) return 667; // accented capitals
@@ -87,7 +70,21 @@ function textWidth(text: string, size: number, bold: boolean): number {
 function wrap(text: string, size: number, bold: boolean, maxWidth: number): string[] {
   const out: string[] = [];
   let line = '';
-  for (const word of text.split(/\s+/).filter(Boolean)) {
+  // A link or token wider than the page is broken instead of running off the paper.
+  const fit = (word: string): string[] => {
+    if (word.length < 40 || textWidth(word, size, bold) <= maxWidth) return [word];
+    const parts: string[] = [];
+    let cur = '';
+    for (const ch of word) {
+      if (textWidth(cur + ch, size, bold) > maxWidth) {
+        parts.push(cur);
+        cur = '';
+      }
+      cur += ch;
+    }
+    return cur ? [...parts, cur] : parts;
+  };
+  for (const word of text.split(/\s+/).filter(Boolean).flatMap(fit)) {
     const next = line ? `${line} ${word}` : word;
     if (textWidth(next, size, bold) <= maxWidth || !line) line = next;
     else {
@@ -114,7 +111,11 @@ class Page {
 class Doc {
   pages: Page[] = [new Page()];
   y: number;
-  constructor(readonly cfg: TemplateCfg) {
+  constructor(
+    readonly cfg: TemplateCfg,
+    /** Line breaks already worked out; page fitting lays the same text out many times. */
+    private readonly wraps: Map<string, string[]> = new Map(),
+  ) {
     this.y = H - cfg.margin;
   }
 
@@ -126,6 +127,13 @@ class Doc {
   }
   get page(): Page {
     return this.pages[this.pages.length - 1];
+  }
+
+  private wrapped(text: string, size: number, bold: boolean, width: number): string[] {
+    const k = `${size}|${bold}|${width.toFixed(1)}|${text}`;
+    let lines = this.wraps.get(k);
+    if (!lines) this.wraps.set(k, (lines = wrap(toLatin(text), size, bold, width)));
+    return lines;
   }
 
   ensure(height: number): void {
@@ -152,7 +160,7 @@ class Doc {
   paragraph(text: string, opts: { size?: number; bold?: boolean; indent?: number; bullet?: boolean } = {}): void {
     const size = opts.size ?? this.cfg.body;
     const indent = (opts.indent ?? 0) + (opts.bullet ? 10 : 0);
-    const lines = wrap(toLatin(text), size, Boolean(opts.bold), this.contentW - indent);
+    const lines = this.wrapped(text, size, Boolean(opts.bold), this.contentW - indent);
     lines.forEach((l, i) => {
       if (opts.bullet && i === 0) {
         this.ensure(size * this.cfg.lead);
@@ -162,6 +170,15 @@ class Doc {
       }
       this.line(l, { size, bold: opts.bold, indent });
     });
+  }
+
+  /** Bold left text with a right-aligned date. A long left part wraps instead of printing over the date. */
+  titleLine(left: string, right?: string): void {
+    const size = this.cfg.body;
+    const room = this.contentW - (right ? textWidth(toLatin(right), size, false) + 12 : 0);
+    // Keep the title together with at least one line of its text.
+    this.ensure(size * this.cfg.lead * 2);
+    this.wrapped(left, size, true, room).forEach((l, i) => this.line(l, { bold: true, right: i === 0 ? right : undefined }));
   }
 
   heading(title: string): void {
@@ -222,8 +239,10 @@ export function bulletsOf(description?: string | null): string[] {
   return parts.length ? parts : [description.trim()];
 }
 
-function buildDoc(data: Partial<ParsedResumeData>, cfg: TemplateCfg): Doc {
-  const d = new Doc(cfg);
+type WrapCache = Map<string, string[]>;
+
+function buildDoc(data: Partial<ParsedResumeData>, cfg: TemplateCfg, wraps?: WrapCache): Doc {
+  const d = new Doc(cfg, wraps);
   d.line(data.fullName || 'Resume', { size: cfg.name, bold: true, gap: 2 });
   const contact = [data.email, data.phone, data.location, data.linkedinUrl, data.githubUrl, data.portfolioUrl].filter(Boolean).join('  |  ');
   if (contact) d.paragraph(contact, { size: cfg.body - 1 });
@@ -240,7 +259,7 @@ function buildDoc(data: Partial<ParsedResumeData>, cfg: TemplateCfg): Doc {
   if (data.experiences?.length) {
     d.heading('Experience');
     for (const e of data.experiences) {
-      d.line(`${e.designation}${e.company ? `, ${e.company}` : ''}`, { bold: true, right: dateRange(e.startDate, e.endDate, e.isCurrent) });
+      d.titleLine(`${e.designation}${e.company ? `, ${e.company}` : ''}`, dateRange(e.startDate, e.endDate, e.isCurrent));
       for (const b of bulletsOf(e.description)) d.paragraph(b, { bullet: true });
       d.gap(cfg.itemGap);
     }
@@ -248,7 +267,7 @@ function buildDoc(data: Partial<ParsedResumeData>, cfg: TemplateCfg): Doc {
   if (data.projects?.length) {
     d.heading('Projects');
     for (const p of data.projects) {
-      d.line(`${p.title}${p.technologies?.length ? ` (${p.technologies.join(', ')})` : ''}`, { bold: true });
+      d.titleLine(`${p.title}${p.technologies?.length ? ` (${p.technologies.join(', ')})` : ''}`);
       for (const b of bulletsOf(p.description)) d.paragraph(b, { bullet: true });
       d.gap(cfg.itemGap);
     }
@@ -256,7 +275,7 @@ function buildDoc(data: Partial<ParsedResumeData>, cfg: TemplateCfg): Doc {
   if (data.educations?.length) {
     d.heading('Education');
     for (const e of data.educations) {
-      d.line(`${e.degree}${e.fieldOfStudy ? `, ${e.fieldOfStudy}` : ''}`, { bold: true, right: dateRange(e.startDate, e.endDate) });
+      d.titleLine(`${e.degree}${e.fieldOfStudy ? `, ${e.fieldOfStudy}` : ''}`, dateRange(e.startDate, e.endDate));
       d.paragraph(`${e.institution}${e.grade ? ` - ${e.grade}` : ''}`);
       d.gap(cfg.itemGap - 1);
     }
@@ -272,11 +291,14 @@ function buildDoc(data: Partial<ParsedResumeData>, cfg: TemplateCfg): Doc {
   return d;
 }
 
+/** Rates how much a line matters for the target job; higher is kept longer when space runs out. */
+export type LineWeight = (line: string) => number;
+
 /**
- * Removes the last bullet of the role/project that currently has the most bullets (older roles first on ties),
- * never going below `minBullets`. Returns false when nothing more can be trimmed.
+ * Removes one bullet from the role/project that currently has the most (older ones first on ties): its last bullet, or
+ * the one with the lowest weight. Never goes below `minBullets`. Returns the removed line, or null when nothing is left.
  */
-function trimOneBullet(data: Partial<ParsedResumeData>, minBullets = 2): boolean {
+function trimOneBullet(data: Partial<ParsedResumeData>, minBullets: number, weight?: LineWeight): string | null {
   type Item = { description?: string | null };
   const items: Item[] = [...(data.experiences ?? []).slice().reverse(), ...(data.projects ?? []).slice().reverse()];
   let best: { item: Item; n: number } | null = null;
@@ -284,26 +306,51 @@ function trimOneBullet(data: Partial<ParsedResumeData>, minBullets = 2): boolean
     const n = bulletsOf(item.description).length;
     if (n > minBullets && (!best || n > best.n)) best = { item, n };
   }
-  if (!best) return false;
+  if (!best) return null;
   const bullets = bulletsOf(best.item.description);
-  best.item.description = bullets.slice(0, -1).join('\n');
-  return true;
+  let at = bullets.length - 1;
+  if (weight) for (let i = bullets.length - 1; i > 0; i -= 1) if (weight(bullets[i]) < weight(bullets[at])) at = i;
+  const [removed] = bullets.splice(at, 1);
+  best.item.description = bullets.join('\n');
+  return removed;
+}
+
+export interface FittedResume {
+  /** The data that is actually printed. */
+  data: ParsedResumeData;
+  pdf: Buffer;
+  pages: number;
+  /** Lines left out to stay within the page limit. Jobs, projects, dates and sections are never removed. */
+  removed: string[];
+}
+
+/** Renders within `maxPages`: a denser template first, and only then the least important bullets are dropped. */
+export function fitResume(data: ParsedResumeData, opts: RenderOptions & { maxPages: number; weight?: LineWeight }): FittedResume {
+  const cfg = TEMPLATES[opts.template ?? 'classic'];
+  // Work on a copy so trimming never edits the caller's data.
+  const copy: ParsedResumeData = JSON.parse(JSON.stringify(data));
+  const removed: string[] = [];
+  const wraps: WrapCache = new Map();
+  let doc = buildDoc(copy, cfg, wraps);
+  if (cfg !== TEMPLATES.compact && (doc.pages.length > opts.maxPages || (opts.preferFewerPages && doc.pages.length > 1))) {
+    // A denser template before dropping any content.
+    const dense = buildDoc(copy, TEMPLATES.compact, wraps);
+    if (dense.pages.length < doc.pages.length) doc = dense;
+  }
+  for (const minBullets of [2, 1]) {
+    for (let i = 0; i < 400 && doc.pages.length > opts.maxPages; i += 1) {
+      const line = trimOneBullet(copy, minBullets, opts.weight);
+      if (line === null) break;
+      removed.push(line);
+      doc = buildDoc(copy, TEMPLATES.compact, wraps);
+    }
+  }
+  return { data: copy, pdf: doc.toBuffer(), pages: doc.pages.length, removed };
 }
 
 export function renderResumePdf(data: Partial<ParsedResumeData>, opts: RenderOptions = {}): Buffer {
-  const cfg = TEMPLATES[opts.template ?? 'classic'];
-  if (!opts.maxPages) return buildDoc(data, cfg).toBuffer();
-
-  // Work on a copy so trimming never edits the caller's data.
-  const copy: Partial<ParsedResumeData> = JSON.parse(JSON.stringify(data));
-  let doc = buildDoc(copy, cfg);
-  // 1) a denser template before dropping any content
-  if (doc.pages.length > opts.maxPages && cfg !== TEMPLATES.compact) doc = buildDoc(copy, TEMPLATES.compact);
-  // 2) then trim the least important bullets
-  for (let i = 0; i < 60 && doc.pages.length > opts.maxPages && trimOneBullet(copy); i++) {
-    doc = buildDoc(copy, doc.cfg);
-  }
-  return doc.toBuffer();
+  if (!opts.maxPages) return buildDoc(data, TEMPLATES[opts.template ?? 'classic']).toBuffer();
+  return fitResume(data as ParsedResumeData, { ...opts, maxPages: opts.maxPages }).pdf;
 }
 
 export function pdfPageCount(pdf: Buffer): number {
@@ -414,7 +461,7 @@ export async function renderResumeDocx(data: Partial<ParsedResumeData>, opts: Re
 export function resumeToText(data: Partial<ParsedResumeData>): string {
   const lines: string[] = [];
   if (data.fullName) lines.push(data.fullName);
-  const contact = [data.email, data.phone, data.location, data.linkedinUrl, data.githubUrl].filter(Boolean).join(' | ');
+  const contact = [data.email, data.phone, data.location, data.linkedinUrl, data.githubUrl, data.portfolioUrl].filter(Boolean).join(' | ');
   if (contact) lines.push(contact);
   if (data.summary) lines.push('', 'SUMMARY', data.summary);
   if (data.skills?.length) lines.push('', 'SKILLS', data.skills.join(', '));
@@ -434,7 +481,7 @@ export function resumeToText(data: Partial<ParsedResumeData>): string {
   }
   if (data.educations?.length) {
     lines.push('', 'EDUCATION');
-    for (const e of data.educations) lines.push(`${e.degree}, ${e.institution} ${dateRange(e.startDate, e.endDate)}`.trim());
+    for (const e of data.educations) lines.push(`${[e.degree, e.fieldOfStudy, e.institution, e.grade].filter(Boolean).join(', ')} ${dateRange(e.startDate, e.endDate)}`.trim());
   }
   if (data.certifications?.length) lines.push('', 'CERTIFICATIONS', ...data.certifications.map((c) => `- ${c}`));
   if (data.achievements?.length) lines.push('', 'ACHIEVEMENTS', ...data.achievements.map((a) => `- ${a}`));

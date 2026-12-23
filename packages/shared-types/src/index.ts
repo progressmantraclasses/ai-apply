@@ -180,12 +180,64 @@ export interface CandidatePreferences {
   workAuthorization?: string;
   /** Structured screening answers (yes/no style questions must never be free text). */
   screening?: ScreeningAnswers;
+  /** Additional personal info beyond fullName (used as Legal Name), email, and phone. */
+  personal?: PersonalDetails;
+  /** Structured address parts (falls back to profile.location when blank). */
+  address?: AddressDetails;
+  /** Optional EEO self-identification values; defaults to decline / prefer not to say. */
+  eeo?: EeoAnswers;
+  /** Additional social links beyond LinkedIn, GitHub, and Portfolio / Website. */
+  links?: SocialLinks;
+  /** Extra application defaults (skills already live on profile.skills; currentDate is computed live). */
+  other?: OtherAutofillDetails;
+  /** Field keys the user deselected from autofilling (missing/empty = all fields enabled). */
+  autofillDisabledFields?: string[];
   /** How the candidate likes to sound in generated writing. */
   writing?: WritingProfile;
   /** Job-search dealbreakers and money / company preferences used by matching. */
   search?: SearchPreferences;
   /** Marks, batch and backlog details used by the eligibility checker. */
   academics?: AcademicProfile;
+}
+
+export interface PersonalDetails {
+  middleName?: string;
+  preferredName?: string;
+  phoneType?: 'Mobile' | 'Home' | 'Work' | '';
+  username?: string;
+  /** YYYY-MM-DD */
+  birthday?: string;
+}
+
+export interface AddressDetails {
+  streetAddress?: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  postalCode?: string;
+}
+
+export interface EeoAnswers {
+  gender?: string;
+  ethnicity?: string;
+  hispanic?: 'yes' | 'no' | 'decline';
+  veteranStatus?: string;
+  armedForces?: string;
+  disability?: string;
+  lgbt?: string;
+}
+
+export interface SocialLinks {
+  twitterUrl?: string;
+  behanceUrl?: string;
+  dribbbleUrl?: string;
+  otherWebsites?: string[];
+}
+
+export interface OtherAutofillDetails {
+  languages?: string[];
+  defaultSource?: string;
+  referredBy?: string;
 }
 
 export type CompanyType = 'MNC' | 'PRODUCT' | 'SERVICE' | 'STARTUP' | 'GOVT';
@@ -236,6 +288,8 @@ export interface WritingProfile {
 export interface ScreeningAnswers {
   requiresSponsorship?: 'yes' | 'no';
   authorizedToWork?: 'yes' | 'no';
+  authorizedToWorkUS?: 'yes' | 'no';
+  authorizedToWorkCanada?: 'yes' | 'no';
   willingToRelocate?: 'yes' | 'no';
   remotePreference?: 'remote' | 'hybrid' | 'onsite' | 'flexible';
   earliestStartDate?: string;
@@ -509,6 +563,8 @@ export interface FormField {
   required: boolean;
   placeholder?: string;
   options?: string[];
+  /** The site's own length limit for this field. */
+  maxLength?: number;
   semanticKey?: string;
   currentValue?: string | boolean;
   selectorHint?: string;

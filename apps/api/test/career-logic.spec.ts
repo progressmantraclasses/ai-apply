@@ -184,3 +184,16 @@ describe('referral, calendar, rules', () => {
     expect(pacingPlan(3, 0).delayMsMin).toBeGreaterThanOrEqual(45_000);
   });
 });
+
+describe('eligibility does not invent rules', () => {
+  it('ignores the word "it", unrelated percentages and open branch rules', () => {
+    const r = extractEligibility('We build it for you. 80% remote. Degree in Computer Science or a related field.');
+    expect(r.branches).toEqual([]);
+    expect(r.minPercent).toBeNull();
+  });
+  it('still reads real branch and marks rules', () => {
+    const r = extractEligibility('Eligibility: B.E Mechanical. Minimum 65% marks throughout.');
+    expect(r.branches).toEqual(['Mechanical']);
+    expect(r.minPercent).toBe(65);
+  });
+});

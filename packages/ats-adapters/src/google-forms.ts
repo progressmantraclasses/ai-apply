@@ -10,10 +10,25 @@ import type {
 } from '@applypilot/shared-types';
 import {
   BaseATSAdapter,
+  closeDropdown,
+  controlValue,
+  fallbackFieldId,
   inferSemanticKey,
-  mapSemanticValue,
+  isAutofillFieldEnabled,
+  isUnseenTextControl,
+  lengthLimit,
+  openDropdownAndReadOptions,
+  rememberElement,
   setNativeControlValue,
+  simulateRealClick,
+  waitFor,
 } from './base';
+import { validateOption } from './options';
+
+const optionText = (n: Element): string =>
+  (n.getAttribute('data-value') || n.getAttribute('data-answer-value') || n.getAttribute('aria-label') || n.textContent || '').trim();
+/** The free-text "Other:" choice is not an answer by itself. */
+const isOtherChoice = (text: string) => /^(__other_option__|other:?)$/i.test(text);
 
 /**
  * Google Forms Adapter
@@ -79,17 +94,43 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
       if (!heading) return;
       const cleanLabel = heading.replace(/\s*\*\s*$/, '').trim();
       const required = heading.includes('*') || Boolean(item.querySelector('[aria-label*="Required" i]'));
-      const fieldId = `gf-q-${idx}`;
+      const fieldId = fallbackFieldId('gf', idx, cleanLabel);
 
-      const textInput = item.querySelector('input:not([type="hidden"]), textarea') as
+      const listbox = item.querySelector('[role="listbox"]');
+      if (listbox) {
+        const options = Array.from(listbox.querySelectorAll('[role="option"]'))
+          .map(optionText)
+          .filter((t) => t && !/^choose$/i.test(t));
+        listbox.setAttribute('data-applypilot-gf', fieldId);
+        const semanticKey = inferSemanticKey(cleanLabel, '', 'select');
+        const field: FormField = {
+          id: fieldId,
+          name: fieldId,
+          label: cleanLabel,
+          type: 'select',
+          required,
+          options,
+          semanticKey,
+          selectorHint: `[data-applypilot-gf="${fieldId}"]`,
+        };
+        rememberElement(field, listbox);
+        fields.push(field);
+        if (!semanticKey) customQuestions.push(field);
+        return;
+      }
+
+      const textInput = Array.from(item.querySelectorAll('input:not([type="hidden"]), textarea')).find((el) => !isUnseenTextControl(el)) as
         | HTMLInputElement
         | HTMLTextAreaElement
-        | null;
+        | undefined;
       const radios = Array.from(item.querySelectorAll('[role="radio"]'));
       const checkboxes = Array.from(item.querySelectorAll('[role="checkbox"]'));
 
-      if (textInput) {
-        const type = textInput.tagName.toLowerCase() === 'textarea' ? 'textarea' : 'text';
+      // A choice question can carry a text box for "Other"; it is still a choice question.
+      if (textInput && !radios.length && !checkboxes.length) {
+        const inputType = (textInput.getAttribute('type') || '').toLowerCase();
+        const type =
+          textInput.tagName.toLowerCase() === 'textarea' ? 'textarea' : /^(date|email|number|tel|url)$/.test(inputType) ? (inputType as FormField['type']) : 'text';
         const semanticKey = inferSemanticKey(cleanLabel, '', type);
         const field: FormField = {
           id: fieldId,
@@ -97,9 +138,11 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
           label: cleanLabel,
           type,
           required,
+          maxLength: lengthLimit(textInput),
           semanticKey,
           selectorHint: `[data-applypilot-gf="${fieldId}"]`,
         };
+        rememberElement(field, textInput);
         textInput.setAttribute('data-applypilot-gf', fieldId);
         fields.push(field);
         if (!semanticKey) customQuestions.push(field);
@@ -108,10 +151,7 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
 
       if (radios.length > 0 || checkboxes.length > 0) {
         const optionNodes = radios.length > 0 ? radios : checkboxes;
-        const options = optionNodes
-          .map((n) => n.getAttribute('data-value') || n.getAttribute('data-answer-value') || n.getAttribute('aria-label') || '')
-          .map((s) => s.trim())
-          .filter(Boolean);
+        const options = optionNodes.map(optionText).filter((t) => t && !isOtherChoice(t));
         item.setAttribute('data-applypilot-gf-group', fieldId);
         const field: FormField = {
           id: fieldId,
@@ -122,6 +162,7 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
           options,
           selectorHint: `[data-applypilot-gf-group="${fieldId}"]`,
         };
+        rememberElement(field, item);
         fields.push(field);
         customQuestions.push(field);
       }
@@ -149,69 +190,91 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
     const warnings: string[] = [];
     let filledCount = 0;
 
-    for (const field of schema.fields) {
-      const explicitAnswer = answers[field.id] ?? answers[field.label];
-      const semanticValue = mapSemanticValue(field.semanticKey, profile);
-      const valueToSet = explicitAnswer ?? semanticValue;
+    if (schema.hasCaptcha) warnings.push('CAPTCHA detected on page. User must complete verification manually.');
 
-      if (!valueToSet) {
-        if (field.required) missingFields.push(field.label);
-        details.push({
-          fieldId: field.id,
-          label: field.label,
-          value: '',
-          status: 'MISSING_DATA',
-          reason: 'No matching profile data or AI answer available.',
-        });
+    for (const { field, el, explicit, resolve } of this.planFields(schema, profile, answers, doc)) {
+      const add = (status: FieldFillDetail['status'], value: string, reason?: string) => {
+        if (status === 'FILLED') filledCount += 1;
+        else if (field.required && status === 'MISSING_DATA') missingFields.push(field.label);
+        details.push({ fieldId: field.id, label: field.label, value, status, ...(reason ? { reason } : {}) });
+      };
+      const kept = 'Already filled in on the page; kept as it is.';
+      if (field.semanticKey && !isAutofillFieldEnabled(field.semanticKey, profile)) {
+        add('NEEDS_REVIEW', '', 'Disabled in Fields to autofill settings.');
+        continue;
+      }
+      const r = resolve();
+      const isChoice = field.type === 'radio' || field.type === 'checkbox' || field.type === 'select';
+      // Several boxes can be right at once, so an answer may name more than one, one per line or separated by commas.
+      const wanted = isChoice
+        ? [validateOption(explicit, field.options)].concat(
+            field.type === 'checkbox' && explicit ? explicit.split(/\s*[\n,;]\s*/).map((v) => validateOption(v, field.options)) : [],
+          )
+        : [explicit ?? null];
+      const values = [...new Set(wanted.filter((v): v is string => Boolean(v)))];
+      if (!values.length && r.answer) values.push(r.answer);
+
+      if (!doc || !el) {
+        if (values.length) add('FILLED', values.join(', '));
+        else add('MISSING_DATA', '', 'No matching profile data or AI answer available.');
         continue;
       }
 
-      if (doc && field.selectorHint) {
-        if (field.type === 'radio' || field.type === 'checkbox') {
-          const group = doc.querySelector(field.selectorHint);
-          const role = field.type === 'radio' ? '[role="radio"]' : '[role="checkbox"]';
-          const options = group ? Array.from(group.querySelectorAll(role)) as HTMLElement[] : [];
-          const match = options.find((opt) => {
-            const val = (
-              opt.getAttribute('data-value') ||
-              opt.getAttribute('data-answer-value') ||
-              opt.getAttribute('aria-label') ||
-              ''
-            ).toLowerCase();
-            return val === valueToSet.toLowerCase() || val.includes(valueToSet.toLowerCase());
-          });
-          if (match) {
-            if (match.getAttribute('aria-checked') !== 'true') {
-              match.click();
-            }
-            filledCount += 1;
-            details.push({ fieldId: field.id, label: field.label, value: valueToSet, status: 'FILLED' });
-          } else {
-            details.push({
-              fieldId: field.id,
-              label: field.label,
-              value: valueToSet,
-              status: 'NEEDS_REVIEW',
-              reason: 'Could not match option automatically.',
-            });
-          }
+      if (field.type === 'radio' || field.type === 'checkbox') {
+        const nodes = Array.from(el.querySelectorAll(`[role="${field.type}"]`)) as HTMLElement[];
+        const isOn = (n: Element) => n.getAttribute('aria-checked') === 'true';
+        const on = nodes.filter(isOn);
+        if (on.length) {
+          add('FILLED', on.map(optionText).join(', '), kept);
           continue;
         }
-
-        const input = doc.querySelector(field.selectorHint) as
-          | HTMLInputElement
-          | HTMLTextAreaElement
-          | null;
-        if (input) {
-          setNativeControlValue(input, valueToSet);
-          filledCount += 1;
-          details.push({ fieldId: field.id, label: field.label, value: valueToSet, status: 'FILLED' });
+        const picks = nodes.filter((n) => values.includes(optionText(n)));
+        if (!picks.length) {
+          if (explicit) add('NEEDS_REVIEW', explicit, 'Could not match option automatically.');
+          else add('MISSING_DATA', '', 'No matching profile data or AI answer available.');
           continue;
         }
+        picks.forEach((n) => n.click());
+        const ok = await waitFor(doc, () => picks.every(isOn), 300);
+        const value = picks.map(optionText).join(', ');
+        if (ok) add('FILLED', value);
+        else add('NEEDS_REVIEW', value, 'The page did not keep this choice. Please select it yourself.');
+        continue;
       }
 
-      details.push({ fieldId: field.id, label: field.label, value: valueToSet, status: 'FILLED' });
-      filledCount += 1;
+      if (field.type === 'select') {
+        const chosen = () => optionText(el.querySelector('[role="option"][aria-selected="true"]') ?? el);
+        const now = el.querySelector('[role="option"][aria-selected="true"]') ? chosen() : '';
+        if (now && !/^choose$/i.test(now)) {
+          add('FILLED', now, kept);
+          continue;
+        }
+        if (!values.length) {
+          add('MISSING_DATA', '', 'No matching profile data or AI answer available.');
+          continue;
+        }
+        await openDropdownAndReadOptions(el, doc);
+        const node = (Array.from(doc.querySelectorAll('[role="option"]')) as HTMLElement[]).filter((n) => optionText(n) === values[0]).pop();
+        if (node) simulateRealClick(node);
+        const ok = node && (await waitFor(doc, () => chosen() === values[0], 600));
+        await closeDropdown(el, doc);
+        if (ok) add('FILLED', values[0]);
+        else add('NEEDS_REVIEW', values[0], 'Could not select this option automatically.');
+        continue;
+      }
+
+      const current = controlValue(el);
+      if (current && current !== values[0]) {
+        add('FILLED', current, kept);
+        continue;
+      }
+      if (!values.length) {
+        add('MISSING_DATA', '', r.needsAi ? 'Needs an AI answer.' : 'No matching profile data or AI answer available.');
+        continue;
+      }
+      if (!current) setNativeControlValue(el as HTMLInputElement, values[0]);
+      if (controlValue(el)) add('FILLED', values[0]);
+      else add('NEEDS_REVIEW', values[0], 'The page did not keep this value. Please enter it yourself.');
     }
 
     return {

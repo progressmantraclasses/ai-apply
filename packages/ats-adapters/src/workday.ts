@@ -11,9 +11,13 @@ import {
   BaseATSAdapter,
   closeDropdown,
   extractRadioGroupInfo,
+  fallbackFieldId,
   inferSemanticKey,
   detectFormSection,
+  isUnseenTextControl,
+  lengthLimit,
   openDropdownAndReadOptions,
+  rememberElement,
   querySelectorAllDeep,
   resolveElementLabel,
   simulateRealClick,
@@ -268,8 +272,10 @@ export class WorkdayAdapter extends BaseATSAdapter {
       if (tag !== 'button' && ['hidden', 'submit', 'button', 'reset', 'search'].includes(inputType)) continue;
       if (/keywordSearch|locationSearch/i.test(autoId) || el.closest('[role="search"], header, nav')) continue;
 
-      if (inputType === 'radio' && typeof HTMLInputElement !== 'undefined' && el instanceof HTMLInputElement) {
-        const group = extractRadioGroupInfo(el, doc, root);
+      if (isUnseenTextControl(el)) continue;
+
+      if (inputType === 'radio') {
+        const group = extractRadioGroupInfo(el as HTMLInputElement, doc, root);
         const radioKey = `radio:${group.groupKey}`;
         if (seen.has(radioKey)) continue;
         seen.add(radioKey);
@@ -290,16 +296,17 @@ export class WorkdayAdapter extends BaseATSAdapter {
           semanticKey,
           selectorHint: `[data-applypilot-wd="${wdStamp}"]`,
         };
+        rememberElement(field, el);
         fields.push(field);
         if (!semanticKey) customQuestions.push(field);
         continue;
       }
 
-      const id = el.getAttribute('id') || autoId || el.getAttribute('name') || `wd-field-${idx}`;
+      let label = resolveWorkdayLabel(el, doc);
+      const id = el.getAttribute('id') || autoId || el.getAttribute('name') || fallbackFieldId('wd', idx, label);
       if (seen.has(id)) continue;
       seen.add(id);
 
-      let label = resolveWorkdayLabel(el, doc);
       if (inputType === 'file' && (/unnamed|file upload/i.test(label) || /file-upload/i.test(id))) {
         label = 'Resume Upload';
       }
@@ -355,9 +362,11 @@ export class WorkdayAdapter extends BaseATSAdapter {
         type,
         required,
         options,
+        maxLength: lengthLimit(el),
         semanticKey,
         selectorHint: `[data-applypilot-wd="${wdStamp}"]`,
       };
+      rememberElement(field, el);
       fields.push(field);
       if (!semanticKey) customQuestions.push(field);
     }

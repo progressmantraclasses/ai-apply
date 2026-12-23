@@ -18,7 +18,8 @@ export interface OutreachPageContext {
 }
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const MAX_TEXT = 6000;
+/** The server accepts 12,000 characters and picks the relevant lines itself. */
+const MAX_TEXT = 11000;
 
 const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
 const cleanBlock = (s: string | null | undefined) =>
@@ -32,6 +33,16 @@ function firstText(root: ParentNode, selectors: string[]): string {
   for (const sel of selectors) {
     const el = root.querySelector<HTMLElement>(sel);
     const t = clean(el?.innerText || el?.textContent);
+    if (t) return t;
+  }
+  return '';
+}
+
+/** Like firstText, but keeps line breaks: headings and bullets are how the server finds the requirements. */
+function firstBlock(root: ParentNode, selectors: string[]): string {
+  for (const sel of selectors) {
+    const el = root.querySelector<HTMLElement>(sel);
+    const t = cleanBlock(el?.innerText || el?.textContent);
     if (t) return t;
   }
   return '';
@@ -129,7 +140,7 @@ export function extractOutreachContext(doc: Document, loc: Pick<Location, 'href'
       ? selection
       : cleanBlock(
           container
-            ? firstText(container, [
+            ? firstBlock(container, [
                 '.update-components-text',
                 '.feed-shared-update-v2__description',
                 '.feed-shared-inline-show-more-text',
@@ -151,7 +162,7 @@ export function extractOutreachContext(doc: Document, loc: Pick<Location, 'href'
 
   if (isLinkedIn && /^\/jobs\//.test(loc.pathname)) {
     const description = selection || cleanBlock(
-      firstText(doc, [
+      firstBlock(doc, [
         '.jobs-description__content',
         '.jobs-box__html-content',
         '#job-details',

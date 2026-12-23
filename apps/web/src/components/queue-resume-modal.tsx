@@ -191,7 +191,7 @@ export function QueueResumeModal({ open, jobs, onClose, onSuccess }: QueueResume
               <Badge tone={quota.isUnlimited ? 'green' : quota.upgradeRequired ? 'red' : 'blue'}>
                 {quota.isUnlimited
                   ? `Pro Unlimited (${quota.usedToday} today)`
-                  : `${quota.remaining ?? 0}/5 Tailored Left Today`}
+                  : `${quota.remaining ?? 0}/${quota.dailyLimit ?? 1} tailored job${(quota.dailyLimit ?? 1) === 1 ? '' : 's'} left today`}
               </Badge>
             )}
           </div>
@@ -312,14 +312,14 @@ export function QueueResumeModal({ open, jobs, onClose, onSuccess }: QueueResume
                 checked={fallbackToNormal}
                 onChange={(e) => setFallbackToNormal(e.target.checked)}
               />
-              If 5/day limit reaches, continue with Normal Resume (else pause & ask Upgrade)
+              When the daily limit is reached, continue with the normal resume (otherwise pause and ask to upgrade)
             </label>
 
             {quota?.upgradeRequired && (
               <div className="flex items-center justify-between gap-2 text-amber-700 dark:text-amber-300 pt-1">
                 <span className="inline-flex items-center gap-1.5">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  5/5 daily tailored limit reached on {quota.planCode}.
+                  Daily tailoring limit reached on {quota.planCode} ({quota.usedToday}/{quota.dailyLimit ?? 1}).
                 </span>
                 <Link href="/pricing" className="font-semibold underline shrink-0">
                   Upgrade to Pro

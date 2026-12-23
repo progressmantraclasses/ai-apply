@@ -7,6 +7,7 @@
  *   4. fall back to the profile page, then to "unknown" (never throws)
  */
 import { ancestors, deepQueryAll, isVisibleEl } from './dom-deep';
+import { queryIn, searchRoots } from './linkedin-dom';
 
 export interface ChatMessage {
   from: 'me' | 'them';
@@ -17,6 +18,8 @@ export interface ChatContext {
   recruiterName?: string;
   linkedinUrl?: string;
   messages: ChatMessage[];
+  /** Where a draft would be typed right now. Read without clicking anything. */
+  compose?: { stage: 'message' | 'connect-note'; noteMax?: number };
 }
 
 const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim();
@@ -68,8 +71,7 @@ export function cleanPersonName(raw: string | null | undefined): string {
 }
 
 function pickComposer(doc: Document): HTMLElement | null {
-  const all = COMPOSER_SELECTORS.flatMap((s) => deepQueryAll<HTMLElement>(doc, s)).filter(isVisibleEl);
-  const uniq = Array.from(new Set(all));
+  const uniq = queryIn<HTMLElement>(searchRoots(doc), COMPOSER_SELECTORS.join(', ')).filter(isVisibleEl);
   if (!uniq.length) return null;
   const active = doc.activeElement;
   const focused = uniq.find((el) => el === active || el.contains(active));
@@ -77,8 +79,9 @@ function pickComposer(doc: Document): HTMLElement | null {
 }
 
 function nameFromContainer(container: Element): { name: string; url?: string } {
+  const roots = searchRoots(container);
   for (const sel of NAME_SELECTORS) {
-    const els = deepQueryAll<HTMLElement>(container, sel).filter(isVisibleEl);
+    const els = queryIn<HTMLElement>(roots, sel).filter(isVisibleEl);
     for (const el of els) {
       const name = cleanPersonName(el.innerText || el.textContent);
       if (name) {

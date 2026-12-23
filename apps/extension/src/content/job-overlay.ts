@@ -17,8 +17,16 @@ interface QuickMatch {
 }
 
 const HOST_ID = 'applyjobs-overlay-host';
+/** The page must be still for this long before it is read (one read lays the whole page out, so reads are rationed). */
+const QUIET_MS = 350;
+/** A page that never goes still is read anyway after this long. */
+const MAX_WAIT_MS = 2000;
+/** Shortest gap between two reads of the same address, and how long after opening it the page is worth watching. */
+const MIN_READ_GAP_MS = 1500;
+const WATCH_MS = 20_000;
+
 let lastKey = '';
-let timer: number | undefined;
+let lastJobText = '';
 
 function ensureHost(): ShadowRoot {
   let host = document.getElementById(HOST_ID);
@@ -112,59 +120,111 @@ function readJob(): { title: string; company: string; description: string; locat
   return { title: title.slice(0, 200), company: (ctx.company || document.title.split(/[|\-–]/).pop() || 'Company').trim().slice(0, 200), description: description.slice(0, 20000) };
 }
 
-async function check() {
-  if (!chrome.runtime?.id) {
-    cleanup();
-    return;
-  }
-  const stored = await chrome.storage.local.get('accessToken').catch(() => null);
-  if (!stored?.accessToken) return;
+let signedIn = false;
+let href = location.href;
+let openedAt = performance.now();
+let pendingSince = 0;
+let lastReadAt = -Infinity;
+let staleJobText = '';
+let quietTimer: number | undefined;
+let endTimer: number | undefined;
+let pollId: number | undefined;
+let watching = false;
+
+const observer = new MutationObserver(() => schedule());
+
+function read() {
+  quietTimer = undefined;
+  pendingSince = 0;
+  if (!alive() || !signedIn) return;
+  lastReadAt = performance.now();
   const job = readJob();
   if (!job) return;
-  const key = `${location.href}|${job.title}|${job.description.length}`;
+  const jobText = `${job.title}|${job.description.length}`;
+  // Single-page sites change the address first and the job panel later: do not score the previous job again.
+  if (jobText === staleJobText && performance.now() - openedAt < 4000) {
+    schedule();
+    return;
+  }
+  const key = `${href}|${jobText}`;
   if (key === lastKey) return;
   lastKey = key;
+  lastJobText = jobText;
   chrome.runtime.sendMessage({ type: 'QUICK_MATCH', job }, (res: { ok: boolean; data?: QuickMatch } | undefined) => {
-    if (chrome.runtime.lastError || !res?.ok || !res.data) return;
+    // The person may have moved to another job (or signed out) while this one was being scored.
+    if (chrome.runtime.lastError || !res?.ok || !res.data || key !== lastKey || !signedIn) return;
     render(res.data);
   });
 }
 
 function schedule() {
-  if (!chrome.runtime?.id) {
-    cleanup();
-    return;
-  }
-  window.clearTimeout(timer);
-  timer = window.setTimeout(() => void check(), 1200);
+  if (!watching) return;
+  const now = performance.now();
+  pendingSince ||= now;
+  const wait = Math.max(Math.min(QUIET_MS, pendingSince + MAX_WAIT_MS - now), lastReadAt + MIN_READ_GAP_MS - now, 0);
+  window.clearTimeout(quietTimer);
+  quietTimer = window.setTimeout(() => window.requestIdleCallback(read, { timeout: 500 }), wait);
 }
 
-let lastHref = location.href;
-const urlPollId = window.setInterval(() => {
-  if (!chrome.runtime?.id) {
-    cleanup();
-    return;
-  }
-  if (location.href !== lastHref) {
-    lastHref = location.href;
-    document.getElementById(HOST_ID)?.remove();
-    lastKey = '';
-    schedule();
-  }
-}, 1500);
-
-const observer = new MutationObserver((mutations) => {
-  if (mutations.every((m) => (m.target as Element)?.id === HOST_ID)) return;
-  schedule();
-});
-
-function cleanup() {
-  window.clearTimeout(timer);
-  window.clearInterval(urlPollId);
+function stopWatching() {
+  watching = false;
   observer.disconnect();
+  window.clearTimeout(quietTimer);
+  window.clearTimeout(endTimer);
 }
 
-schedule();
-if (document.body) {
-  observer.observe(document.body, { childList: true, subtree: true });
+/** Watches the page for a while after an address opens; a settled page then costs nothing until the address changes. */
+function watch() {
+  stopWatching();
+  if (!signedIn || location.pathname === '/') return; // a site's front page is never one job
+  watching = true;
+  openedAt = performance.now();
+  pendingSince = 0;
+  lastReadAt = -Infinity;
+  if (document.body) observer.observe(document.body, { childList: true, subtree: true });
+  endTimer = window.setTimeout(stopWatching, WATCH_MS);
+  schedule();
 }
+
+function onAddressChange() {
+  if (!alive() || location.href === href) return;
+  href = location.href;
+  document.getElementById(HOST_ID)?.remove();
+  staleJobText = lastJobText;
+  lastKey = '';
+  watch();
+}
+
+function onStorageChange(changes: Record<string, chrome.storage.StorageChange>, area: string) {
+  if (area !== 'local' || !changes.accessToken) return;
+  const was = signedIn;
+  signedIn = Boolean(changes.accessToken.newValue);
+  if (signedIn === was) return; // routine token renewal
+  document.getElementById(HOST_ID)?.remove();
+  lastKey = '';
+  staleJobText = '';
+  watch();
+}
+
+const navigationApi = (window as unknown as { navigation?: EventTarget }).navigation;
+
+/** False once the extension was reloaded or removed: this copy of the script then takes itself out of the page. */
+function alive(): boolean {
+  if (chrome.runtime?.id) return true;
+  stopWatching();
+  window.clearInterval(pollId);
+  navigationApi?.removeEventListener('currententrychange', onAddressChange);
+  return false;
+}
+
+chrome.storage.onChanged.addListener(onStorageChange);
+if (navigationApi) navigationApi.addEventListener('currententrychange', onAddressChange);
+else pollId = window.setInterval(onAddressChange, 1500);
+
+chrome.storage.local.get('accessToken').then(
+  (stored) => {
+    signedIn = Boolean(stored.accessToken);
+    watch();
+  },
+  () => undefined,
+);

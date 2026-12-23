@@ -26,13 +26,16 @@ Search runs directly inside the user's own Chrome tab and keeps results local in
 
 ## Match Scoring Formula
 ApplyJobs computes transparent match scores using explicit weights:
-- 55% Skills overlap (lists both matched and missing skills)
-- 20% Experience alignment
-- 15% Location fit
-- 10% Employment-type / role-level preference (Internship, Fresher, Junior, Mid, Senior)
+- 35% Skills (lists both matched and missing skills)
+- 20% Role fit (job title and field)
+- 15% Experience
+- 12% Location
+- 8% Freshness of the posting
+- 5% Employment type
+- 5% Pay
 
 ## Free Apply Jobs & Pricing Details (Indian Rupees, INR)
-- **Free Daily (₹0)**: Access to core workflow features, Chrome autofill, and auto-apply queue with 5 tailored resumes per day and 10 email checks per day.
+- **Free Daily (₹0)**: Access to core workflow features, Chrome autofill, and auto-apply queue with 5 autofills (unlimited with your own AI key), 1 tailored resume job per day and 10 email checks per day.
 - **Starter (Student-Friendly Tier)**: ₹49/month, ₹129 for 3-month pass (90 days), ₹490/year.
 - **Pro (Most Popular)**: ₹199/month, ₹499 for 3-month pass, ₹1,990/year. Unlimited tailored resumes, unlimited email checks, multi-step LinkedIn Easy Apply & Workday Save & Continue engine, priority AI answers.
 - **Max**: ₹299/month, ₹749 for 3-month pass, ₹2,990/year. Everything in Pro plus automated Greenhouse/Lever/Ashby board sync and priority worker queue.

@@ -5,8 +5,7 @@ import { canUserAccessJob } from '../common/job-access';
 import { CacheService } from '../common/cache.module';
 import { CoverLettersService } from '../cover-letters/cover-letters.module';
 import { MatchingService } from '../matching/matching.module';
-import { assessScamRisk } from '../matching/scam';
-import { buildResumeGaps, cityClusters, dedupeKey, scoreJob } from '../matching/scoring';
+import { buildResumeGaps, cityClusters, dedupeKey, jobFeatures, scorePrepared } from '../matching/scoring';
 import { PrismaService } from '../prisma/prisma.module';
 import { type CalendarEvent, hiringSeasons } from './calendar';
 import { profileCompleteness } from './completeness';
@@ -46,23 +45,28 @@ export class CareerService {
   }
 
   async completeness(userId: string, profileId?: string) {
-    const candidate = await this.matching.loadCandidate(userId, profileId);
+    const [candidate, resumeCount] = await Promise.all([
+      this.matching.loadCandidate(userId, profileId),
+      this.prisma.resume.count({ where: { userId, kind: { not: 'TAILORED' } } }),
+    ]);
     if (!candidate) {
       return profileCompleteness(
         { fullName: '', email: null, phone: null, location: null, currentDesignation: null, experienceYears: null, preferences: null },
         { hasResume: false },
       );
     }
-    const resumeCount = await this.prisma.resume.count({ where: { userId, kind: { not: 'TAILORED' } } });
     return profileCompleteness({ ...candidate.profile, preferences: candidate.profile.preferences as CandidatePreferences | null }, { hasResume: resumeCount > 0 });
   }
 
   /** In-app replacement for a daily digest: the best fresh jobs right now. */
   async topPicks(userId: string, refresh = false) {
-    const key = `top-picks:${userId}`;
+    // The key carries a version of the profile, resume and job history, so any change shows up on the next request.
+    const context = await this.matching.rankingContext(userId);
+    if (!context) return [];
+    const key = `top-picks:${userId}:${context.version}`;
     if (refresh) await this.cache.del(key);
     return this.cache.getOrSet(key, 300, async () => {
-      const recs = await this.matching.recommendations(userId);
+      const recs = await this.matching.recommendations(userId, undefined, undefined, context);
       return recs.slice(0, 10).map(({ job, match }) => ({
         jobId: job.id,
         title: job.title,
@@ -79,21 +83,22 @@ export class CareerService {
   }
 
   async eligibility(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId, userId);
-    const candidate = await this.matching.loadCandidate(userId);
+    const [job, candidate] = await Promise.all([this.requireJob(jobId, userId), this.matching.loadCandidate(userId)]);
     const academics = (candidate?.profile.preferences as CandidatePreferences | null)?.academics as AcademicProfile | undefined;
     return { jobId, ...checkEligibility(`${job.title}\n${job.description}`, academics) };
   }
 
   /** Warns before applying twice to the same posting (listed by another source) or hammering one company. */
   async duplicateCheck(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId, userId);
-    const mine = await this.prisma.application.findMany({
-      where: { userId, status: { not: 'SAVED' } },
-      include: { job: { select: { id: true, title: true, companyName: true, location: true } } },
-      orderBy: { createdAt: 'desc' },
-      take: 300,
-    });
+    const [job, mine] = await Promise.all([
+      this.requireJob(jobId, userId),
+      this.prisma.application.findMany({
+        where: { userId, status: { not: 'SAVED' } },
+        select: { id: true, status: true, createdAt: true, submittedAt: true, job: { select: { id: true, title: true, companyName: true, location: true } } },
+        orderBy: { createdAt: 'desc' },
+        take: 300,
+      }),
+    ]);
     const key = dedupeKey(job);
     const company = norm(job.companyName);
     const sameRole = mine.filter((a) => a.job.id === job.id || dedupeKey(a.job) === key);
@@ -115,7 +120,7 @@ export class CareerService {
   }
 
   private async userResumes(userId: string): Promise<RoutableResume[]> {
-    const rows = await this.prisma.resume.findMany({ where: { userId, parseStatus: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 40 });
+    const rows = await this.prisma.resume.findMany({ where: { userId, parseStatus: { not: 'FAILED' } }, orderBy: { createdAt: 'desc' }, take: 40, select: { id: true, fileName: true, kind: true, isDefault: true, jobId: true, parsedData: true } });
     return rows.map((r) => {
       const pd = (r.parsedData as { skills?: string[]; currentDesignation?: string } | null) ?? {};
       return { id: r.id, fileName: r.fileName, kind: r.kind, isDefault: r.isDefault, jobId: r.jobId, skills: pd.skills ?? [], designation: pd.currentDesignation ?? null };
@@ -123,19 +128,23 @@ export class CareerService {
   }
 
   async chooseResume(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId, userId);
-    return pickBestResume(await this.userResumes(userId), job);
+    const [job, resumes] = await Promise.all([this.requireJob(jobId, userId), this.userResumes(userId)]);
+    return pickBestResume(resumes, job);
   }
 
   /** Everything needed to apply to one job in one place. Nothing is submitted. */
   async applyPack(userId: string, jobId: string, opts: { profileId?: string; coverLetter: boolean; queue: boolean }) {
-    const job = await this.requireJob(jobId, userId);
-    const candidate = await this.matching.loadCandidate(userId, opts.profileId);
+    const [job, candidate, duplicate, resumes] = await Promise.all([
+      this.requireJob(jobId, userId),
+      this.matching.loadCandidate(userId, opts.profileId),
+      this.duplicateCheck(userId, jobId),
+      this.userResumes(userId),
+    ]);
     if (!candidate) throw new BadRequestException('Create your profile first.');
     const prefs = candidate.profile.preferences as CandidatePreferences | null;
 
     const computed = this.matching.scoreForCandidate(candidate, job);
-    const [duplicate, eligibility, resumes] = await Promise.all([this.duplicateCheck(userId, jobId), this.eligibility(userId, jobId), this.userResumes(userId)]);
+    const eligibility = checkEligibility(`${job.title}\n${job.description}`, prefs?.academics);
     const resume = pickBestResume(resumes, job);
 
     const warnings: string[] = [];
@@ -215,9 +224,8 @@ export class CareerService {
   }
 
   async interviewPrep(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId, userId);
-    const candidate = await this.matching.loadCandidate(userId);
-    const projects = candidate ? await this.prisma.project.findMany({ where: { profileId: candidate.profile.id }, take: 3, select: { title: true } }) : [];
+    const [job, candidate] = await Promise.all([this.requireJob(jobId, userId), this.matching.loadCandidate(userId)]);
+    const projects = (candidate?.profile.projects ?? []).slice(0, 3);
     return {
       jobId,
       title: job.title,
@@ -284,9 +292,10 @@ export class CareerService {
   }
 
   async referralHints(userId: string, jobId: string) {
-    const job = await this.requireJob(jobId, userId);
-    const candidate = await this.matching.loadCandidate(userId);
-    const edu = candidate ? await this.prisma.education.findFirst({ where: { profileId: candidate.profile.id }, orderBy: { endDate: 'desc' } }) : null;
+    const [job, candidate] = await Promise.all([this.requireJob(jobId, userId), this.matching.loadCandidate(userId)]);
+    // Dates are free text ("Jun 2023"), so compare the year in them rather than the strings.
+    const endYear = (d?: string | null) => (/present/i.test(d ?? '') ? 9999 : Number(/\d{4}/.exec(d ?? '')?.[0] ?? 0));
+    const edu = [...(candidate?.profile.educations ?? [])].sort((a, b) => endYear(b.endDate) - endYear(a.endDate))[0] ?? null;
     const computed = candidate ? this.matching.scoreForCandidate(candidate, job) : null;
     return buildReferralHints({
       company: job.companyName,
@@ -302,32 +311,26 @@ export class CareerService {
     const candidate = await this.matching.loadCandidate(userId);
     if (!candidate) throw new BadRequestException('Create your profile first.');
     const prefs = candidate.profile.preferences as CandidatePreferences | null;
-    const scam = assessScamRisk(`${input.title}\n${input.description}`);
-    const r = scoreJob({
-      candidateSkills: candidate.skills,
-      candidateExperienceYears: candidate.profile.experienceYears,
-      candidateLocation: candidate.profile.location,
-      candidateDesignation: candidate.profile.currentDesignation,
-      preferences: prefs,
-      job: {
-        title: input.title,
-        companyName: input.company,
-        description: input.description,
-        location: input.location ?? null,
-        employmentType: null,
-        workMode: null,
-        postedAt: new Date(),
-        createdAt: new Date(),
-      },
-    });
+    const job = {
+      title: input.title,
+      companyName: input.company,
+      description: input.description,
+      location: input.location ?? null,
+      employmentType: null,
+      workMode: null,
+      postedAt: new Date(),
+      createdAt: new Date(),
+    };
+    const features = jobFeatures(job);
+    const r = scorePrepared(this.matching.prepare(candidate), job, features);
     return {
       matchScore: r.matchScore,
       confidence: r.confidence,
       reasons: r.reasons.slice(0, 5),
       missingSkills: r.missingSkills.slice(0, 5),
       excludedReason: r.excludedReason,
-      scam: scam.risk,
-      eligibility: checkEligibility(`${input.title}\n${input.description}`, prefs?.academics).verdict,
+      scam: features.scam.risk,
+      eligibility: checkEligibility(features.eligibility, prefs?.academics).verdict,
     };
   }
 

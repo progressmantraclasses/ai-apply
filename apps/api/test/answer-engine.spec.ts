@@ -1,7 +1,7 @@
 import type { CandidateProfileDto, FormField } from '@applypilot/shared-types';
 import { MockAIProvider } from '../src/ai/ai-provider';
 import { findSimilar, normalizeQuestion, similarity } from '../src/ai/quality/answer-bank';
-import { answerQuestion, classifyQuestion, pickYesNo, resolveStructured, validateOption } from '../src/ai/quality/answer-engine';
+import { answerQuestion, classifyQuestion, clearAnswerCache, pickYesNo, resolveStructured, validateOption } from '../src/ai/quality/answer-engine';
 import { buildFactBank } from '../src/ai/quality/fact-bank';
 import { mapFormFields } from '../src/ai/quality/form-fill';
 
@@ -192,12 +192,15 @@ describe('answerQuestion (long form)', () => {
 });
 
 describe('mapFormFields', () => {
+  beforeEach(() => clearAnswerCache());
+
   const fields: FormField[] = [
     { id: 'spon', name: 'spon', label: 'Will you require visa sponsorship?', type: 'select', options: ['Yes', 'No'], required: true } as FormField,
     { id: 'notice', name: 'notice', label: 'Notice period', type: 'text', required: true } as FormField,
     { id: 'degree', name: 'degree', label: 'Highest degree', type: 'select', options: ['B.Tech', 'M.Tech', 'MBA'], required: true } as FormField,
     { id: 'hear', name: 'hear', label: 'How did you hear about us?', type: 'select', options: ['LinkedIn', 'Referral'], required: true } as FormField,
     { id: 'why', name: 'why', label: 'Why do you want to work at Northwind?', type: 'textarea', required: true } as FormField,
+    { id: 'lang', name: 'lang', label: 'Primary backend technology', type: 'text', required: false } as FormField,
   ];
 
   it('answers screening fields without the LLM, validates options and routes long text to the engine', async () => {

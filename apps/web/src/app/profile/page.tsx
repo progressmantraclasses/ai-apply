@@ -16,6 +16,7 @@ import { AppGate } from '@/components/app-gate';
 import { Badge, Button, Card, Input, Skeleton, Textarea } from '@/components/ui';
 import { WritingProfileEditor, type WritingPrefs } from '@/components/writing-profile-editor';
 import { SearchPreferencesEditor, type SearchPrefs } from '@/components/search-preferences-editor';
+import { ProfileAutofillSection, type ProfileAutofillValue } from '@/components/profile-autofill-section';
 import { apiFetch } from '@/lib/api';
 
 const MONTHS = [
@@ -137,6 +138,7 @@ function ProfileEditor() {
   const [achievements, setAchievements] = useState<AchievementDto[]>([]);
   const [writingPrefs, setWritingPrefs] = useState<WritingPrefs>({});
   const [searchPrefs, setSearchPrefs] = useState<SearchPrefs>({});
+  const [autofillPrefs, setAutofillPrefs] = useState<ProfileAutofillValue>({});
   const [message, setMessage] = useState<string | null>(null);
 
   const activeProfile = profiles.find((p) => p.id === selectedId) ?? profiles[0] ?? null;
@@ -176,6 +178,15 @@ function ProfileEditor() {
       setAchievements(activeProfile.achievements ?? []);
       setWritingPrefs({ screening: activeProfile.preferences?.screening, writing: activeProfile.preferences?.writing });
       setSearchPrefs({ search: activeProfile.preferences?.search, academics: activeProfile.preferences?.academics });
+      setAutofillPrefs({
+        personal: activeProfile.preferences?.personal,
+        address: activeProfile.preferences?.address,
+        eeo: activeProfile.preferences?.eeo,
+        links: activeProfile.preferences?.links,
+        other: activeProfile.preferences?.other,
+        screening: activeProfile.preferences?.screening,
+        autofillDisabledFields: activeProfile.preferences?.autofillDisabledFields ?? [],
+      });
     }
   }, [activeProfile?.id]);
 
@@ -211,7 +222,7 @@ function ProfileEditor() {
     if (parsed.educations?.length) setEducations(parsed.educations);
     if (parsed.projects?.length) setProjects(parsed.projects);
     setMessage(
-      `Loaded profile, experience & college details from "${resume.fileName}" (PDF saved at: ${resume.storagePath || resume.fileName}). Review and click Save Profile Changes.`,
+      `Loaded profile, experience & college details from "${resume.fileName}". Review and click Save Profile Changes.`,
     );
   };
 
@@ -261,7 +272,17 @@ function ProfileEditor() {
         preferences: {
           // Keep fields this form does not edit (e.g. workAuthorization) instead of dropping them on save.
           ...(activeProfile?.preferences ?? {}),
-          screening: writingPrefs.screening ?? undefined,
+          screening: {
+            ...(activeProfile?.preferences?.screening ?? {}),
+            ...(writingPrefs.screening ?? {}),
+            ...(autofillPrefs.screening ?? {}),
+          },
+          personal: autofillPrefs.personal ?? undefined,
+          address: autofillPrefs.address ?? undefined,
+          eeo: autofillPrefs.eeo ?? undefined,
+          links: autofillPrefs.links ?? undefined,
+          other: autofillPrefs.other ?? undefined,
+          autofillDisabledFields: autofillPrefs.autofillDisabledFields ?? [],
           writing: writingPrefs.writing ?? undefined,
           search: searchPrefs.search ?? undefined,
           academics: searchPrefs.academics ?? undefined,
@@ -910,6 +931,21 @@ function ProfileEditor() {
 
         <SearchPreferencesEditor value={searchPrefs} onChange={setSearchPrefs} />
         <WritingProfileEditor value={writingPrefs} onChange={setWritingPrefs} />
+        <ProfileAutofillSection
+          value={{
+            ...autofillPrefs,
+            screening: { ...(writingPrefs.screening ?? {}), ...(autofillPrefs.screening ?? {}) },
+          }}
+          onChange={(next) => {
+            setAutofillPrefs(next);
+            if (next.screening) {
+              setWritingPrefs((prev) => ({
+                ...prev,
+                screening: { ...(prev.screening ?? {}), ...next.screening },
+              }));
+            }
+          }}
+        />
 
         <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">
           <Button

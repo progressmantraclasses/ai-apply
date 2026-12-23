@@ -25,6 +25,7 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Prisma } from '@prisma/client';
+import { createHash } from 'crypto';
 import * as path from 'path';
 import {
   ALLOWED_RESUME_EXTENSIONS,
@@ -44,9 +45,11 @@ import { LocalStorageService } from '../storage/storage.module';
 import { AIModule, AIService } from '../ai/ai.module';
 import { ResumeParserService, mergeAiResume } from './resume-parser.service';
 import { buildResumeChecklist, generateSuggestions } from './resume-advisor';
-import { RESUME_TEMPLATES, type ResumeTemplate, renderResumeDocx, renderResumePdf, resumeToText } from './resume-render';
+import { careerProfile, normalizeResumeData } from './resume-data';
+import { RESUME_TEMPLATES, type ResumeTemplate, renderResumeDocx, renderResumePdf, resumeToText, toLatin } from './resume-render';
 import { scoreAts } from './ats-score';
-import { tailorResume } from './resume-tailor';
+import { type TailorResult, tailorResume } from './resume-tailor';
+import { UserCache } from './user-cache';
 import type { ParsedResumeData, PlanCode, TailorQuotaDto } from '@applypilot/shared-types';
 
 const MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
@@ -109,12 +112,21 @@ function verifyDocxZipBuffer(buffer: Buffer): boolean {
   return hasContentTypes && hasDocumentXml;
 }
 
+const hashOf = (...parts: unknown[]): string => createHash('sha256').update(parts.map((p) => (typeof p === 'string' ? p : JSON.stringify(p ?? null))).join('\u0000')).digest('hex');
+/** Without an explicit choice, only an identical request this soon after the last one counts as an accidental repeat. */
+const TAILOR_REPEAT_MS = 15_000;
+const TAILOR_CACHE_MS = 6 * 60 * 60_000;
+
 const resumeSuggestionsBodySchema = z.object({
   jobId: z.string().uuid().optional(),
+  /** false: only the instant rule-based part (checklist, ATS estimate), no model call. */
+  ai: z.boolean().optional(),
 });
 const resumeTailorBodySchema = z.object({
   jobId: z.string().uuid(),
   template: z.enum(RESUME_TEMPLATES as unknown as [string, ...string[]]).optional(),
+  /** true: always write a new version. false: return the saved version when nothing changed (not charged). */
+  regenerate: z.boolean().optional(),
 });
 const resumeMetaBodySchema = z.object({
   isDefault: z.boolean().optional(),
@@ -133,6 +145,13 @@ export class ResumesService {
   ) {}
 
   private readonly logger = new Logger(ResumesService.name);
+  // Every key starts with the user id, so nothing is ever shared between users.
+  private readonly tailorCache = new UserCache<{ result: TailorResult; savedId: string | null; at: number }>(TAILOR_CACHE_MS, 200);
+  private readonly parseCache = new UserCache<ParsedResumeData>(TAILOR_CACHE_MS, 100);
+  private readonly suggestionCache = new UserCache<NonNullable<Awaited<ReturnType<typeof generateSuggestions>>>>(TAILOR_CACHE_MS, 200);
+  private readonly tailorRuns = new Map<string, ReturnType<ResumesService['runTailor']>>();
+  /** Last tailoring request per free-plan user: requests run one after another so the daily limit is always checked on saved data. */
+  private readonly tailorQueue = new Map<string, Promise<unknown>>();
 
   async list(userId: string) {
     return this.prisma.resume.findMany({
@@ -219,12 +238,17 @@ export class ResumesService {
       });
     });
 
-    await this.queueService.enqueueResumeParse(resume.id, userId);
-    return this.parseResume(userId, resume.id);
+    try {
+      // Parsed here from the bytes we already have; the background parse is only needed when this one fails.
+      return await this.parseResume(userId, resume.id, { resume, buffer: file.buffer });
+    } catch (err) {
+      await this.queueService.enqueueResumeParse(resume.id, userId).catch(() => undefined);
+      throw err;
+    }
   }
 
   private safeName(...parts: Array<string | null | undefined>): string {
-    const base = parts.filter(Boolean).join('-').replace(/\.[a-z]+$/i, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    const base = toLatin(parts.filter(Boolean).join('-')).replace(/\.[a-z]+$/i, '').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     return `${base.slice(0, 80) || 'resume'}.pdf`;
   }
 
@@ -234,10 +258,12 @@ export class ResumesService {
     data: ParsedResumeData,
     meta: { kind: 'TAILORED' | 'GENERATED'; fileName: string; jobId?: string; template?: ResumeTemplate; maxPages?: number },
   ) {
-    const pdf = renderResumePdf(data, { template: meta.template, maxPages: meta.maxPages });
-    const stored = await this.storage.save(pdf, meta.fileName, `resumes/${userId}`);
-    const version =
-      (await this.prisma.resume.count({ where: { userId, parentResumeId: parent.id, jobId: meta.jobId ?? null, kind: meta.kind } })) + 1;
+    const pdf = renderResumePdf(data, { template: meta.template, maxPages: meta.maxPages, preferFewerPages: true });
+    const [stored, earlier] = await Promise.all([
+      this.storage.save(pdf, meta.fileName, `resumes/${userId}`),
+      this.prisma.resume.count({ where: { userId, parentResumeId: parent.id, jobId: meta.jobId ?? null, kind: meta.kind } }),
+    ]);
+    const version = earlier + 1;
     return this.prisma.resume.create({
       data: {
         userId,
@@ -260,35 +286,36 @@ export class ResumesService {
 
   async getTailorQuota(userId: string, jobId?: string | null): Promise<TailorQuotaDto> {
     const now = new Date();
-    const activeSub = await this.prisma.subscription.findFirst({
-      where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
-      orderBy: { endsAt: 'desc' },
-      select: { planCode: true },
-    });
-    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
-    const isUnlimited = hasUnlimitedTailorPlan(planCode);
+    const cleanJobId = jobId?.trim() || null;
     const dayStart = new Date();
     dayStart.setUTCHours(0, 0, 0, 0);
-
-    const todayTailored = await this.prisma.resume.findMany({
-      where: {
-        userId,
-        kind: 'TAILORED',
-        createdAt: { gte: dayStart },
-      },
-      select: { id: true, jobId: true },
-    });
+    const [activeSub, todayTailored, jobTailorCount] = await Promise.all([
+      this.prisma.subscription.findFirst({
+        where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
+        orderBy: { endsAt: 'desc' },
+        select: { planCode: true },
+      }),
+      this.prisma.resume.findMany({
+        where: {
+          userId,
+          kind: 'TAILORED',
+          createdAt: { gte: dayStart },
+        },
+        select: { id: true, jobId: true },
+      }),
+      cleanJobId
+        ? this.prisma.resume.count({
+            where: { userId, kind: 'TAILORED', jobId: cleanJobId },
+          })
+        : 0,
+    ]);
+    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
+    const isUnlimited = hasUnlimitedTailorPlan(planCode);
     const todayJobKeys = new Set(todayTailored.map((r) => r.jobId ?? r.id));
     const usedToday = todayJobKeys.size;
     const dailyLimit = isUnlimited ? null : FREE_DAILY_TAILOR_LIMIT;
     const remaining = isUnlimited ? null : Math.max(0, FREE_DAILY_TAILOR_LIMIT - usedToday);
 
-    const cleanJobId = jobId?.trim() || null;
-    const jobTailorCount = cleanJobId
-      ? await this.prisma.resume.count({
-          where: { userId, kind: 'TAILORED', jobId: cleanJobId },
-        })
-      : 0;
     const jobRegenerationsUsed = Math.max(0, jobTailorCount - 1);
     const jobRegenerationsLimit = isUnlimited ? null : FREE_PER_JOB_TAILOR_REGEN_LIMIT;
     const jobRegenerationsRemaining = isUnlimited
@@ -323,9 +350,53 @@ export class ResumesService {
     };
   }
 
-  /** Rewrite this resume for one job (facts stay fixed), render it to PDF and save it as a new resume version. */
-  async tailor(userId: string, id: string, jobId: string, opts: { template?: ResumeTemplate } = {}) {
-    const quota = await this.getTailorQuota(userId, jobId);
+  /**
+   * Rewrite this resume for one job (facts stay fixed), render it to PDF and save it as a new resume version.
+   * Limits: every saved version counts, exactly one per model run. The quota is checked before anything else, so the
+   * cache can never be used to get past a limit, and a repeated identical request returns the saved version uncharged.
+   */
+  async tailor(userId: string, id: string, jobId: string, opts: { template?: ResumeTemplate; regenerate?: boolean } = {}) {
+    const runKey = [userId, id, jobId, opts.template ?? '', String(opts.regenerate ?? '')].join(':');
+    const current = this.tailorRuns.get(runKey);
+    if (current) return current;
+    const run = this.runTailor(userId, id, jobId, opts).finally(() => this.tailorRuns.delete(runKey));
+    this.tailorRuns.set(runKey, run);
+    return run;
+  }
+
+  private async runTailor(userId: string, id: string, jobId: string, opts: { template?: ResumeTemplate; regenerate?: boolean }) {
+    // Independent reads start together; errors are still raised in the old order (limit, resume, job).
+    const early = Promise.allSettled([this.getById(userId, id), this.findJob(jobId)]);
+    const first = await this.getTailorQuota(userId, jobId);
+    if (first.isUnlimited) return this.tailorOnce(userId, jobId, opts, first, early);
+    const before = this.tailorQueue.get(userId);
+    const turn = (async () => {
+      if (!before) return this.tailorOnce(userId, jobId, opts, first, early);
+      await before.catch(() => undefined);
+      return this.tailorOnce(userId, jobId, opts, await this.getTailorQuota(userId, jobId), early);
+    })();
+    this.tailorQueue.set(userId, turn);
+    try {
+      return await turn;
+    } finally {
+      if (this.tailorQueue.get(userId) === turn) this.tailorQueue.delete(userId);
+    }
+  }
+
+  private findJob(jobId: string) {
+    return this.prisma.job.findUnique({
+      where: { id: jobId },
+      select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
+    });
+  }
+
+  private async tailorOnce(
+    userId: string,
+    jobId: string,
+    opts: { template?: ResumeTemplate; regenerate?: boolean },
+    quota: TailorQuotaDto,
+    early: Promise<[PromiseSettledResult<Awaited<ReturnType<ResumesService['getById']>>>, PromiseSettledResult<Awaited<ReturnType<ResumesService['findJob']>>>]>,
+  ) {
     if (!quota.isUnlimited && !quota.canTailorForThisJob) {
       if (quota.jobRegenLimitReached) {
         throw new ForbiddenException({
@@ -342,64 +413,81 @@ export class ResumesService {
         quota,
       });
     }
-    const resume = await this.getById(userId, id);
+    const [gotResume, gotJob] = await early;
+    if (gotResume.status === 'rejected') throw gotResume.reason;
+    const resume = gotResume.value;
     const data = resume.parsedData as unknown as ParsedResumeData | null;
     if (!data?.experiences && !data?.projects) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    const job = await this.prisma.job.findUnique({
-      where: { id: jobId },
-      select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
-    });
+    if (gotJob.status === 'rejected') throw gotJob.reason;
+    const job = gotJob.value;
     if (!job || !canUserAccessJob(job, userId)) {
       throw new NotFoundException('Job not found');
     }
-    const provider = await this.ai.getProviderForUser(userId);
-    const profile = await this.ai.getProfileForUser(userId, resume.profileId);
-    let result;
-    try {
-      result = await tailorResume(
-        provider,
-        { ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] },
-        { title: job.title, company: job.companyName, description: job.description },
-        { profile },
-      );
-    } catch (err) {
-      this.logger.warn(`tailor failed: ${err instanceof Error ? err.message : String(err)}`);
-      throw new ServiceUnavailableException('AI is unavailable right now. Add or check an API key in Settings and try again.');
+    const [provider, profile] = await Promise.all([this.ai.getProviderForUser(userId), this.ai.getProfileForUser(userId, resume.profileId)]);
+
+    const cacheKey = hashOf(resume.id, data, job.title, job.companyName, job.description, careerProfile(profile), profile?.preferences?.writing?.voice ?? '', opts.template ?? 'classic');
+    const hit = opts.regenerate ? undefined : this.tailorCache.get(userId, cacheKey);
+    if (hit?.savedId && (opts.regenerate === false || Date.now() - hit.at < TAILOR_REPEAT_MS)) {
+      const row = await this.prisma.resume.findFirst({ where: { id: hit.savedId, userId } });
+      if (row) return this.tailorResponse(row, hit.result, quota, true);
+    }
+    // A finished rewrite that could not be saved is reused, so the retry does not wait for the model again.
+    let result = hit && !hit.savedId ? hit.result : null;
+    if (!result) {
+      try {
+        result = await tailorResume(
+          provider,
+          normalizeResumeData(data),
+          { title: job.title, company: job.companyName, description: job.description },
+          { profile, template: opts.template, regenerate: Boolean(opts.regenerate) || (quota.jobTailorCount ?? 0) > 0 },
+        );
+      } catch (err) {
+        this.logger.warn(`tailor failed: ${err instanceof Error ? err.message : String(err)}`);
+        throw new ServiceUnavailableException('AI is unavailable right now. Add or check an API key in Settings and try again.');
+      }
+      this.tailorCache.set(userId, cacheKey, { result, savedId: null, at: Date.now() });
     }
     const saved = await this.saveDerived(userId, resume, result.data, {
       kind: 'TAILORED',
       fileName: this.safeName(data.fullName, job.companyName, job.title),
       jobId,
       template: opts.template,
-      maxPages: (result.data.experiences?.length ?? 0) > 3 ? 2 : 1,
+      maxPages: 2,
     });
-    const updatedQuota = await this.getTailorQuota(userId, jobId);
+    this.tailorCache.set(userId, cacheKey, { result, savedId: saved.id, at: Date.now() });
+    return this.tailorResponse(saved, result, await this.getTailorQuota(userId, jobId), false);
+  }
+
+  private tailorResponse(resume: Awaited<ReturnType<ResumesService['getById']>>, result: TailorResult, quota: TailorQuotaDto, cached: boolean) {
     return {
-      resume: saved,
+      resume,
       changes: result.changes,
       rejected: result.rejected,
       provider: result.provider,
       model: result.model,
       ats: result.ats ? { before: result.ats.before.score, after: result.ats.after.score, report: result.ats.after } : undefined,
-      quota: updatedQuota,
+      /** Keywords this job asks for that neither the resume nor the profile supports. Shown, never added. */
+      missingKeywords: result.ats ? [...result.ats.after.keywords.mustHaveMissing, ...result.ats.after.keywords.niceMissing] : [],
+      cached,
+      quota,
     };
   }
 
   /** ATS-style estimate for a resume, optionally against one job. No AI call: deterministic and explained. */
   async atsScore(userId: string, id: string, jobId?: string) {
-    const resume = await this.getById(userId, id);
+    const [resume, job] = await this.resumeAndJob(userId, id, jobId);
     const data = resume.parsedData as unknown as ParsedResumeData | null;
     if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    const job = jobId
-      ? await this.prisma.job.findUnique({
-          where: { id: jobId },
-          select: { title: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
-        })
-      : null;
-    if (jobId && (!job || !canUserAccessJob(job, userId))) {
-      throw new NotFoundException('Job not found');
-    }
-    return scoreAts({ ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] }, job?.description, job?.title);
+    return scoreAts(normalizeResumeData(data), job?.description, job?.title);
+  }
+
+  /** Loads both at once. A missing resume is reported before a missing or private job. */
+  private async resumeAndJob(userId: string, id: string, jobId?: string) {
+    const [resume, job] = await Promise.allSettled([this.getById(userId, id), jobId ? this.findJob(jobId) : null]);
+    if (resume.status === 'rejected') throw resume.reason;
+    if (job.status === 'rejected') throw job.reason;
+    if (jobId && (!job.value || !canUserAccessJob(job.value, userId))) throw new NotFoundException('Job not found');
+    return [resume.value, job.value] as const;
   }
 
   /** Re-render a resume's structured data as PDF or DOCX in one of the templates (no AI involved). */
@@ -407,7 +495,7 @@ export class ResumesService {
     const resume = await this.getById(userId, id);
     const data = resume.parsedData as unknown as ParsedResumeData | null;
     if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    const full = { ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] };
+    const full = normalizeResumeData(data);
     const base = this.safeName(data.fullName, 'resume').replace(/\.pdf$/, '');
     if (opts.format === 'docx') {
       return { buffer: await renderResumeDocx(full, { template: opts.template }), fileName: `${base}.docx`, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
@@ -420,49 +508,52 @@ export class ResumesService {
     const resume = await this.getById(userId, id);
     const data = resume.parsedData as unknown as ParsedResumeData | null;
     if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    return this.saveDerived(userId, resume, { ...data, skills: data.skills ?? [], experiences: data.experiences ?? [], educations: data.educations ?? [] }, {
+    return this.saveDerived(userId, resume, normalizeResumeData(data), {
       kind: 'GENERATED',
       fileName: this.safeName(data.fullName, 'resume'),
     });
   }
 
   /** Resume audit (always) + AI suggestions (when a provider works). Optionally compared against a job's JD. */
-  async suggest(userId: string, id: string, jobId?: string) {
-    const resume = await this.getById(userId, id);
-    const data = (resume.parsedData ?? null) as Partial<ParsedResumeData> | null;
-    if (!data) throw new BadRequestException('Parse this resume first (no structured data yet).');
-    const job = jobId
-      ? await this.prisma.job.findUnique({
-          where: { id: jobId },
-          select: { title: true, companyName: true, description: true, approvalStatus: true, recruiterUserId: true, metadata: true },
-        })
-      : null;
-    if (jobId && (!job || !canUserAccessJob(job, userId))) {
-      throw new NotFoundException('Job not found');
-    }
+  async suggest(userId: string, id: string, jobId?: string, opts: { ai?: boolean } = {}) {
+    const [resume, job] = await this.resumeAndJob(userId, id, jobId);
+    const raw = (resume.parsedData ?? null) as Partial<ParsedResumeData> | null;
+    if (!raw) throw new BadRequestException('Parse this resume first (no structured data yet).');
+    const data = normalizeResumeData(raw);
     const checklist = buildResumeChecklist(data, job?.description);
-    const provider = await this.ai.getProviderForUser(userId);
-    const ai = await generateSuggestions(provider, data, checklist, job ? { title: job.title, company: job.companyName, description: job.description } : undefined);
-    return { resumeId: resume.id, jobId: jobId ?? null, checklist, suggestions: ai?.suggestions ?? null, aiUsed: Boolean(ai), provider: ai?.provider ?? null, model: ai?.model ?? null };
+    const base = { resumeId: resume.id, jobId: jobId ?? null, checklist };
+    if (opts.ai === false) return { ...base, suggestions: null, aiUsed: false, provider: null, model: null };
+
+    const [provider, profile] = await Promise.all([this.ai.getProviderForUser(userId), this.ai.getProfileForUser(userId, resume.profileId)]);
+    const cacheKey = hashOf(data, job?.title ?? '', job?.companyName ?? '', job?.description ?? '', careerProfile(profile));
+    let ai = this.suggestionCache.get(userId, cacheKey) ?? null;
+    if (!ai) {
+      ai = await generateSuggestions(provider, data, checklist, job ? { title: job.title, company: job.companyName, description: job.description } : undefined, profile);
+      if (ai) this.suggestionCache.set(userId, cacheKey, ai);
+    }
+    return { ...base, suggestions: ai?.suggestions ?? null, aiUsed: Boolean(ai), provider: ai?.provider ?? null, model: ai?.model ?? null };
   }
 
-  async parseResume(userId: string, id: string) {
-    const resume = await this.getById(userId, id);
+  async parseResume(userId: string, id: string, known?: { resume: Awaited<ReturnType<ResumesService['getById']>>; buffer: Buffer }) {
+    const resume = known?.resume ?? (await this.getById(userId, id));
     await this.prisma.resume.update({
       where: { id: resume.id },
       data: { parseStatus: 'PROCESSING' },
     });
 
     try {
-      const buffer = await this.storage.read(resume.storagePath);
+      const buffer = known?.buffer ?? (await this.storage.read(resume.storagePath));
       const parsedText = await this.parser.extractText(buffer, resume.fileType);
       const rules = this.parser.parseStructuredText(parsedText);
       // The LLM reads company / role / dates / descriptions far better than rules; its answer is verified against
       // the resume text and merged. Any failure (no key, rate limit, bad JSON) keeps the rule-based result.
       let parsedData = mergeAiResume(rules, null, parsedText);
       try {
-        const aiResult = await this.ai.parseResume(userId, parsedText);
-        parsedData = mergeAiResume(rules, aiResult, parsedText);
+        // The same text gives the same structure: a re-upload or re-parse of an unchanged file skips the model.
+        const textKey = hashOf(parsedText);
+        const seen = this.parseCache.get(userId, textKey);
+        parsedData = seen ?? mergeAiResume(rules, await this.ai.parseResume(userId, parsedText), parsedText);
+        if (!seen && parsedData.parsedBy === 'ai') this.parseCache.set(userId, textKey, parsedData);
       } catch (err) {
         this.logger.warn(`AI resume parsing failed, using rule-based parse: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -643,9 +734,9 @@ export class ResumesController {
   suggestions(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(resumeSuggestionsBodySchema)) body: { jobId?: string },
+    @Body(new ZodValidationPipe(resumeSuggestionsBodySchema)) body: { jobId?: string; ai?: boolean },
   ) {
-    return this.resumesService.suggest(user.userId, id, body.jobId);
+    return this.resumesService.suggest(user.userId, id, body.jobId, { ai: body.ai });
   }
 
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
@@ -653,10 +744,10 @@ export class ResumesController {
   tailor(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', ParseUUIDPipe) id: string,
-    @Body(new ZodValidationPipe(resumeTailorBodySchema)) body: { jobId: string; template?: string },
+    @Body(new ZodValidationPipe(resumeTailorBodySchema)) body: { jobId: string; template?: string; regenerate?: boolean },
   ) {
     const template = RESUME_TEMPLATES.includes(body.template as ResumeTemplate) ? (body.template as ResumeTemplate) : undefined;
-    return this.resumesService.tailor(user.userId, id, body.jobId, { template });
+    return this.resumesService.tailor(user.userId, id, body.jobId, { template, regenerate: body.regenerate });
   }
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })

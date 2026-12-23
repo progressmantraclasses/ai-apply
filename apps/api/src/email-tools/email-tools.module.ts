@@ -14,7 +14,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Prisma } from '@prisma/client';
 import { lookup } from 'dns/promises';
-import { randomBytes } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { hostname } from 'os';
 import { z } from 'zod';
 import {
@@ -68,6 +68,7 @@ import {
   type DomainAuthInfo,
   type MailHosts,
   type SmtpBlockReason,
+  type SmtpDetailedResult,
   type SmtpOutcome,
 } from './email-verify';
 
@@ -75,6 +76,9 @@ const verifySchema = z.object({ email: z.string().trim().min(1).max(254) });
 const domainSchema = z.object({ domain: z.string().trim().min(3).max(300) });
 
 const PROBE_CHUNK = 8;
+/** How long a mail host that refused the TCP connection is skipped: the answer from this server will not change sooner. */
+const UNREACHABLE_TTL_MS = 5 * 60_000;
+const VERIFY_CACHE_SECONDS = 10 * 60;
 const MAX_CANDIDATES = 24;
 const MAX_WEBSITE_EMAILS = 25;
 const COMMON_COMPANY_LOCALS = [
@@ -92,6 +96,14 @@ const COMMON_COMPANY_LOCALS = [
   'founders',
 ];
 const USER_AGENT = 'ApplyJobsBot/1.0 (+email lookup; respects robots.txt)';
+
+interface SiteSnapshot {
+  origin: string | null;
+  organization?: string;
+  emails: Array<[string, string]>;
+  people: PersonName[];
+  pages: number;
+}
 
 interface ProbeResult {
   outcomes: Map<string, SmtpOutcome>;
@@ -114,6 +126,8 @@ interface ProbeResult {
 @Injectable()
 export class EmailToolsService {
   private readonly logger = new Logger(EmailToolsService.name);
+  /** MX host -> time until which it is skipped. Per process on purpose: it depends on this machine's network. */
+  private readonly unreachable = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -124,19 +138,21 @@ export class EmailToolsService {
 
   async getQuota(userId: string): Promise<EmailToolsQuotaDto> {
     const now = new Date();
-    const activeSub = await this.prisma.subscription.findFirst({
-      where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
-      orderBy: { endsAt: 'desc' },
-      select: { planCode: true },
-    });
-    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
-    const isUnlimited = hasUnlimitedEmailToolsPlan(planCode);
     const dayStart = new Date();
     dayStart.setUTCHours(0, 0, 0, 0);
-    const agg = await this.prisma.emailLookup.aggregate({
-      where: { userId, createdAt: { gte: dayStart } },
-      _sum: { units: true },
-    });
+    const [activeSub, agg] = await Promise.all([
+      this.prisma.subscription.findFirst({
+        where: { userId, status: 'ACTIVE', endsAt: { gt: now } },
+        orderBy: { endsAt: 'desc' },
+        select: { planCode: true },
+      }),
+      this.prisma.emailLookup.aggregate({
+        where: { userId, createdAt: { gte: dayStart } },
+        _sum: { units: true },
+      }),
+    ]);
+    const planCode = (activeSub?.planCode ?? 'FREE') as PlanCode;
+    const isUnlimited = hasUnlimitedEmailToolsPlan(planCode);
     const usedToday = agg._sum.units ?? 0;
     return {
       planCode,
@@ -200,8 +216,23 @@ export class EmailToolsService {
     return this.cache.getOrSet(`emailtools:auth:${domain}`, 3600, () => resolveDomainAuth(domain));
   }
 
-  /** RCPT-probes `emails` (all at `domain`) plus one random address with multi-MX failover & policy diagnostics. */
-  private async probeAddresses(domain: string, mail: MailHosts, emails: string[]): Promise<ProbeResult> {
+  private isUnreachable(host: string): boolean {
+    const until = this.unreachable.get(host);
+    if (!until) return false;
+    if (until > Date.now()) return true;
+    this.unreachable.delete(host);
+    return false;
+  }
+
+  private noteReachability(host: string, results: SmtpDetailedResult[]): void {
+    if (!results.length || !results.every((r) => r.unreachable)) return;
+    if (this.unreachable.size > 1000) this.unreachable.clear();
+    this.unreachable.set(host, Date.now() + UNREACHABLE_TTL_MS);
+  }
+
+  /** RCPT-probes `emails` (all at `domain`) plus one random address with multi-MX failover & policy diagnostics.
+   *  Once the server is known to accept anything, only the first `mustProbe` addresses are still worth asking about. */
+  private async probeAddresses(domain: string, mail: MailHosts, emails: string[], mustProbe = emails.length): Promise<ProbeResult> {
     const outcomes = new Map<string, SmtpOutcome>(emails.map((e) => [e, 'unknown']));
     const diagnostics = new Map<string, { code: number | null; diagnostic: string | null; mailboxFull: boolean; blockReason: SmtpBlockReason }>();
     const result: ProbeResult = {
@@ -219,17 +250,17 @@ export class EmailToolsService {
     if (!this.probeEnabled() || !mail.hasMail || !emails.length) return result;
 
     // Gather up to 3 public MX hosts in priority order for failover (skip private/loopback targets).
-    const publicHosts: string[] = [];
-    for (const h of mail.hosts.slice(0, 3)) {
-      try {
-        const addrs = await lookup(h, { all: true });
-        if (addrs.length && !addrs.some((a) => isPrivateAddress(a.address))) {
-          publicHosts.push(h);
+    const checked = await Promise.all(
+      mail.hosts.slice(0, 3).map(async (h) => {
+        try {
+          const addrs = await lookup(h, { all: true });
+          return addrs.length > 0 && !addrs.some((a) => isPrivateAddress(a.address)) ? h : null;
+        } catch {
+          return null; // try next MX
         }
-      } catch {
-        /* try next MX */
-      }
-    }
+      }),
+    );
+    const publicHosts = checked.filter((h): h is string => h !== null && !this.isUnreachable(h));
     if (!publicHosts.length) return result;
 
     // Never emit bare localhost.localdomain or a personal SMTP_USER; use EMAIL_PROBE_HELO_HOST or a clean domain FQDN.
@@ -239,6 +270,7 @@ export class EmailToolsService {
 
     let chosenHost = publicHosts[0];
     for (let i = 0; i < emails.length; i += PROBE_CHUNK) {
+      if (result.catchAll === true && i >= mustProbe) break;
       const chunk = emails.slice(i, i + PROBE_CHUNK);
       let res = await smtpProbeDetailed({
         host: chosenHost,
@@ -247,6 +279,7 @@ export class EmailToolsService {
         rcpts: [...chunk, random],
         timeoutMs: 9000,
       });
+      this.noteReachability(chosenHost, res);
 
       // On the first chunk, fail over to backup MX hosts if primary timed out / greylisted (skip pointless retry on Spamhaus IP blocks).
       if (i === 0 && res.every((o) => o.outcome === 'unknown')) {
@@ -260,6 +293,7 @@ export class EmailToolsService {
               rcpts: [...chunk, random],
               timeoutMs: 7500,
             });
+            this.noteReachability(altHost, altRes);
             const altAnswered = altRes.some((o) => o.outcome !== 'unknown');
             const altHasDiag = altRes.some((o) => o.code > 0);
             if (altAnswered || (altHasDiag && !res.some((o) => o.code > 0))) {
@@ -464,8 +498,15 @@ export class EmailToolsService {
 
   async verify(userId: string, raw: string): Promise<EmailVerifyResultDto> {
     if (!parseEmail(raw)) return invalidSyntaxResult(raw); // pure syntax failure costs nothing
+    const parsed = parseEmail(raw)!;
+    // DNS answers are cached and shared, so look them up while the quota is being checked.
+    void this.getMailInfo(parsed.domain).catch(() => undefined);
+    void this.getDomainAuth(parsed.domain).catch(() => undefined);
     await this.assertQuota(userId, 1);
-    const result = await this.verifyEmail(raw);
+    // A repeat check within minutes reuses the answer instead of asking the mail server again. Inconclusive answers are not kept.
+    const key = `emailtools:verify:${createHash('sha256').update(parsed.email).digest('hex')}`;
+    const result = await this.cache.getOrSet(key, VERIFY_CACHE_SECONDS, () => this.verifyEmail(raw));
+    if (result.checks.smtp !== 'accepted' && result.checks.smtp !== 'rejected' && result.verifiedBy !== 'api') await this.cache.del(key);
     await this.record(userId, 'VERIFY', result.email, 1, result);
     return result;
   }
@@ -488,18 +529,18 @@ export class EmailToolsService {
   }
 
   /** Cached, JSON-safe snapshot of a company's public pages (emails + people), shared by verify and domain search. */
-  private siteSnapshot(domain: string): Promise<{ emails: Array<[string, string]>; people: PersonName[]; pages: number }> {
-    return this.cache.getOrSet(`emailtools:site:${domain}`, 3600, async () => {
+  private siteSnapshot(domain: string): Promise<SiteSnapshot> {
+    return this.cache.getOrSet(`emailtools:site2:${domain}`, 3600, async () => {
       const s = await this.scrapeSite(domain);
-      return { emails: [...s.emails.entries()], people: s.people, pages: s.pages };
+      return { origin: s.origin, organization: s.organization, emails: [...s.emails.entries()], people: s.people, pages: s.pages };
     });
   }
 
-  private async fetchHtml(url: string): Promise<{ html: string; url: string } | null> {
+  private async fetchHtml(url: string, timeoutMs = 8000): Promise<{ html: string; url: string } | null> {
     try {
       const res = await safeFetch(
         url,
-        { headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml' }, signal: AbortSignal.timeout(8000) },
+        { headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml' }, signal: AbortSignal.timeout(timeoutMs) },
         { maxBytes: 5 * 1024 * 1024 },
       );
       if (!res.ok || !/html|xml/i.test(res.headers.get('content-type') || 'html')) return null;
@@ -530,10 +571,13 @@ export class EmailToolsService {
     let origin: string | null = null;
     let organization: string | undefined;
     let pages = 0;
+    let robots = '';
 
     for (const host of [domain, `www.${domain}`]) {
+      const robotsRequest = this.fetchRobots(`https://${host}`);
       const home = await this.fetchHtml(`https://${host}/`);
       if (!home) continue;
+      robots = await robotsRequest;
       origin = `https://${host}`;
       pages += 1;
       organization = home.html.match(/property=["']og:site_name["'][^>]*content=["']([^"']{1,80})["']/i)?.[1]
@@ -544,16 +588,13 @@ export class EmailToolsService {
     }
     if (!origin) return { origin, emails, people, pages };
 
-    const robots = await this.fetchRobots(origin);
     const paths = SCAN_PATHS.filter((p) => p !== '/' && robotsAllows(robots, p)).slice(0, MAX_PAGES - 1);
-    for (let i = 0; i < paths.length; i += 3) {
-      const batch = await Promise.all(paths.slice(i, i + 3).map((p) => this.fetchHtml(`${origin}${p}`)));
-      for (const page of batch) {
-        if (!page) continue;
-        pages += 1;
-        for (const e of extractEmails(page.html, domain)) if (!emails.has(e)) emails.set(e, page.url);
-        people.push(...extractPeople(page.html));
-      }
+    // At most MAX_PAGES - 1 small pages, fetched together; a slow secondary page is not worth the full wait.
+    for (const page of await Promise.all(paths.map((p) => this.fetchHtml(`${origin}${p}`, 5000)))) {
+      if (!page) continue;
+      pages += 1;
+      for (const e of extractEmails(page.html, domain)) if (!emails.has(e)) emails.set(e, page.url);
+      people.push(...extractPeople(page.html));
     }
     const seen = new Set<string>();
     const unique = people.filter((p) => {
@@ -579,7 +620,9 @@ export class EmailToolsService {
       };
     }
 
-    const site = await this.scrapeSite(domain);
+    const snapshot = await this.siteSnapshot(domain);
+    const site = { ...snapshot, emails: new Map(snapshot.emails) };
+    if (!site.origin) await this.cache.del(`emailtools:site2:${domain}`); // a failed fetch must not stick for an hour
     if (!site.origin) notes.push('The company website could not be fetched, so only the mail server was checked.');
 
     const websiteEmails = [...site.emails.keys()].slice(0, MAX_WEBSITE_EMAILS);
@@ -607,7 +650,7 @@ export class EmailToolsService {
     }
 
     const toProbe = [...websiteEmails, ...candidates.map((c) => c.email), ...roleCandidates];
-    const probe = await this.probeAddresses(domain, mail, toProbe);
+    const probe = await this.probeAddresses(domain, mail, toProbe, websiteEmails.length);
     if (probe.catchAll) notes.push('This domain accepts mail for any address (catch-all), so guessed addresses cannot be confirmed.');
     if (!probe.available) {
       notes.push(

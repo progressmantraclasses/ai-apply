@@ -94,3 +94,89 @@ describe('recommendations()', () => {
     expect(await service.recommendations('u1')).toHaveLength(0);
   });
 });
+
+describe('recommendations(): history, caching and storage', () => {
+  const dev = (i: number, over: Record<string, unknown> = {}) =>
+    mkJob(i, { title: 'Software Developer', location: 'Pune', updatedAt: new Date(1_000), description: 'React and Node.js developer role. '.repeat(8), ...over });
+
+  it('hides the same posting from another source once the user applied to one copy', async () => {
+    const { service, prisma } = setup([dev(1, { companyName: 'Acme' }), dev(2, { companyName: 'Other' })]);
+    (prisma.application.findMany as unknown as jest.Mock).mockResolvedValue([{ jobId: 'x', job: { companyName: 'ACME', title: 'Software  Developer', location: 'Pune' } }]);
+    expect((await service.recommendations('u1')).map((r) => r.job.companyName)).toEqual(['Other']);
+  });
+
+  it('asks the database to leave out senior and stale postings for a fresher', async () => {
+    const { service, prisma } = setup([dev(1)]);
+    await service.recommendations('u1');
+    const where = JSON.stringify((prisma.job.findMany as unknown as jest.Mock).mock.calls[0][0].where);
+    expect(where).toContain('"careerLevel":{"not":"SENIOR"}');
+    expect(where).toContain('"minExperience":{"lte":3}');
+    expect(where).toContain('"postedAt":{"gte"');
+  });
+
+  it('reads each description once and picks up an edited job', async () => {
+    const full = [dev(1), dev(2, { companyName: 'Two' })];
+    const { service, prisma } = setup(full);
+    const findMany = prisma.job.findMany as unknown as jest.Mock;
+    let updatedAt = new Date(1_000);
+    let description = full[0].description;
+    findMany.mockImplementation(async (args: { select?: { description?: boolean }; where?: { id?: { in: string[] } } }) =>
+      args.select?.description
+        ? full.filter((j) => args.where!.id!.in.includes(j.id)).map((j) => ({ id: j.id, description }))
+        : full.map(({ description: _d, ...j }) => ({ ...j, updatedAt })),
+    );
+    const reads = () => findMany.mock.calls.filter(([a]) => a.select?.description).length;
+    const first = await service.recommendations('u1');
+    expect(first[0].job.description).toContain('React');
+    await service.recommendations('u2');
+    expect(reads()).toBe(1);
+    updatedAt = new Date(2_000);
+    description = 'Now a Kubernetes role. '.repeat(10);
+    expect((await service.recommendations('u1'))[0].match.missingSkills).toContain('Kubernetes');
+    expect(reads()).toBe(2);
+  });
+
+  it('answers without waiting for scores to be stored', async () => {
+    const { service, prisma } = setup([dev(1)]);
+    (prisma.jobMatch.findMany as unknown as jest.Mock).mockReturnValue(new Promise(() => undefined));
+    expect(await service.recommendations('u1')).toHaveLength(1);
+  });
+
+  it('gives each user and each profile change its own version', async () => {
+    const { service } = setup([dev(1)]);
+    const profiles = (service as unknown as { profilesService: { list: jest.Mock } }).profilesService;
+    const a = (await service.rankingContext('u1'))!.version;
+    expect((await service.rankingContext('u1'))!.version).toBe(a);
+    expect((await service.rankingContext('u2'))!.version).not.toBe(a);
+    const [p] = await profiles.list();
+    profiles.list.mockResolvedValue([{ ...p, skills: [...p.skills, { name: 'Docker' }] }]);
+    expect((await service.rankingContext('u1'))!.version).not.toBe(a);
+  });
+});
+
+describe('analyzeJobForUser()', () => {
+  it('returns the rule-based text at once, then the AI summary while the match is unchanged', async () => {
+    const job = mkJob(1, { title: 'Software Developer', location: 'Pune', updatedAt: new Date(1), approvalStatus: 'APPROVED' });
+    const { service, prisma, aiCalls } = setup([job]);
+    let row: Record<string, unknown> | null = null;
+    Object.assign(prisma.job, { findUnique: jest.fn(async () => job) });
+    Object.assign(prisma.jobMatch, {
+      findMany: jest.fn(async () => (row ? [row] : [])),
+      upsert: jest.fn(async ({ create }: { create: Record<string, unknown> }) => (row = { id: 'm1', ...create })),
+      updateMany: jest.fn(async ({ data }: { data: Record<string, unknown> }) => { row = { ...row, ...data }; return { count: 1 }; }),
+    });
+    let finish: (v: unknown) => void = () => undefined;
+    aiCalls.mockResolvedValue({ summarizeMatch: () => new Promise((r) => { finish = r; }) });
+
+    const first = await service.analyzeJobForUser('u1', 'job-1');
+    expect(first.explanation).toMatch(/match \(/);
+    await new Promise((r) => setImmediate(r));
+    finish({ data: { explanation: 'AI says hello' } });
+    await new Promise((r) => setImmediate(r));
+
+    const second = await service.analyzeJobForUser('u1', 'job-1');
+    expect(second.explanation).toBe('AI says hello');
+    expect(second.matchScore).toBe(first.matchScore);
+    expect(aiCalls).toHaveBeenCalledTimes(1);
+  });
+});

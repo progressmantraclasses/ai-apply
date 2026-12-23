@@ -1,6 +1,7 @@
 import type { ParsedResumeData } from '@applypilot/shared-types';
 import { bulletsOf, resumeToText } from './resume-render';
-import { extractJdKeywords, extractSkills, sameSkill } from '../ai/quality/skills';
+import { type JobKeywords, jobKeywords, stem } from '../ai/quality/jd-brief';
+import { canonicalSkill, extractSkills, sameSkill } from '../ai/quality/skills';
 import { tokenize } from '../ai/quality/fact-bank';
 
 /**
@@ -33,10 +34,11 @@ export interface AtsReport {
 }
 
 const ACTION_VERBS = new Set(
-  `built developed designed implemented created led managed improved reduced increased optimized optimised launched delivered automated migrated integrated architected maintained wrote shipped analyzed analysed deployed configured tested debugged refactored scaled streamlined collaborated mentored owned drove initiated established coordinated resolved trained conducted presented negotiated generated achieved secured supported organized organised produced researched evaluated redesigned simplified accelerated cut grew won secured reviewed documented`.split(
+  `built developed designed implemented created led managed improved reduced increased optimized optimised launched delivered automated migrated integrated architected maintained wrote shipped analyzed analysed deployed configured tested debugged refactored scaled streamlined collaborated mentored owned drove initiated established coordinated resolved trained conducted presented negotiated generated achieved secured supported organized organised produced researched evaluated redesigned simplified accelerated cut grew won secured reviewed documented tracked trained taught planned prepared processed handled sourced hired onboarded recruited audited reconciled filed budgeted forecasted sold closed upsold marketed promoted edited published supervised guided coached advised assisted operated monitored inspected repaired installed assembled treated administered counselled scheduled arranged hosted ran set introduced replaced rewrote ported containerised containerized modelled modeled visualised visualized cleaned extracted scraped published extended added fixed made used served`.split(
     /\s+/,
   ),
 );
+const isAction = (w: string) => ACTION_VERBS.has(w) || (w.length > 5 && /(?:ated|ised|ized|ified|ened|ented|ished|osed|ured)$/.test(w));
 const BUZZ = /(team player|hard[- ]working|results[- ]driven|detail[- ]oriented|self[- ]starter|go[- ]getter|passionate|synergy|think outside the box)/gi;
 const METRIC = /\d[\d,.]*\s?(%|x\b|[kKmMbB]\b|\+|users|customers|requests|ms\b|seconds|hours|days|\$|₹|lpa)|\b(?:by|to|from|over|under)\s+\d/;
 
@@ -50,13 +52,15 @@ export function scoreAts(data: Partial<ParsedResumeData>, jdText?: string | null
     ...(data.projects ?? []).flatMap((p) => p.technologies ?? []),
     ...extractSkills(text),
   ]);
-  const hasSkill = (k: string) => [...resumeSkills].some((s) => sameSkill(s, k));
+  const resumeStems = new Set((text.match(/[A-Za-z][A-Za-z&/-]{2,}/g) ?? []).map(stem));
+  // Words taken from the JD itself (fields the skill list does not cover) match on the word stem.
+  const hasSkill = (k: string) => [...resumeSkills].some((s) => sameSkill(s, k)) || (!canonicalSkill(k) && resumeStems.has(stem(k)));
   const hasJd = Boolean(jdText && jdText.trim().length > 40);
   const tips: string[] = [];
   const breakdown: AtsBreakdownItem[] = [];
 
   // ---- 1. keywords (40) -------------------------------------------------------------------------------------
-  const kw = hasJd ? extractJdKeywords(jdText as string) : { mustHave: [], niceToHave: [], all: [], counts: {} as Record<string, number> };
+  const kw = hasJd ? jobKeywords(jdText) : ({ mustHave: [], niceToHave: [], all: [], counts: {}, approximate: false } as JobKeywords);
   const mustMatched = kw.mustHave.filter(hasSkill);
   const mustMissing = kw.mustHave.filter((k) => !hasSkill(k));
   const niceMatched = kw.niceToHave.filter(hasSkill);
@@ -69,6 +73,8 @@ export function scoreAts(data: Partial<ParsedResumeData>, jdText?: string | null
     const nice = kw.niceToHave.length ? pct(niceMatched.length, kw.niceToHave.length) : 1;
     keywordScore = 40 * (kw.mustHave.length ? must * 0.85 + nice * 0.15 : 1);
     kwNotes.push(`${mustMatched.length}/${kw.mustHave.length} must-have keywords found`);
+    if (kw.approximate) kwNotes.push("Keywords taken from the job description's own wording");
+    if (!kw.mustHave.length) kwNotes.push('This job description names no specific skills to match');
     if (mustMissing.length) {
       kwNotes.push(`Missing: ${mustMissing.slice(0, 8).join(', ')}`);
       tips.push(`If you genuinely have them, add these JD keywords where you used them: ${mustMissing.slice(0, 6).join(', ')}.`);
@@ -151,7 +157,7 @@ export function scoreAts(data: Partial<ParsedResumeData>, jdText?: string | null
   const cNotes: string[] = [];
   let content = 0;
   if (bullets.length) {
-    const action = bullets.filter((b) => ACTION_VERBS.has((b.split(/\s+/)[0] || '').toLowerCase().replace(/[^a-z]/g, ''))).length;
+    const action = bullets.filter((b) => isAction((b.split(/\s+/)[0] || '').toLowerCase().replace(/[^a-z]/g, ''))).length;
     const metrics = bullets.filter((b) => METRIC.test(b)).length;
     const longBullets = bullets.filter((b) => b.split(/\s+/).length > 32).length;
     content += 10 * pct(action, bullets.length);

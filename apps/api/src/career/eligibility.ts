@@ -25,7 +25,7 @@ export interface EligibilityResult {
 
 const BRANCHES: Array<[string, RegExp]> = [
   ['CSE', /\b(cse|computer science|cs\b|computer engineering)\b/i],
-  ['IT', /\b(it\b|information technology)\b/i],
+  ['IT', /\bIT\b|\binformation technology\b/],
   ['ECE', /\b(ece|electronics and communication|electronics & communication|e&c)\b/i],
   ['EEE', /\b(eee|electrical)\b/i],
   ['Mechanical', /\b(mechanical|mech)\b/i],
@@ -46,15 +46,18 @@ const DEGREES: Array<[string, RegExp]> = [
 export function extractEligibility(text: string): EligibilityRequirements {
   const t = text || '';
   let minCgpa: number | null = null;
-  const cg = t.match(/(\d(?:\.\d{1,2})?)\s*\+?\s*(?:cgpa|gpa)\b|(?:cgpa|gpa)[^0-9]{0,25}(\d(?:\.\d{1,2})?)/i);
+  const cg = /gpa/i.test(t) && t.match(/(\d(?:\.\d{1,2})?)\s*\+?\s*(?:cgpa|gpa)\b|(?:cgpa|gpa)[^0-9]{0,25}(\d(?:\.\d{1,2})?)/i);
   if (cg) {
     const v = Number(cg[1] ?? cg[2]);
     if (v > 0 && v <= 10) minCgpa = v;
   }
   let minPercent: number | null = null;
-  const pc = t.match(/(\d{2}(?:\.\d+)?)\s*%\s*(?:and above|or above|or more|\+|throughout|aggregate|in (?:10th|12th|graduation|ug|pg))?/i);
+  // Only a percentage tied to marks counts; "80% remote" or "50% bonus" is not an eligibility rule.
+  const pc = t.includes('%') && t.match(
+    /(\d{2}(?:\.\d+)?)\s*%\s*(?:marks|and above|or above|throughout|aggregate|(?:marks )?in (?:class )?(?:10|12|x\b|graduation|ug|pg|academics))|(?:marks|aggregate|academics|10th|12th|graduation|percentage)[^.\n%]{0,40}?(\d{2}(?:\.\d+)?)\s*%/i,
+  );
   if (pc) {
-    const v = Number(pc[1]);
+    const v = Number(pc[1] ?? pc[2]);
     if (v >= 40 && v <= 95) minPercent = v;
   }
   const batchYears = new Set<number>();
@@ -64,18 +67,24 @@ export function extractEligibility(text: string): EligibilityRequirements {
     if (/batch|pass[- ]?outs?|graduat|class of|pursuing|completing/i.test(around)) batchYears.add(year);
   }
   const noBacklogs = /\bno\s+(?:active\s+|standing\s+|current\s+)?(?:backlogs?|arrears?)\b|\bwithout (?:any )?backlogs?\b/i.test(t);
+  // A branch is a requirement only where the posting talks about degrees, and not when related fields are accepted.
+  const branchText = t
+    .split(/\n|;|\.\s/)
+    .filter((l) => /\b(b\.?\s?tech|b\.?\s?e\b|m\.?\s?tech|degree|branch|branches|stream|discipline|batch|graduates?|bachelor|eligib)/i.test(l))
+    .filter((l) => !/\b(related|equivalent|similar|relevant|any (?:branch|stream|discipline|degree|graduate))\b/i.test(l))
+    .join('\n');
   return {
     minCgpa,
     minPercent,
     batchYears: [...batchYears].sort(),
     noBacklogs,
     degrees: DEGREES.filter(([, re]) => re.test(t)).map(([n]) => n),
-    branches: BRANCHES.filter(([, re]) => re.test(t)).map(([n]) => n),
+    branches: BRANCHES.filter(([, re]) => re.test(branchText)).map(([n]) => n),
   };
 }
 
-export function checkEligibility(text: string, academics: AcademicProfile | undefined | null): EligibilityResult {
-  const req = extractEligibility(text);
+export function checkEligibility(posting: string | EligibilityRequirements, academics: AcademicProfile | undefined | null): EligibilityResult {
+  const req = typeof posting === 'string' ? extractEligibility(posting) : posting;
   const a = academics ?? {};
   const checks: EligibilityCheck[] = [];
 

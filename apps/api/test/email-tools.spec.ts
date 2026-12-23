@@ -452,3 +452,111 @@ describe('catch-all site evidence', () => {
     expect(blocked.verdict).toMatch(/REACHER|Reacher/);
   });
 });
+
+describe('latency without extra probing', () => {
+  const wait = <T>(ms: number, v: T) => new Promise<T>((r) => setTimeout(() => r(v), ms));
+  type Detail = Awaited<ReturnType<typeof smtpProbeDetailed>>[number];
+  const answer = (outcome: Detail['outcome'], extra: Partial<Detail> = {}): Detail => ({ outcome, policyRejected: false, code: outcome === 'unknown' ? 0 : 250, text: '', ...extra });
+  let spy: jest.SpyInstance;
+
+  const service = () => {
+    const store = new Map<string, unknown>();
+    const cache = {
+      getOrSet: jest.fn(async (k: string, _t: number, fn: () => Promise<unknown>) => {
+        if (!store.has(k)) store.set(k, await fn());
+        return store.get(k);
+      }),
+      del: jest.fn(async (k: string) => void store.delete(k)),
+    };
+    const prisma = {
+      subscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      emailLookup: { aggregate: jest.fn().mockResolvedValue({ _sum: { units: 0 } }), create: jest.fn().mockResolvedValue({}) },
+    };
+    return new EmailToolsService(prisma as never, cache as never);
+  };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    process.env.EMAIL_CHECK_GRAVATAR = 'false';
+    mx.mockResolvedValue([{ exchange: 'mx1.acme.com', priority: 10 }, { exchange: 'mx2.acme.com', priority: 20 }]);
+    (dns.resolveTxt as jest.Mock).mockResolvedValue([]);
+    (dns.lookup as jest.Mock).mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    spy = jest.spyOn(await import('../src/email-tools/email-verify'), 'smtpProbeDetailed');
+  });
+  afterEach(() => {
+    spy.mockRestore();
+    delete process.env.EMAIL_CHECK_GRAVATAR;
+  });
+
+  it('looks up SPF and DMARC at the same time', async () => {
+    (dns.resolveTxt as jest.Mock).mockImplementation(() => wait(80, [['v=spf1 -all']]));
+    const t = Date.now();
+    await resolveDomainAuth('acme.com');
+    expect(Date.now() - t).toBeLessThan(150);
+    expect(dns.resolveTxt).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps "lookup failed" (null) apart from "no record" (false)', async () => {
+    (dns.resolveTxt as jest.Mock).mockImplementation(async (h: string) => {
+      throw Object.assign(new Error('x'), { code: h.startsWith('_dmarc') ? 'ENOTFOUND' : 'ETIMEOUT' });
+    });
+    expect(await resolveDomainAuth('acme.com')).toEqual({ spf: null, dmarc: false, dmarcPolicy: null });
+  });
+
+  it('answers a repeat check from cache when the mail server gave a clear answer', async () => {
+    spy.mockImplementation(async (o: { rcpts: string[] }) => o.rcpts.map((r) => answer(r.startsWith('zz') ? 'rejected' : 'accepted')));
+    const svc = service();
+    expect((await svc.verify('u1', 'jane@acme.com')).status).toBe('valid');
+    expect((await svc.verify('u2', 'jane@acme.com')).status).toBe('valid');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again when the first answer was inconclusive', async () => {
+    spy.mockImplementation(async (o: { rcpts: string[] }) => o.rcpts.map(() => answer('unknown', { code: 450, text: '450 greylisted', blockReason: 'greylisted' })));
+    const svc = service();
+    jest.spyOn(svc as unknown as { siteSnapshot: () => Promise<unknown> }, 'siteSnapshot').mockResolvedValue({ origin: null, emails: [], people: [], pages: 0 });
+    await svc.verify('u1', 'jane@acme.com');
+    const first = spy.mock.calls.length;
+    await svc.verify('u1', 'jane@acme.com');
+    expect(spy.mock.calls.length).toBe(first * 2);
+  });
+
+  it('does not wait again for a mail host that could not be reached a moment ago', async () => {
+    spy.mockImplementation(async (o: { rcpts: string[] }) => o.rcpts.map(() => answer('unknown', { unreachable: true })));
+    const svc = service();
+    jest.spyOn(svc as unknown as { siteSnapshot: () => Promise<unknown> }, 'siteSnapshot').mockResolvedValue({ origin: null, emails: [], people: [], pages: 0 });
+    const a = await svc.verifyEmail('jane@acme.com');
+    expect(spy).toHaveBeenCalledTimes(2); // both MX hosts tried once
+    const b = await svc.verifyEmail('john@acme.com');
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect([a.status, b.status]).toEqual(['unknown', 'unknown']);
+  });
+
+  it('marks a refused connection as unreachable, but not a server that answered', async () => {
+    spy.mockRestore();
+    const [refused] = await smtpProbeDetailed({ host: '127.0.0.1', port: 1, helo: 'x', from: 'v@x.y', rcpts: ['a@b.co'] });
+    expect(refused).toMatchObject({ outcome: 'unknown', unreachable: true });
+    const server = createServer((s) => s.end());
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const [closed] = await smtpProbeDetailed({ host: '127.0.0.1', port: (server.address() as { port: number }).port, helo: 'x', from: 'v@x.y', rcpts: ['a@b.co'] });
+    expect(closed.unreachable).toBeUndefined();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it('domain search stops probing guesses once the domain is known to accept anything', async () => {
+    spy.mockImplementation(async (o: { rcpts: string[] }) => o.rcpts.map(() => answer('accepted')));
+    const svc = service();
+    const people = Array.from({ length: 8 }, (_, i) => ({ first: `Jane${'abcdefgh'[i]}`, last: 'Doe' }));
+    const snap = jest.spyOn(svc as unknown as { siteSnapshot: () => Promise<unknown> }, 'siteSnapshot').mockResolvedValue({
+      origin: 'https://acme.com',
+      emails: [['sales@acme.com', 'https://acme.com/contact']],
+      people,
+      pages: 2,
+    });
+    const { result } = await svc.searchDomain('acme.com');
+    expect(snap).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(result.acceptAll).toBe(true);
+    expect(result.emails.find((e) => e.email === 'sales@acme.com')?.status).toBe('risky');
+  });
+});

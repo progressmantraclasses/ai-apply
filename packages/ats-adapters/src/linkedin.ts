@@ -12,12 +12,17 @@ import {
   BaseATSAdapter,
   closeDropdown,
   extractRadioGroupInfo,
+  fallbackFieldId,
   inferSemanticKey,
+  isUnseenTextControl,
+  lengthLimit,
   detectFormSection,
   openDropdownAndReadOptions,
   querySelectorAllDeep,
   querySelectorDeep,
+  rememberElement,
   resolveElementLabel,
+  waitFor,
 } from './base';
 
 function isHtmlElement(el: unknown): el is HTMLElement {
@@ -236,15 +241,8 @@ export class LinkedInAdapter extends BaseATSAdapter {
     const trigger = this.triggerApply(doc);
     if (!trigger.triggered) return false;
 
-    const deadline = Date.now() + 3000;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 150));
-      const modal = findEasyApplyModal(doc);
-      if (modal && (modal.querySelector('input, select, textarea, button') || modal.textContent?.trim())) {
-        await new Promise((r) => setTimeout(r, 250));
-        return true;
-      }
-    }
+    // Ready once the dialog has its controls; an empty shell that is still loading does not count.
+    await waitFor(doc, () => Boolean(findEasyApplyModal(doc)?.querySelector('input, select, textarea, button[aria-label*="next" i], button[aria-label*="review" i], button[aria-label*="submit" i]')), 3000);
     return Boolean(findEasyApplyModal(doc));
   }
 
@@ -373,8 +371,10 @@ export class LinkedInAdapter extends BaseATSAdapter {
       if (['hidden', 'submit', 'button', 'reset', 'search'].includes(inputType)) continue;
       if (el.closest('[role="search"], .search-global-typeahead')) continue;
 
-      if (inputType === 'radio' && el instanceof HTMLInputElement) {
-        const group = extractRadioGroupInfo(el, modalDoc, scope);
+      if (isUnseenTextControl(el)) continue;
+
+      if (inputType === 'radio') {
+        const group = extractRadioGroupInfo(el as HTMLInputElement, modalDoc, scope);
         const radioKey = `radio:${group.groupKey}`;
         if (seen.has(radioKey)) continue;
         seen.add(radioKey);
@@ -397,16 +397,18 @@ export class LinkedInAdapter extends BaseATSAdapter {
           semanticKey,
           selectorHint: `[data-applypilot-li="${liRadioId}"]`,
         };
+        rememberElement(field, el);
         fields.push(field);
         if (!semanticKey) customQuestions.push(field);
         continue;
       }
 
-      const id = el.getAttribute('id') || el.getAttribute('name') || `li-field-${idx}`;
+      const rawLabel = resolveElementLabel(el, modalDoc);
+      const id = el.getAttribute('id') || el.getAttribute('name') || fallbackFieldId('li', idx, rawLabel);
       if (seen.has(id)) continue;
       seen.add(id);
 
-      let label = resolveElementLabel(el, modalDoc)
+      let label = rawLabel
         .replace(/\s*\*+\s*(?:Required)?$/i, '')
         .replace(/\s+Required$/i, '')
         .trim();
@@ -478,9 +480,11 @@ export class LinkedInAdapter extends BaseATSAdapter {
         type,
         required,
         options,
+        maxLength: lengthLimit(el),
         semanticKey,
         selectorHint: `[data-applypilot-li="${liStamp}"]`,
       };
+      rememberElement(field, el);
       fields.push(field);
       if (!semanticKey) customQuestions.push(field);
     }
@@ -529,40 +533,27 @@ export class LinkedInAdapter extends BaseATSAdapter {
     nextBtn.scrollIntoView({ block: 'center' });
     nextBtn.click();
 
-    const deadline = Date.now() + 2400;
-    while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 150));
-      const liveModal = findEasyApplyModal(doc);
-      if (!liveModal) return { advanced: false };
-
-      const hasSubmitNow = Array.from(liveModal.querySelectorAll('button')).some((b) => {
-        if (!isElementVisible(b)) return false;
-        const aria = b.getAttribute('aria-label') || '';
-        const txt = b.textContent?.trim() || '';
-        return /submit application/i.test(aria) || /^submit application$/i.test(txt);
-      });
-      if (hasSubmitNow) {
-        await new Promise((r) => setTimeout(r, 200));
-        return { advanced: true, atFinalReview: true };
-      }
-
-      const afterSig = getModalStepSignature(liveModal);
-      if (afterSig !== beforeSig) {
-        await new Promise((r) => setTimeout(r, 250));
-        return { advanced: true, atFinalReview: false };
-      }
-
-      const errorEl = liveModal.querySelector(
-        '.artdeco-inline-feedback--error .artdeco-inline-feedback__message, [data-test-form-element-error-messages]',
-      );
-      if (errorEl?.textContent?.trim()) {
-        return {
-          advanced: false,
-          atFinalReview: false,
-          reason: errorEl.textContent.trim(),
-        };
-      }
-    }
+    const result = await waitFor<StepAdvanceResult | null>(
+      doc,
+      () => {
+        const live = findEasyApplyModal(doc);
+        if (!live) return { advanced: false };
+        const hasSubmitNow = Array.from(live.querySelectorAll('button')).some((b) => {
+          if (!isElementVisible(b)) return false;
+          const aria = b.getAttribute('aria-label') || '';
+          const txt = b.textContent?.trim() || '';
+          return /submit application/i.test(aria) || /^submit application$/i.test(txt);
+        });
+        if (hasSubmitNow) return { advanced: true, atFinalReview: true };
+        if (getModalStepSignature(live) !== beforeSig) return { advanced: true, atFinalReview: false };
+        const reason = live
+          .querySelector('.artdeco-inline-feedback--error .artdeco-inline-feedback__message, [data-test-form-element-error-messages]')
+          ?.textContent?.trim();
+        return reason ? { advanced: false, atFinalReview: false, reason } : null;
+      },
+      2400,
+    );
+    if (result) return result;
 
     return { advanced: false, atFinalReview: false };
   }

@@ -15,13 +15,17 @@ const SIGNALS: Array<{ re: RegExp; label: string; weight: number }> = [
   { re: /\b(?:aadhaar|aadhar|pan card|bank (?:account|details)|otp|cvv)\b[^.\n]{0,60}\b(?:send|share|submit|upload)\b/i, label: 'Asks for bank or ID details up front', weight: 3 },
 ];
 
+// "We never ask for a registration fee" is an honest employer warning people about scams, not a scam.
+const DENIAL = /\b(?:never|not|no|don'?t|doesn'?t|without|beware|free of)\b[^.\n!?]{0,60}$/i;
+
 /** Cheap text check for fake-job patterns that hit fresher and intern applicants the hardest. */
 export function assessScamRisk(text: string): ScamAssessment {
   const t = text || '';
   let score = 0;
   const signals: string[] = [];
   for (const s of SIGNALS) {
-    if (s.re.test(t)) {
+    const m = s.re.exec(t);
+    if (m && !(s.weight === 3 && DENIAL.test(t.slice(Math.max(0, m.index - 80), m.index)))) {
       score += s.weight;
       signals.push(s.label);
     }

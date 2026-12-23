@@ -5,8 +5,9 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { AlertTriangle, CheckCircle2, ExternalLink, ListPlus } from 'lucide-react';
-import type { MatchReason } from '@applypilot/shared-types';
+import type { MatchReason, ResumeDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
+import { AtsScorePanel } from '@/components/resume-assistant';
 import { Badge, Button, Card, Skeleton } from '@/components/ui';
 import { apiFetch } from '@/lib/api';
 import { safeHref, UUID_REGEX } from '@/lib/safe-url';
@@ -60,6 +61,10 @@ function ApplyPackContent() {
   const prep = useQuery({ queryKey: ['prep', jobId], enabled: Boolean(jobId) && tab === 'prep', queryFn: () => apiFetch<Prep>(`/career/jobs/${encodedJobId}/interview-prep`) });
   const referral = useQuery({ queryKey: ['referral', jobId], enabled: Boolean(jobId) && tab === 'referral', queryFn: () => apiFetch<Referral>(`/career/jobs/${encodedJobId}/referral`) });
 
+  // The rule-based ATS check is ready at once, so it is shown while the letter is being written.
+  const resumes = useQuery({ queryKey: ['resumes'], enabled: Boolean(jobId) && tab === 'pack', queryFn: () => apiFetch<ResumeDto[]>('/resumes') });
+  const mainResume = resumes.data?.find((r) => r.isDefault && r.parsedData) ?? resumes.data?.find((r) => r.parsedData);
+
   if (!jobId) {
     return (
       <Card className="p-8 text-center text-sm text-muted-foreground">
@@ -97,6 +102,12 @@ function ApplyPackContent() {
                 </Button>
               </div>
               {pack.isError && <p className="text-sm text-red-600">{(pack.error as Error).message}</p>}
+              {pack.isPending && mainResume && (
+                <div className="space-y-2" role="status">
+                  <p className="text-xs text-muted-foreground">While your letter is being written, this is how {mainResume.fileName} matches the job:</p>
+                  <AtsScorePanel resumeId={mainResume.id} jobId={jobId} />
+                </div>
+              )}
             </Card>
           )}
 

@@ -37,6 +37,10 @@ interface TailorResponse {
   changes: Array<{ section: string; label: string; before: string; after: string; reason?: string }>;
   rejected: string[];
   ats?: { before: number; after: number; report: AtsReport };
+  /** Asked for by the job but not supported by the resume or profile. Never added to the resume. */
+  missingKeywords?: string[];
+  /** The saved version was returned because nothing changed; it did not use up a tailoring. */
+  cached?: boolean;
 }
 
 export async function downloadResumeFile(id: string, fileName: string): Promise<void> {
@@ -58,12 +62,48 @@ export async function downloadResumeFile(id: string, fileName: string): Promise<
 
 const scoreTone = (n: number): 'green' | 'amber' | 'red' => (n >= 75 ? 'green' : n >= 50 ? 'amber' : 'red');
 
+const atsQuery = (resumeId: string, jobId?: string) => ({
+  queryKey: ['ats', resumeId, jobId ?? null],
+  queryFn: () => apiFetch<AtsReport>(`/resumes/${resumeId}/ats${jobId ? `?jobId=${jobId}` : ''}`),
+  // A saved resume version and a job description do not change: no need to score them again on every visit.
+  staleTime: 5 * 60_000,
+});
+
+/** Shown the moment tailoring starts: the rule-based score needs no AI, so nobody stares at a spinner. */
+function TailoringProgress({ resumeId, jobId }: { resumeId: string; jobId: string }) {
+  const { data } = useQuery(atsQuery(resumeId, jobId));
+  return (
+    <div className="space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3 text-xs" role="status" aria-live="polite">
+      <p className="font-medium">Rewriting your bullets for this job. This usually takes a few seconds, longer for a long resume.</p>
+      {data && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={scoreTone(data.score)}>Before: ATS estimate {data.score}/100</Badge>
+            {data.keywords.mustHaveMatched.length > 0 && <span className="text-muted-foreground">Will highlight: {data.keywords.mustHaveMatched.slice(0, 8).join(', ')}</span>}
+          </div>
+          {data.keywords.mustHaveMissing.length > 0 && <MissingKeywords items={data.keywords.mustHaveMissing} />}
+        </>
+      )}
+    </div>
+  );
+}
+
+function MissingKeywords({ items }: { items: string[] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-muted-foreground">This job also asks for (we never add these for you; add them to your profile if true):</span>
+      {items.slice(0, 12).map((k) => (
+        <Badge key={k} tone="red">
+          {k}
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
 /** Transparent ATS-style estimate: every point is explained, with the keyword gaps and next steps. */
 export function AtsScorePanel({ resumeId, jobId }: { resumeId: string; jobId?: string }) {
-  const { data, isLoading, isError, error } = useQuery({
-    queryKey: ['ats', resumeId, jobId ?? null],
-    queryFn: () => apiFetch<AtsReport>(`/resumes/${resumeId}/ats${jobId ? `?jobId=${jobId}` : ''}`),
-  });
+  const { data, isLoading, isError, error } = useQuery(atsQuery(resumeId, jobId));
   if (isLoading) return <p className="text-xs text-muted-foreground">Scoring...</p>;
   if (isError || !data) return <p className="text-xs text-red-600">{error instanceof Error ? error.message : 'Could not score this resume'}</p>;
   const rows = data.breakdown.filter((b) => b.max > 0);
@@ -181,11 +221,23 @@ export function ResumeSuggestionsPanel({ resumeId, jobId }: { resumeId: string; 
         body: JSON.stringify(jobId ? { jobId } : {}),
       }),
   });
-  const data = m.data;
+  // The rule-based checklist arrives right away; the AI suggestions replace it when they are ready.
+  const quick = useMutation({
+    mutationFn: () =>
+      apiFetch<SuggestionsResponse>(`/resumes/${resumeId}/suggestions`, {
+        method: 'POST',
+        body: JSON.stringify({ ...(jobId ? { jobId } : {}), ai: false }),
+      }),
+  });
+  const data = m.data ?? quick.data;
+  const run = () => {
+    quick.mutate();
+    m.mutate();
+  };
   return (
     <div className="space-y-3">
       <AtsScorePanel resumeId={resumeId} jobId={jobId} />
-      <Button size="sm" variant="outline" type="button" disabled={m.isPending} onClick={() => m.mutate()}>
+      <Button size="sm" variant="outline" type="button" disabled={m.isPending} onClick={run}>
         {m.isPending ? 'Analyzing...' : jobId ? 'Check resume vs this job' : 'Check resume & get suggestions'}
       </Button>
       {m.isError && <p className="text-xs text-red-600">{m.error instanceof Error ? m.error.message : 'Analysis failed'}</p>}
@@ -193,7 +245,8 @@ export function ResumeSuggestionsPanel({ resumeId, jobId }: { resumeId: string; 
         <div className="space-y-3 rounded-lg border border-border p-3 text-sm">
           <div className="flex items-center gap-2">
             <Badge tone={scoreTone(data.checklist.score)}>Resume score {data.checklist.score}/100</Badge>
-            {!data.aiUsed && <span className="text-xs text-muted-foreground">AI suggestions unavailable (add an API key in Settings)</span>}
+            {m.isPending && <span className="text-xs text-muted-foreground">Writing suggestions...</span>}
+            {!m.isPending && !data.aiUsed && <span className="text-xs text-muted-foreground">AI suggestions unavailable (add an API key in Settings)</span>}
           </div>
           <ul className="space-y-1">
             {data.checklist.items.map((i) => (
@@ -274,8 +327,12 @@ export function ApplyResumePicker({
   const selected = value || resumes.find((r) => r.isDefault)?.id || resumes[0]?.id || '';
   const [last, setLast] = useState<TailorResponse | null>(null);
 
+  // Tailoring always starts from the original: rewriting an already tailored version again drifts from the facts.
+  const picked = resumes.find((r) => r.id === selected);
+  const sourceId = picked?.kind === 'TAILORED' && resumes.some((r) => r.id === picked.parentResumeId) ? (picked.parentResumeId as string) : selected;
+
   const tailor = useMutation({
-    mutationFn: () => apiFetch<TailorResponse>(`/resumes/${selected}/tailor`, { method: 'POST', body: JSON.stringify({ jobId }) }),
+    mutationFn: () => apiFetch<TailorResponse>(`/resumes/${sourceId}/tailor`, { method: 'POST', body: JSON.stringify({ jobId, regenerate: (quota?.jobTailorCount ?? 0) > 0 }) }),
     onSuccess: (res) => {
       setLast(res);
       onChange(res.resume.id);
@@ -318,7 +375,7 @@ export function ApplyResumePicker({
           {tailor.isPending
             ? 'Tailoring...'
             : quota?.jobRegenLimitReached
-              ? 'Max 3 regenerations reached'
+              ? `Max ${quota.jobRegenerationsLimit ?? 3} regenerations reached`
               : quota?.upgradeRequired
                 ? `Daily limit reached (${quota.dailyLimit ?? 1}/${quota.dailyLimit ?? 1})`
                 : quota && !quota.isUnlimited
@@ -333,6 +390,7 @@ export function ApplyResumePicker({
           </Link>
         )}
       </div>
+      {tailor.isPending && <TailoringProgress resumeId={sourceId} jobId={jobId} />}
       {tailor.isError && <p className="text-xs text-red-600">{tailor.error instanceof Error ? tailor.error.message : 'Tailoring failed'}</p>}
       {last && (
         <div className="space-y-1 text-xs">
@@ -344,6 +402,8 @@ export function ApplyResumePicker({
               ATS estimate for this job: <span className="font-semibold">{last.ats.before}</span> → <span className="font-semibold text-green-700 dark:text-green-400">{last.ats.after}</span>
             </p>
           )}
+          {last.cached && <p className="text-muted-foreground">Nothing changed since your last version, so it was reused and not counted.</p>}
+          {(last.missingKeywords?.length ?? 0) > 0 && <MissingKeywords items={last.missingKeywords ?? []} />}
           {last.changes.length === 0 ? (
             <p className="text-muted-foreground">No safe improvements found; your original wording was kept.</p>
           ) : (
@@ -353,7 +413,7 @@ export function ApplyResumePicker({
                   {c.section}: {c.label}
                 </summary>
                 {c.reason && <p className="mt-1 text-muted-foreground">Why: {c.reason}</p>}
-                <p className="mt-1 text-muted-foreground">Before: {c.before || '(empty)'}</p>
+                <p className="mt-1 whitespace-pre-line text-muted-foreground">Before: {c.before || '(empty)'}</p>
                 <p className="mt-1 whitespace-pre-line">After: {c.after}</p>
               </details>
             ))

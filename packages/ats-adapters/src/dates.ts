@@ -211,3 +211,19 @@ export function monthCandidates(monthLabel: string): string[] {
   const full = MONTH_NAMES[p.month - 1];
   return [full, full.slice(0, 3), String(p.month), pad(p.month)];
 }
+
+/** Local calendar date as YYYY-MM-DD. */
+export const toIsoDate = (d: Date): string => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+/** Renders a full saved date (YYYY-MM-DD) in the shape a control expects. Undefined when a date control cannot take it. */
+export function formatFullDate(raw: string | null | undefined, control: { type?: string; placeholder?: string }): string | undefined {
+  const m = (raw || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return control.type === 'date' ? undefined : raw?.trim() || undefined;
+  const [, y, mo, d] = m;
+  if (control.type === 'date') return `${y}-${mo}-${d}`;
+  const ph = (control.placeholder || '').toLowerCase().replace(/\s+/g, '');
+  const shape = ph.match(/(dd|mm|yyyy)([/.-])(dd|mm)([/.-])(yyyy|dd)/);
+  if (!shape) return `${y}-${mo}-${d}`;
+  const part = (k: string) => (k === 'dd' ? d : k === 'mm' ? mo : y);
+  return [part(shape[1]), part(shape[3]), part(shape[5])].join(shape[2]);
+}

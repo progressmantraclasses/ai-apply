@@ -209,3 +209,117 @@ export function dropUnsupportedSentences(text: string, report: GroundingReport):
     .filter(Boolean);
   return { text: kept.join('\n\n'), removed };
 }
+
+// ---------- embellishment ----------
+
+/** Concrete things a person says they did, or that happened because of it. */
+const DID =
+  /\b(?:built|build|building|designed|designing|implement(?:ed|ing)|develop(?:ed|ing)|creat(?:ed|ing)|wrote|engineered|deliver(?:ed|ing)|guid(?:ed|ing)|taught|teaching|add(?:ed|ing)|introduc(?:ed|ing)|handl(?:ed|ing)|optimi[sz](?:ed|ing)|refactor(?:ed|ing)|migrat(?:ed|ing)|automat(?:ed|ing)|integrat(?:ed|ing)|deploy(?:ed|ing)|launch(?:ed|ing)|test(?:ed|ing)|analy[sz](?:ed|ing)|organi[sz](?:ed|ing)|train(?:ed|ing)|negotiat(?:ed|ing)|reduc(?:ed|ing)|cut|cutting|increas(?:ed|ing)|improv(?:ed|ing)|boost(?:ed|ing)|sav(?:ed|ing)|eliminat(?:ed|ing)|prevent(?:ed|ing)|allow(?:ed|ing)|enabl(?:ed|ing)|caus(?:ed|ing)|resolv(?:ed|ing)|fix(?:ed|ing)|collaborat(?:ed|ing)|partner(?:ed|ing))\b/gi;
+
+/** Words that carry no checkable detail. */
+const VAGUE = new Set(
+  'about across actually after again all along also always another any around because been before being best better both bring clean clear closely code could data day deliver different directly each easier effective efficient end entire even every everything experience fast faster few first focus fully further good great hands have help helped here high how idea impact important into its just keep kept key kind large learned less level like made main make many matter more most much need needed needs new next nothing now one only other out over own part people performance personally problem process product project quality quickly real really reliable result right role same service several similar simple small solution some something still such system than that them then there these thing things think time tool two under until user users very want well were what when where which while who why will within without would years'.split(
+    ' ',
+  ),
+);
+
+const root = (w: string): string => {
+  const t = w.replace(/(?:isation|ization|ations?|ments?|ings?|ised|ized|ies|ed|es|s|e)$/, '');
+  return (t.length >= 3 ? t : w).slice(0, 6);
+};
+const roots = (text: string): string[] =>
+  norm(text)
+    .split(/[\s/-]+/)
+    .map((t) => t.replace(/^[.]+|[.]+$/g, ''))
+    .filter((t) => t.length > 3 && !/\d/.test(t) && !VAGUE.has(t))
+    .map(root);
+
+/** Plans, hopes and interests: nothing here claims that something happened. */
+const FORWARD =
+  /\b(?:look(?:ing)? forward|(?:am|I'm|I’m) (?:\w+ )?(?:eager|ready|excited|keen|confident|happy|available|interested|looking)|(?:I|I'd|I’d) (?:would|will|can|could|want|hope|plan)|I(?:'|’)(?:d|ll)|would (?:love|like|welcome|bring))\b|^\W*(?:would|could you|are you)\b/i;
+
+/**
+ * Finds sentences that add believable details the candidate never gave ("introduced indexing strategies", "reducing
+ * support tickets"). Numbers and tools are caught above; this catches invented actions and outcomes in plain words.
+ */
+export function findEmbellishments(text: string, bank: FactBank, opts: { contextText?: string; companyNames?: string[]; ownWords?: string } = {}): string[] {
+  const known = new Set(roots(`${bank.corpus} ${opts.ownWords ?? ''}`));
+  const context = new Set(roots(opts.contextText ?? ''));
+  const names = (opts.companyNames ?? []).map(norm).filter(Boolean);
+  const bad: string[] = [];
+  for (const sentence of sentencesOf(text)) {
+    // Plans and hopes are not claims about the past.
+    if (/\?\s*$/.test(sentence) || FORWARD.test(sentence)) continue;
+    // Echoing the job description is fine only where the sentence is about the company or the role.
+    const aboutThem = /\b(your|you|role|position)\b/i.test(sentence) || names.some((n) => hasPhrase(norm(sentence), n));
+    const verbs = [...sentence.matchAll(DID)];
+    let details = 0;
+    let unknown = 0;
+    for (let i = 0; i < verbs.length; i++) {
+      const from = (verbs[i].index ?? 0) + verbs[i][0].length;
+      const object = sentence.slice(from, verbs[i + 1]?.index ?? sentence.length).split(/[,;:]|\b(?:so that|because|while|but)\b/)[0];
+      const words = roots(object);
+      const missing = words.filter((w) => !known.has(w) && !(aboutThem && context.has(w)));
+      details += words.length;
+      unknown += missing.length;
+    }
+    if (unknown >= 2 && unknown / details > 0.5) bad.push(sentence.trim());
+  }
+  return bad;
+}
+
+export type EmbellishmentOptions = NonNullable<Parameters<typeof findEmbellishments>[2]>;
+
+/** Where a sentence that is true so far tends to grow an invented ending. */
+const TAIL =
+  /,\s+(?:which|allowing|enabling|ensuring|delivering|guiding|teaching|improving|reducing|increasing|boosting|streamlining|simplifying|making|helping|giving|leading|resulting|eliminating|saving|supporting|keeping|and (?:improv|reduc|increas|boost|streamlin|simplif|help|allow|enabl|ensur)\w+)\b|\s+(?:to (?:make|ensure|simplify|improve|enable|allow|support|reduce|increase|streamline|guarantee)|and (?:improv|reduc|increas|boost|streamlin|simplif|help|allow|enabl|ensur|optimi[sz])\w+)\b/gi;
+
+/**
+ * Takes invented details out: "..., cutting latency by 40% and improving shop reliability" keeps its true part, and a
+ * sentence that is invented throughout is dropped.
+ */
+export function removeInvented(text: string, bank: FactBank, opts: EmbellishmentOptions = {}): string {
+  const known = new Set(roots(`${bank.corpus} ${opts.ownWords ?? ''}`));
+  const context = new Set(roots(opts.contextText ?? ''));
+  const names = (opts.companyNames ?? []).map(norm).filter(Boolean);
+  const trimmed = text
+    .split(/\n{2,}/)
+    .map((p) => {
+      let out = p;
+      for (const sentence of sentencesOf(p)) {
+        if (/\?\s*$/.test(sentence) || FORWARD.test(sentence)) continue;
+        for (const m of sentence.matchAll(TAIL)) {
+          const at = m.index ?? 0;
+          if (at < 25) continue;
+          const tail = sentence.slice(at);
+          // "Northwind builds payments APIs, which caught my eye" is an opinion about them, not a claim about the past.
+          const aboutThem = /\b(your|you|role|position)\b/i.test(tail) || names.some((n) => hasPhrase(norm(sentence), n));
+          if (aboutThem) continue;
+          const words = roots(tail);
+          const missing = words.filter((w) => !known.has(w) && !context.has(w));
+          if (missing.length < 2 || missing.length / words.length <= 0.5) continue;
+          out = out.replace(sentence.trim(), `${sentence.slice(0, at).trim().replace(/[,;:]$/, '')}.`);
+          break;
+        }
+      }
+      return out;
+    })
+    .join('\n\n');
+  const invented = new Set(findEmbellishments(trimmed, bank, opts));
+  // "The project ..." makes no sense once the sentence that introduced the project is gone.
+  const all = sentencesOf(trimmed).map((s) => s.trim());
+  all.forEach((s, i) => {
+    if (i > 0 && invented.has(all[i - 1]) && /^(?:The|This|That|These) (?:project|service|system|work|tool|activit)|^It\b/i.test(s)) invented.add(s);
+  });
+  return withoutSentences(trimmed, [...invented]);
+}
+
+/** Removes whole sentences, keeping paragraph breaks. */
+export function withoutSentences(text: string, remove: string[]): string {
+  const drop = new Set(remove);
+  return text
+    .split(/\n{2,}/)
+    .map((p) => sentencesOf(p).filter((s) => !drop.has(s.trim())).join(' '))
+    .filter(Boolean)
+    .join('\n\n');
+}

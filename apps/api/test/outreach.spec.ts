@@ -1,14 +1,21 @@
 import type { CandidateProfileDto } from '@applypilot/shared-types';
+import { createDraftStore, intentFromChat } from '../../extension/src/popup/outreach-drafts';
 import {
   buildOutreachPrompt,
   buildTemplateOutreach,
   compactJson,
   findUngroundedClaims,
+  linkedinLimit,
   MockAIProvider,
   normalizeOutreachDraft,
   parseOutreachJson,
   truncateAtSentence,
 } from '../src/ai/ai-provider';
+import { buildFactBank } from '../src/ai/quality/fact-bank';
+import { checkGrounding } from '../src/ai/quality/grounding';
+import { checkStyle } from '../src/ai/quality/humanizer';
+import { digestContext, roleFromText } from '../src/ai/quality/outreach-context';
+import { toClause } from '../src/ai/quality/outreach-template';
 import {
   buildRawMessage,
   GmailService,
@@ -343,5 +350,275 @@ describe('outreach: OutreachService send guards', () => {
     const r = await svc.testSend('u1', { subject: 'Hi', body: 'Hello there recruiter', attachResume: false });
     expect(r.sentTo).toBe('asha@gmail.com');
     expect((gmail.send as jest.Mock).mock.calls[0][1]).toMatchObject({ to: 'asha@gmail.com', subject: '[TEST] Hi' });
+  });
+});
+
+describe('outreach: instant draft wording', () => {
+  const build = (over: Record<string, unknown> = {}, p: Record<string, unknown> = {}) =>
+    buildTemplateOutreach({
+      channel: 'LINKEDIN',
+      tone: 'professional',
+      profile: { ...profile, ...p } as unknown as CandidateProfileDto,
+      recruiterName: 'Priya Nair',
+      company: 'Globex',
+      roleTitle: 'Backend Engineer',
+      ...over,
+    }).body;
+  const job = (description: string) => ({ experiences: [{ company: 'Acme', designation: 'SDE Intern', description }], projects: [] });
+
+  it.each([
+    ['Built REST APIs in Node.js', { verb: true, text: 'built REST APIs in Node.js' }],
+    ['- Successfully reduced build time by 30%.', { verb: true, text: 'reduced build time by 30%' }],
+    ['Develop and maintain internal tools', { verb: true, text: 'developed and maintained internal tools' }],
+    ['Responsible for the billing service', { verb: true, text: 'was responsible for the billing service' }],
+    ['Leading a small support team', { verb: true, text: 'worked on leading a small support team' }],
+    ['REST APIs development', { verb: false, text: 'REST APIs development' }],
+    ['Distributed systems design', { verb: false, text: 'Distributed systems design' }],
+  ])('turns the bullet "%s" into a readable clause', (point, expected) => {
+    expect(toClause(point)).toEqual(expected);
+  });
+
+  it('uses the bullet that fits the role best, not the first one', () => {
+    const b = build({ context: 'PostgreSQL at scale', contextKind: 'JD' }, job('- Attended daily meetings with the team.\n- Tuned PostgreSQL queries, cutting page load by 40%.'));
+    expect(b).toContain('where I tuned PostgreSQL queries, cutting page load by 40%.');
+    expect(b).not.toContain('meetings');
+  });
+
+  it('takes the evidence from the resume when the profile entry has no description', () => {
+    const b = build({ resumeData: { experiences: [{ company: 'Acme', designation: 'SDE Intern', description: 'Built a TypeScript billing service.' }] } }, job(''));
+    expect(b).toContain('built a TypeScript billing service');
+  });
+
+  it('does not find "Go" in "good" or "R" in every word', () => {
+    const b = build({ variant: 'note', context: 'A good place to grow. We use PostgreSQL.', contextKind: 'JD' }, { skills: [{ name: 'Go' }, { name: 'R' }, { name: 'PostgreSQL' }], experiences: [], projects: [] });
+    expect(b).toContain('I work with PostgreSQL.');
+  });
+
+  it('does not claim a post is about a role it never mentions', () => {
+    const b = build({ company: undefined, context: 'We need a graphic artist for our festival posters', contextKind: 'POST' });
+    expect(b).toContain("I saw your post, and I'm looking for Backend Engineer roles.");
+  });
+
+  it.each(['COLD', 'REFERRAL', 'FOLLOW_UP', 'THANK_YOU', 'REPLY'] as const)('%s drafts are complete, grounded and inside every limit', (intent) => {
+    const long = { ...profile, experiences: [{ company: 'Acme', designation: 'SDE Intern', description: `Built REST APIs in TypeScript, ${'covering billing and reports, '.repeat(40)}for the ops team.` }] };
+    const bank = buildFactBank({ profile: long as never });
+    for (const over of [{ variant: 'note' }, { variant: 'note', maxChars: 80 }, { maxChars: 200 }, {}, { channel: 'EMAIL' }]) {
+      const params = { channel: 'LINKEDIN', tone: 'professional', profile: long, recruiterName: 'Priya Nair', company: 'Globex', roleTitle: 'Backend Engineer', intent, ...over } as never;
+      const { body } = buildTemplateOutreach(params);
+      if ((over as { channel?: string }).channel !== 'EMAIL') expect(body.length).toBeLessThanOrEqual(linkedinLimit(params));
+      expect(body).not.toMatch(/…|undefined|\.\.|\[[A-Za-z ]+\]/);
+      expect(body).toMatch(/[.?]|Asha/);
+      expect(checkGrounding(body, bank, { allowNames: ['Globex', 'Backend Engineer', 'Priya', 'Asha Verma'], contextText: String(profile.phone) }).unsupported).toEqual([]);
+      expect(checkStyle(body, { checkRhythm: false }).phrases).toEqual([]);
+    }
+  });
+});
+
+const PRIVATE = {
+  expectedSalary: '18 LPA',
+  noticePeriod: '61 days',
+  preferences: {
+    personal: { birthday: '1999-04-05' },
+    eeo: { ethnicity: 'ETH-SECRET', veteranStatus: 'VET-SECRET', disability: 'DIS-SECRET', gender: 'GEN-SECRET' },
+    screening: { salaryMin: 1234567, authorizedToWork: 'yes' },
+    search: { minStipend: 7654321 },
+    academics: { activeBacklogs: 3, tenthPercent: 91 },
+    writing: { voice: 'direct', careerGoal: 'Work on payment systems', bannedPhrases: ['circle back'], sampleWriting: ['Short and to the point.'] },
+  },
+};
+const PRIVATE_RE = /LPA|61 days|1999-04|-SECRET|1234567|7654321|Notice period|Father/i;
+
+describe('outreach: what reaches the model', () => {
+  const requirement = '- PostgreSQL query tuning for a payments ledger';
+  const longJd = `Backend Engineer\n${'We have offices in many cities and a long company history to tell you about.\n'.repeat(60)}Requirements\n${requirement}\nBenefits\nFree lunch`;
+  const resume = {
+    id: 'r1',
+    fileName: 'asha.pdf',
+    profileId: null,
+    parsedText: 'Asha Verma\nExpected CTC: 18 LPA\nNotice period: 61 days\nFather\'s name: X',
+    parsedData: { skills: ['Kafka'], educations: [], achievements: ['Winner, Smart India Hackathon'], experiences: [{ company: 'Initech', designation: 'Backend Intern', description: 'Moved a PostgreSQL ledger to partitions, cutting report time by 60%.' }] },
+  };
+  const dm =
+    "Hi Rohit,\n\nYour Backend Engineer opening at Globex mentions query tuning for a payments ledger. At Initech I moved a PostgreSQL ledger to partitions, and report time dropped by 60%.\n\nCould I send you my resume, or is someone else handling this role?\n\nAsha";
+
+  const service = (reply: (n: number, prompt: string) => unknown, opts: { resumes?: (where: Record<string, unknown>) => unknown; tailored?: unknown[]; jobs?: unknown[] } = {}) => {
+    const prompts: string[] = [];
+    const provider = Object.assign(new MockAIProvider(), {
+      providerName: 'fake',
+      modelName: 'fake-1',
+      generateJson: jest.fn(async ({ prompt }: { prompt: string }) => {
+        prompts.push(prompt);
+        return { provider: 'fake', model: 'fake-1', data: reply(prompts.length, prompt) };
+      }),
+      generateOutreach: jest.fn(),
+    });
+    const prisma = {
+      resume: {
+        findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) => (opts.resumes ? opts.resumes(where) : where.isDefault ? resume : null)),
+        findMany: jest.fn(async () => opts.tailored ?? []),
+      },
+      job: { findMany: jest.fn(async () => opts.jobs ?? []) },
+      outreachMessage: { findMany: jest.fn(async () => []) },
+      emailTemplate: { findFirst: jest.fn(async () => null) },
+    };
+    const ai = { getProviderForUser: jest.fn(async () => provider) };
+    const profiles = { getById: jest.fn(async () => ({ ...profile, ...PRIVATE })), list: jest.fn(async () => [{ ...profile, ...PRIVATE }]) };
+    return { svc: new OutreachService(prisma as never, ai as never, profiles as never, {} as never, {} as never), prompts, ai, prisma, provider };
+  };
+  const input = {
+    channel: 'LINKEDIN' as const,
+    tone: 'professional' as const,
+    intent: 'COLD' as const,
+    templateMode: 'improve' as const,
+    profileId: 'p1',
+    recruiterName: 'Rohit Sharma',
+    company: 'Globex',
+    roleTitle: 'Backend Engineer',
+    context: longJd,
+    contextKind: 'JD' as const,
+  };
+
+  it('sends the relevant facts, voice, recruiter and the requirement at the end of a long post, and nothing private', async () => {
+    const { svc, prompts } = service(() => ({ body: dm }));
+    const r = await svc.generate('u1', input);
+    expect(prompts).toHaveLength(1); // a good first draft costs one call: no judge, no repair
+    const p = prompts[0];
+    expect(p).toContain('Moved a PostgreSQL ledger to partitions, cutting report time by 60%.');
+    expect(p.indexOf('Initech')).toBeLessThan(p.indexOf('Zeta') === -1 ? Infinity : p.indexOf('Zeta'));
+    expect(p).toContain('"name":"Rohit Sharma","company":"Globex","role":"Backend Engineer"');
+    expect(p).toContain(requirement);
+    expect(p).not.toContain('Free lunch');
+    expect(p).toContain('plain and brisk'); // saved writing voice
+    expect(p).toContain('circle back');
+    expect(p).toContain('Short and to the point.');
+    expect(p).toContain('Work on payment systems');
+    expect(p).toContain('Kafka');
+    expect(p).not.toMatch(PRIVATE_RE);
+    expect(p).not.toContain('asha@example.com');
+    expect(r).toMatchObject({ provider: 'fake', instant: false, body: dm, resume: { id: 'r1' } });
+  });
+
+  it('keeps private fields out of the legacy prompt as well', () => {
+    for (const channel of ['LINKEDIN', 'EMAIL'] as const) {
+      const p = buildOutreachPrompt({ ...input, channel, profile: { ...profile, ...PRIVATE } as never, resumeData: resume.parsedData, resumeText: resume.parsedText });
+      expect(p).not.toMatch(PRIVATE_RE);
+      expect(p).toContain('Initech');
+      expect(p).toContain(requirement);
+    }
+    expect(buildOutreachPrompt({ ...input, profile: { ...profile, ...PRIVATE } as never, resumeText: resume.parsedText })).not.toMatch(PRIVATE_RE);
+  });
+
+  it('uses the resume tailored for the same company and role when no job id is known', async () => {
+    const tailored = { ...resume, id: 'r9', fileName: 'globex.pdf' };
+    const { svc } = service(() => ({ body: dm }), {
+      tailored: [{ id: 'r8', jobId: 'j8' }, { id: 'r9', jobId: 'j9' }],
+      jobs: [{ id: 'j8', title: 'Sales Manager' }, { id: 'j9', title: 'Senior Backend Engineer' }],
+      resumes: (w) => (w.id === 'r9' ? tailored : w.isDefault ? resume : null),
+    });
+    expect(await svc.generate('u1', input)).toMatchObject({ resume: { id: 'r9' }, grounding: { usedTailoredResume: true } });
+  });
+
+  it("prefers the chosen profile's own resume over a default that belongs to another profile", async () => {
+    const own = { ...resume, id: 'r2', profileId: 'p1' };
+    const { svc } = service(() => ({ body: dm }), { resumes: (w) => (w.isDefault ? { ...resume, profileId: 'p7' } : w.profileId === 'p1' ? own : null) });
+    expect((await svc.generate('u1', { ...input, instant: true })).resume?.id).toBe('r2');
+  });
+
+  it.each(['LINKEDIN', 'EMAIL'] as const)('instant %s drafts never touch the AI provider', async (channel) => {
+    const { svc, ai, prompts } = service(() => ({}));
+    const r = await svc.generate('u1', { ...input, channel, instant: true });
+    expect(ai.getProviderForUser).not.toHaveBeenCalled();
+    expect(prompts).toHaveLength(0);
+    expect(r).toMatchObject({ instant: true, usedTemplate: true });
+    expect(r.body).toContain('cutting report time by 60%');
+    expect(Boolean(r.subject)).toBe(channel === 'EMAIL');
+    expect(r.body).not.toMatch(PRIVATE_RE);
+  });
+
+  it('reads the database once for the instant and AI drafts of one click, and shares identical AI requests', async () => {
+    const { svc, prisma, prompts } = service(() => ({ body: dm }));
+    await Promise.all([svc.generate('u1', { ...input, instant: true }), svc.generate('u1', input), svc.generate('u1', input)]);
+    expect(prisma.outreachMessage.findMany).toHaveBeenCalledTimes(1);
+    expect(prompts).toHaveLength(1);
+    await svc.generate('u1', input);
+    expect(prompts).toHaveLength(2); // Regenerate still writes a new draft
+    await svc.generate('u2', { ...input, instant: true });
+    expect(prisma.outreachMessage.findMany).toHaveBeenCalledTimes(2); // never shared between users
+  });
+
+  it('repairs an invented sentence in code, without a second call', async () => {
+    const { svc, prompts } = service(() => ({ body: dm.replace('\n\nCould', ' I also ran Kubernetes for 5000 users.\n\nCould') }));
+    const r = await svc.generate('u1', input);
+    expect(prompts).toHaveLength(1);
+    expect(r.body).toBe(dm);
+  });
+
+  it('retries once with the problem named, then shows the grounded draft', async () => {
+    const { svc, prompts, provider } = service(() => ({ body: 'Hi Rohit, I run Kubernetes at Hooli Systems. Can we talk?' }));
+    const r = await svc.generate('u1', input);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain('Fix this:');
+    expect(provider.generateOutreach).not.toHaveBeenCalled();
+    expect(r).toMatchObject({ instant: true, usedTemplate: true });
+    expect(r.body).not.toContain('Kubernetes');
+  });
+
+  it('shortens a note that is too long at a sentence, keeping the ask', async () => {
+    const long = `Hi Rohit, I'm applying for the Backend Engineer role at Globex. At Initech I moved a PostgreSQL ledger to partitions, cutting report time by 60%. ${'The office there was nice and the people were kind to everyone. '.repeat(2)}Would love to connect.`;
+    const { svc, prompts } = service(() => ({ body: long }));
+    const r = await svc.generate('u1', { ...input, variant: 'note' });
+    expect(prompts).toHaveLength(1);
+    expect(r.body.length).toBeLessThanOrEqual(300);
+    expect(r.body).toContain('60%');
+    expect(r.body).toMatch(/Would love to connect\.$/);
+  });
+});
+
+describe('outreach: context helpers', () => {
+  it('finds the role a post is about', () => {
+    expect(roleFromText('We are hiring a Senior Backend Engineer in Pune')).toBe('Senior Backend Engineer');
+    expect(roleFromText('Happy Friday everyone!')).toBeUndefined();
+  });
+
+  it('digests a one-line page dump by relevance and never cuts a sentence', () => {
+    const text = `Backend Engineer at Globex. ${'Our story began long ago in a garage somewhere. '.repeat(120)}You must have PostgreSQL experience.`;
+    const d = digestContext(text, 800);
+    expect(d.length).toBeLessThanOrEqual(800);
+    expect(d).toContain('You must have PostgreSQL experience.');
+    expect(d.endsWith('.')).toBe(true);
+  });
+});
+
+describe('extension: outreach draft requests', () => {
+  const req = { channel: 'LINKEDIN' as const, contextKind: 'NONE' as const, roleTitle: 'Backend Engineer' };
+
+  it('shares identical requests, reuses the answer, and expires it', async () => {
+    let t = 0;
+    let n = 0;
+    const send = jest.fn(async () => ({ body: `draft ${(n += 1)}` }));
+    const store = createDraftStore(send, 1000, () => t);
+    expect(store.peek(req)).toBeUndefined();
+    await Promise.all([store.get(req), store.get({ ...req, company: undefined }), store.get(req, { fresh: true })]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(store.peek(req)).toEqual({ body: 'draft 1' });
+    await store.get({ ...req, company: 'Globex' });
+    expect(send).toHaveBeenCalledTimes(2);
+    await store.get(req, { fresh: true });
+    expect(send).toHaveBeenCalledTimes(3);
+    t = 1500;
+    expect(store.peek(req)).toBeUndefined();
+  });
+
+  it('does not remember failures', async () => {
+    const send = jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ body: 'ok' });
+    const store = createDraftStore(send);
+    await expect(store.get(req)).rejects.toThrow('offline');
+    await expect(store.get(req)).resolves.toEqual({ body: 'ok' });
+  });
+
+  it('replies when they wrote last and follows up when the candidate did', () => {
+    expect(intentFromChat([])).toBe('COLD');
+    expect(intentFromChat([{ from: 'me', text: 'Hi' }, { from: 'them', text: 'Hello' }])).toBe('REPLY');
+    expect(intentFromChat([{ from: 'them', text: 'Hello' }, { from: 'me', text: 'Hi' }])).toBe('FOLLOW_UP');
   });
 });

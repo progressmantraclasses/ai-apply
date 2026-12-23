@@ -1,4 +1,9 @@
-import { cityClusters, dedupeKey, scoreExperience, scoreFreshness, scoreJob, scoreLocation, scoreRole } from '../src/matching/scoring';
+import { extractJdKeywords } from '../src/ai/quality/skills';
+import { jobLevelData } from '../src/jobs/job-filter';
+import { resolveDesignation, resolveExperienceYears, resolveSkills } from '../src/matching/candidate';
+import { extractJdSkills } from '../src/matching/jd-skills';
+import { assessScamRisk } from '../src/matching/scam';
+import { type CandidateInput, cityClusters, dedupeKey, jobFeatures, prepareCandidate, scoreExperience, scoreFreshness, scoreJob, scoreLocation, scorePrepared, scoreRole, scoreSalary } from '../src/matching/scoring';
 import { tasteAdjustment } from '../src/matching/matching.module';
 
 const baseJob = {
@@ -143,5 +148,133 @@ describe('dedupe and taste', () => {
   it('nudges down companies the user disliked', () => {
     const taste = { likedCompanies: new Set<string>(), dislikedCompanies: new Set(['acme']), likedFamilies: new Set<string>(), dislikedFamilies: new Set<string>() };
     expect(tasteAdjustment(taste, { companyName: 'Acme', title: 'Engineer' })).toBeLessThan(0);
+  });
+});
+
+describe('ranking for different kinds of candidates', () => {
+  const day = 86_400_000;
+  const mk = (title: string, location: string, description: string, over: Record<string, unknown> = {}) => {
+    const base = { title, location, companyName: `${title} Co`, employmentType: 'FULL_TIME', workMode: null, postedAt: new Date(Date.now() - 2 * day), createdAt: new Date(), description: `${description} ${'We offer a supportive team, clear goals and regular feedback for everyone who joins. '.repeat(4)}`, ...over };
+    return { ...base, ...jobLevelData(base) };
+  };
+  const jobs = [
+    mk('Graduate Engineer Trainee', 'Pune, Maharashtra', 'Freshers welcome, 0-1 years experience. Python, SQL, Git.'),
+    mk('Senior Software Engineer', 'Pune, Maharashtra', 'Python, SQL, Git. 6+ years of experience required.'),
+    mk('Backend Developer', 'Bengaluru', '2-4 years of experience. Required: Node.js, PostgreSQL, Docker, Redis.'),
+    mk('Backend Engineer', 'Remote - United States', '3+ years experience with Node.js, PostgreSQL, Docker.', { workMode: 'Remote' }),
+    mk('Data Analyst', 'Hyderabad', '1-3 years experience. SQL, Excel, Power BI and Tableau.'),
+    mk('Accountant', 'Mumbai, Maharashtra', '2-4 years experience. Tally, GST filing, accounts payable and TDS returns.'),
+    mk('HR Executive', 'Pune', '1-3 years experience in recruitment, onboarding and payroll. Communication skills.'),
+    mk('Staff Engineer', 'Bengaluru', '10+ years experience. System design, Kubernetes, AWS, Node.js.'),
+    mk('Junior Web Developer', 'Bengaluru', '0-2 years of experience. JavaScript, React, HTML, CSS, Node.js.'),
+  ];
+  const rank = (c: Partial<CandidateInput>) => {
+    const candidate = prepareCandidate({ candidateSkills: [], candidateExperienceYears: null, candidateLocation: null, preferences: null, ...c });
+    return jobs.map((job) => ({ title: job.title, ...scorePrepared(candidate, job, jobFeatures(job)) })).sort((a, b) => b.matchScore - a.matchScore);
+  };
+  const scoreOf = (r: ReturnType<typeof rank>, title: string) => r.find((x) => x.title === title)!;
+
+  it('fresher: entry-level first, senior roles low even with every skill and the same city', () => {
+    const r = rank({ candidateSkills: ['Python', 'MySQL', 'Git'], candidateExperienceYears: 0, candidateLocation: 'Pune, Maharashtra', candidateDesignation: 'Student' });
+    expect(r[0].title).toBe('Graduate Engineer Trainee');
+    expect(r[0].matchScore).toBeGreaterThanOrEqual(80);
+    expect(scoreOf(r, 'Senior Software Engineer').matchScore).toBeLessThanOrEqual(40);
+    expect(scoreOf(r, 'Staff Engineer').matchScore).toBeLessThanOrEqual(40);
+    expect(scoreOf(r, 'HR Executive').matchScore).toBeLessThan(r[0].matchScore - 15);
+  });
+
+  it('backend, 3 years: aliases count and a US-only remote role does not beat a local one', () => {
+    const r = rank({ candidateSkills: ['NodeJS', 'Postgres', 'Docker', 'Redis'], candidateExperienceYears: 3, candidateLocation: 'Bangalore', candidateDesignation: 'Backend Developer', preferences: { preferredEmploymentTypes: ['Full-time'] } });
+    expect(r[0].title).toBe('Backend Developer');
+    expect(r[0].missingSkills).toEqual([]);
+    expect(r[0].scoreBreakdown.employmentPreferenceScore).toBe(100);
+    expect(scoreOf(r, 'Backend Engineer').matchScore).toBeLessThanOrEqual(55);
+  });
+
+  it('data analyst: "MS Excel" is Excel and MySQL covers SQL', () => {
+    const r = rank({ candidateSkills: ['MS Excel', 'MySQL', 'PowerBI'], candidateExperienceYears: 2, candidateLocation: 'Hyderabad', candidateDesignation: 'Data Analyst' });
+    expect(r[0].title).toBe('Data Analyst');
+    expect(r[0].matchedSkills).toEqual(expect.arrayContaining(['Excel', 'SQL', 'Power BI']));
+    expect(r[0].missingSkills).toEqual(['Tableau']);
+  });
+
+  it('accountant: skills outside the tech list are matched and shown', () => {
+    const r = rank({ candidateSkills: ['Tally', 'GST', 'TDS', 'Accounts Payable'], candidateExperienceYears: 3, candidateLocation: 'Mumbai, Maharashtra', candidateDesignation: 'Accountant' });
+    expect(r[0].title).toBe('Accountant');
+    expect(r[0].matchedSkills).toEqual(expect.arrayContaining(['Tally', 'GST', 'TDS']));
+    expect(r[0].matchScore).toBeGreaterThanOrEqual(85);
+  });
+
+  it('senior: senior role first, junior roles marked overqualified', () => {
+    const r = rank({ candidateSkills: ['Node.js', 'AWS', 'Kubernetes', 'System Design', 'React'], candidateExperienceYears: 11, candidateLocation: 'Bengaluru', candidateDesignation: 'Staff Engineer' });
+    expect(r[0].title).toBe('Staff Engineer');
+    expect(scoreOf(r, 'Junior Web Developer').matchScore).toBeLessThanOrEqual(60);
+  });
+
+  it('applies batch and CGPA rules only when the candidate gave their marks', () => {
+    const job = mk('Software Engineer', 'Pune', 'Python and SQL. Only 2025 batch, minimum 8 CGPA.');
+    const input = { candidateSkills: ['Python', 'SQL'], candidateExperienceYears: 0, candidateLocation: 'Pune' };
+    const unknown = scoreJob({ ...input, preferences: {}, job });
+    const failing = scoreJob({ ...input, preferences: { academics: { batchYear: 2026, cgpa: 7 } }, job });
+    expect(unknown.matchScore).toBeGreaterThan(60);
+    expect(failing.matchScore).toBeLessThanOrEqual(40);
+    expect(failing.reasons.some((x) => x.text.startsWith('Not eligible'))).toBe(true);
+  });
+});
+
+describe('explanations stay true', () => {
+  it('does not read ordinary English as a required skill', () => {
+    const s = extractJdSkills('Backend Developer', 'You excel in teams and react to change. Our operations span five countries. Required: Python.', ['software']);
+    expect([...s.must, ...s.nice]).toEqual(['Python']);
+    expect(extractJdSkills('Analyst', 'Excel in all its forms, and Tableau.', ['data']).must).toEqual(expect.arrayContaining(['Excel', 'Tableau']));
+  });
+  it('agrees with the shared JD parser on a normal posting', () => {
+    const jd = 'Requirements:\n- React, TypeScript, Node.js and PostgreSQL\n- Docker, Kubernetes\nNice to have:\n- GraphQL, Terraform\n';
+    const fast = extractJdSkills('Full Stack Engineer', jd, ['software']);
+    const full = extractJdKeywords(`Full Stack Engineer\n${jd}`);
+    expect([...fast.must].sort()).toEqual([...full.mustHave].sort());
+    expect([...fast.nice].sort()).toEqual([...full.niceToHave].sort());
+  });
+  it('does not treat two cities in one state as the same place', () => {
+    const r = scoreLocation({ candidateLocation: 'Pune, Maharashtra', preferences: null, jobLocation: 'Mumbai, Maharashtra', jobWorkMode: null });
+    expect(r.score).toBeLessThan(40);
+    expect(scoreLocation({ candidateLocation: 'Pune', preferences: null, jobLocation: 'India', jobWorkMode: null }).score).toBeGreaterThan(60);
+  });
+  it('matches excluded words and companies as whole words', () => {
+    const job = { ...baseJob, companyName: 'Motorola' };
+    const input = { candidateSkills: ['React'], candidateExperienceYears: 1, candidateLocation: 'Bangalore', job };
+    expect(scoreJob({ ...input, preferences: { search: { excludeCompanies: ['Ola'], excludeKeywords: ['post'] } } }).excludedReason).toBeNull();
+    expect(scoreJob({ ...input, preferences: { search: { excludeCompanies: ['motorola'] } } }).excludedReason).toMatch(/Motorola/);
+  });
+  it('keeps a job that warns about fee scams and does not call International Sales an internship', () => {
+    expect(assessScamRisk('We never ask candidates for a registration fee.').risk).toBe('NONE');
+    expect(assessScamRisk('Pay a registration fee of Rs 500.').risk).toBe('HIGH');
+    expect(jobFeatures({ ...baseJob, title: 'International Sales Manager' }).isInternship).toBe(false);
+  });
+  it('does not compare pay in different currencies', () => {
+    const preferences = { search: { minSalary: 800_000 } };
+    expect(scoreSalary({ preferences, salaryMin: 120_000, salaryMax: 150_000, isInternship: false, currency: 'USD' }).note).toBeNull();
+    expect(scoreSalary({ preferences, salaryMin: 300_000, isInternship: false, currency: 'INR' }).note).toMatch(/below/);
+  });
+});
+
+describe('candidate facts from profile and resume', () => {
+  const now = new Date('2026-12-19');
+  const profile = { skills: [{ name: 'Python' }], experienceYears: null };
+  it('works out experience when the profile leaves it blank', () => {
+    expect(resolveExperienceYears({ ...profile, experienceYears: 4 }, { experienceYears: 1 }, now)).toBe(4);
+    expect(resolveExperienceYears(profile, { experienceYears: 2 }, now)).toBe(2);
+    expect(resolveExperienceYears({ ...profile, experiences: [{ designation: 'Developer', startDate: 'Dec 2023', isCurrent: true }, { designation: 'Consultant', startDate: 'Jan 2024', endDate: 'Dec 2024' }] }, null, now)).toBe(3);
+    expect(resolveExperienceYears({ ...profile, experiences: [{ designation: 'Software Intern', startDate: 'Jan 2026', endDate: 'Jun 2026' }] }, null, now)).toBe(0);
+    expect(resolveExperienceYears({ ...profile, educations: [{ endDate: '2026' }] }, null, now)).toBe(0);
+    expect(resolveExperienceYears({ ...profile, educations: [{ endDate: '2012' }] }, null, now)).toBeNull();
+  });
+  it('adds skills shown in projects and jobs, without duplicates', () => {
+    const s = resolveSkills({ ...profile, projects: [{ technologies: ['React'], description: 'Built with Docker' }] }, { skills: ['python', 'Tally'] });
+    expect(s).toEqual(['Python', 'Tally', 'React', 'Docker']);
+  });
+  it('ignores "Student" and uses the last real job title', () => {
+    expect(resolveDesignation({ ...profile, currentDesignation: 'Student', experiences: [{ designation: 'Data Analyst Intern' }] })).toBe('Data Analyst Intern');
+    expect(resolveDesignation({ ...profile, currentDesignation: 'B.Tech Student' })).toBeNull();
   });
 });

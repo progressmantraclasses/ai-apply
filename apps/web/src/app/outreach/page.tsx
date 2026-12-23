@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CheckCircle2,
@@ -35,6 +35,8 @@ interface Draft {
   provider: string;
   model: string;
   usedTemplate?: boolean;
+  /** True when no AI model wrote this text. */
+  instant?: boolean;
   resume: { id: string; fileName: string } | null;
   mode?: 'generated' | 'template-filled' | 'template-improved';
   subjectOptions?: string[];
@@ -78,6 +80,13 @@ interface History {
 
 const LINKEDIN_LIMIT = 900;
 
+/** Says plainly who wrote the text on screen. */
+function draftLabel(d: Draft): string {
+  if (d.mode === 'template-filled') return 'Your template, details filled in';
+  if (d.instant || d.usedTemplate || d.provider === 'mock') return 'Quick draft from your profile (no AI)';
+  return `AI draft · ${d.provider} · ${d.model}`;
+}
+
 export default function OutreachPage() {
   return (
     <AppGate>
@@ -106,6 +115,15 @@ function OutreachContent() {
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [draftMeta, setDraftMeta] = useState<Draft | null>(null);
+  const [aiPending, setAiPending] = useState(false);
+  /** AI version that arrived after the user had started working with the draft on screen. */
+  const [aiOffer, setAiOffer] = useState<Draft | null>(null);
+  /** Only the latest request may touch the screen. */
+  const requestId = useRef(0);
+  /** What the draft on screen was written for. */
+  const shownFor = useRef('');
+  /** The user edited, sent or copied the text on screen, so nothing may replace it without asking. */
+  const touched = useRef(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   // Prefill the recipient when arriving from the Email Validator & Finder (?to=name@company.com).
@@ -181,32 +199,87 @@ function OutreachContent() {
     },
     onError: fail,
   });
-  const generate = useMutation({
-    mutationFn: () =>
-      apiFetch<Draft>('/outreach/generate', {
-        method: 'POST',
-        body: JSON.stringify({
-          channel,
-          tone,
-          contextKind: context.trim() ? contextKind : 'NONE',
-          context: context.trim() || undefined,
-          recruiterName: recruiterName.trim() || undefined,
-          company: company.trim() || undefined,
-          roleTitle: roleTitle.trim() || undefined,
-          senderNote: senderNote.trim() || undefined,
-          intent,
-          templateId: templateId || undefined,
-          templateMode,
-        }),
-      }),
-    onSuccess: (d) => {
-      setDraftMeta(d);
-      setSubject(d.subject);
-      setBody(d.body);
-      setNotice(null);
-    },
-    onError: fail,
-  });
+  const showDraft = (d: Draft) => {
+    touched.current = false;
+    setDraftMeta(d);
+    setSubject(d.subject);
+    setBody(d.body);
+    setAiOffer(null);
+  };
+  const editSubject = (v: string) => {
+    touched.current = true;
+    setSubject(v);
+  };
+  const editBody = (v: string) => {
+    touched.current = true;
+    setBody(v);
+  };
+  const switchChannel = (c: Channel) => {
+    if (c === channel) return;
+    requestId.current += 1; // a draft for the other channel must not land here
+    setAiPending(false);
+    setAiOffer(null);
+    setChannel(c);
+  };
+
+  /** Shows a draft built from the profile at once, then swaps in the AI version, or offers it if the user has begun editing. */
+  const generate = async () => {
+    const id = ++requestId.current;
+    const current = () => id === requestId.current;
+    const request = {
+      channel,
+      tone,
+      contextKind: context.trim() ? contextKind : 'NONE',
+      context: context.trim() || undefined,
+      recruiterName: recruiterName.trim() || undefined,
+      company: company.trim() || undefined,
+      roleTitle: roleTitle.trim() || undefined,
+      senderNote: senderNote.trim() || undefined,
+      intent,
+      templateId: templateId || undefined,
+      templateMode,
+    };
+    const post = (extra?: { instant: true }) => apiFetch<Draft>('/outreach/generate', { method: 'POST', body: JSON.stringify({ ...request, ...extra }) });
+    const key = JSON.stringify(request);
+    // Asking again for the same message keeps the better draft on screen until the new one is ready.
+    const sameMessage = Boolean(draftMeta) && shownFor.current === key;
+    const wantsQuick = !(templateId && templateMode === 'asis') && !sameMessage;
+    let aiDone = false;
+    setAiPending(true);
+    setAiOffer(null);
+    setNotice(null);
+    if (!sameMessage) touched.current = false; // edits to this same message are kept; the AI version is offered instead
+
+    if (wantsQuick) {
+      void post({ instant: true })
+        .then((d) => {
+          if (!current() || aiDone || touched.current) return;
+          shownFor.current = key;
+          showDraft(d);
+        })
+        .catch(() => undefined); // the AI request below reports the problem
+    }
+    try {
+      const d = await post();
+      if (!current()) return;
+      aiDone = true;
+      const noAi = d.instant && d.mode !== 'template-filled';
+      if (!touched.current) {
+        // A local fallback says nothing new when a draft for this message is already on screen.
+        if (!noAi || shownFor.current !== key) showDraft(d);
+        shownFor.current = key;
+      } else if (!noAi) {
+        setAiOffer(d);
+      }
+      if (noAi) setNotice({ tone: 'err', text: 'The AI version is not available right now. The draft below uses only your profile; edit it or try again.' });
+    } catch (e) {
+      if (!current()) return;
+      const reason = e instanceof Error ? e.message : 'Something went wrong';
+      setNotice({ tone: 'err', text: shownFor.current === key ? `The AI version could not be written (${reason}). The draft on screen is still usable.` : reason });
+    } finally {
+      if (current()) setAiPending(false);
+    }
+  };
 
   const common = {
     recipientName: recruiterName.trim() || undefined,
@@ -273,6 +346,7 @@ function OutreachContent() {
   });
 
   const copyLinkedIn = async () => {
+    touched.current = true;
     try {
       await navigator.clipboard.writeText(body);
       setNotice({ tone: 'ok', text: 'Message copied. Paste it in the LinkedIn message / connection note box.' });
@@ -364,7 +438,7 @@ function OutreachContent() {
             ).map(([value, label, Icon]) => (
               <button
                 key={value}
-                onClick={() => setChannel(value)}
+                onClick={() => switchChannel(value)}
                 className={cn(
                   'flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition',
                   channel === value ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-muted',
@@ -489,8 +563,8 @@ function OutreachContent() {
             </div>
           )}
 
-          <Button className="w-full" onClick={() => generate.mutate()} disabled={generate.isPending}>
-            {generate.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+          <Button className="w-full" onClick={() => void generate()} disabled={aiPending}>
+            {aiPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             {draftMeta ? 'Regenerate draft' : 'Generate draft from my profile'}
           </Button>
         </Card>
@@ -499,13 +573,34 @@ function OutreachContent() {
           <div className="flex items-center justify-between">
             <h2 className="font-semibold">Your message</h2>
             {draftMeta && (
-              <Badge tone="blue">
-                {draftMeta.usedTemplate || draftMeta.provider === 'mock'
-                  ? 'Template draft (AI unavailable or failed checks)'
-                  : `${draftMeta.provider} · ${draftMeta.model}`}
-              </Badge>
+              <Badge tone="blue">{draftLabel(draftMeta)}</Badge>
             )}
           </div>
+
+          {aiPending && (
+            <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {draftMeta ? 'Writing the AI version. You can already edit or use this draft; your edits will not be overwritten.' : 'Writing your draft...'}
+            </p>
+          )}
+          {aiOffer && (
+            <div role="status" className="space-y-2 rounded-lg border border-primary/40 bg-primary/5 p-3 text-xs">
+              <p className="font-medium">The AI version is ready. Your current text was kept because you already used or edited it.</p>
+              <details>
+                <summary className="cursor-pointer">Preview</summary>
+                {aiOffer.subject && <p className="mt-2 font-medium">{aiOffer.subject}</p>}
+                <p className="mt-1 whitespace-pre-wrap">{aiOffer.body}</p>
+              </details>
+              <div className="flex gap-2">
+                <Button size="sm" type="button" onClick={() => showDraft(aiOffer)}>
+                  Use the AI version
+                </Button>
+                <Button size="sm" variant="outline" type="button" onClick={() => setAiOffer(null)}>
+                  Keep mine
+                </Button>
+              </div>
+            </div>
+          )}
 
           {!draftMeta && !body ? (
             <p className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
@@ -517,11 +612,11 @@ function OutreachContent() {
               {channel === 'EMAIL' && (
                 <label className="space-y-1 text-xs font-medium">
                   Subject
-                  <Input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} />
+                  <Input value={subject} onChange={(e) => editSubject(e.target.value)} maxLength={200} />
                   {(draftMeta?.subjectOptions?.length ?? 0) > 1 && (
                     <span className="mt-1 flex flex-wrap gap-1.5">
                       {draftMeta!.subjectOptions!.map((o) => (
-                        <button key={o} type="button" onClick={() => setSubject(o)} className={`rounded-full border px-2.5 py-0.5 text-[11px] ${o === subject ? 'border-primary bg-primary/10' : 'border-border hover:bg-muted'}`}>
+                        <button key={o} type="button" onClick={() => editSubject(o)} className={`rounded-full border px-2.5 py-0.5 text-[11px] ${o === subject ? 'border-primary bg-primary/10' : 'border-border hover:bg-muted'}`}>
                           {o}
                         </button>
                       ))}
@@ -550,14 +645,17 @@ function OutreachContent() {
               {channel === 'EMAIL' && body.trim().length >= 10 && (
                 <div className="flex items-center gap-2 text-xs">
                   <Input className="h-8 max-w-[220px]" placeholder="Save this as my template: name" value={tplName} onChange={(e) => setTplName(e.target.value)} />
-                  <Button size="sm" variant="outline" type="button" disabled={!tplName.trim() || saveTemplate.isPending} onClick={() => saveTemplate.mutate()}>
+                  <Button size="sm" variant="outline" type="button" disabled={!tplName.trim() || saveTemplate.isPending} onClick={() => {
+                      touched.current = true;
+                      saveTemplate.mutate();
+                    }}>
                     Save template
                   </Button>
                   <span className="text-muted-foreground">Tip: replace names with {'{{recruiter_first_name}}'}, {'{{company}}'}, {'{{role}}'}.</span>
                 </div>
               )}
               <div className="space-y-1">
-                <Textarea rows={channel === 'EMAIL' ? 13 : 7} value={body} onChange={(e) => setBody(e.target.value)} />
+                <Textarea rows={channel === 'EMAIL' ? 13 : 7} value={body} onChange={(e) => editBody(e.target.value)} />
                 {channel === 'LINKEDIN' && (
                   <p className={cn('text-right text-xs', linkedinOverLimit ? 'text-red-600' : 'text-muted-foreground')}>
                     {body.length}/{LINKEDIN_LIMIT} (LinkedIn DM)
@@ -576,7 +674,10 @@ function OutreachContent() {
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="outline"
-                      onClick={() => testSend.mutate()}
+                      onClick={() => {
+                        touched.current = true;
+                        testSend.mutate();
+                      }}
                       disabled={!gmailReady || !emailReady || testSend.isPending}
                       title={gmailReady ? '' : 'Connect Gmail first'}
                     >
@@ -584,7 +685,10 @@ function OutreachContent() {
                       Send test to myself
                     </Button>
                     <Button
-                      onClick={() => send.mutate(false)}
+                      onClick={() => {
+                        touched.current = true;
+                        send.mutate(false);
+                      }}
                       disabled={!gmailReady || !emailReady || !to.trim() || send.isPending}
                       title={!gmailReady ? 'Connect Gmail first' : !to.trim() ? 'Enter recruiter email' : ''}
                     >

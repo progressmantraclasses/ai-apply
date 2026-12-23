@@ -3,6 +3,7 @@ import {
   JobsService,
   parseDeadlineDate,
 } from '../src/jobs/jobs.module';
+import type { CacheService } from '../src/common/cache.module';
 import type { JobSourcesService } from '../src/job-sources/job-sources.module';
 import type { PrismaService } from '../src/prisma/prisma.module';
 
@@ -127,5 +128,36 @@ describe('Extension Job Board Capture & Expiry Lifecycle', () => {
     // Prune expired sweep deletes orphaned expired rows & deactivates rest
     const pruned = await jobsService.pruneExpiredJobs(true);
     expect(pruned).toEqual({ deleted: 1, deactivated: 1 });
+  });
+});
+
+describe('job list caching', () => {
+  it('shares one result between equal searches, computes header stats once, and refreshes when a job is added', async () => {
+    const findMany = jest.fn(async () => []);
+    const count = jest.fn(async () => 0);
+    const groupBy = jest.fn(async () => []);
+    const prisma = {
+      jobSource: { findFirst: jest.fn(async () => ({ id: 's' })) },
+      job: { findMany, count, groupBy, findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }) => ({ id: 'j', ...data })) },
+    } as unknown as PrismaService;
+    const store = new Map<string, unknown>();
+    const cache = {
+      getOrSet: jest.fn(async (key: string, _ttl: number, compute: () => Promise<unknown>) => {
+        if (!store.has(key)) store.set(key, await compute());
+        return store.get(key);
+      }),
+    } as unknown as CacheService;
+    const jobs = new JobsService(prisma, {} as JobSourcesService, cache);
+
+    await jobs.getBoard({ q: 'React', page: 1 });
+    await jobs.getBoard({ page: 1, q: ' react ' });
+    expect(findMany).toHaveBeenCalledTimes(1);
+    await jobs.getBoard({ q: 'react', page: 2 });
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(groupBy).toHaveBeenCalledTimes(1);
+
+    await jobs.upsertNormalizedJob({ title: 'Dev', companyName: 'A', description: 'React', applicationUrl: 'https://a.example/1', sourcePlatform: 'MANUAL' });
+    await jobs.getBoard({ q: 'react', page: 1 });
+    expect(findMany).toHaveBeenCalledTimes(3);
   });
 });

@@ -3,6 +3,9 @@
  * listener. Every call injects the (idempotent) bridge bundle first, so it always runs the latest code, works
  * on a tab that was open before the extension was reloaded, and needs no message-channel round trip.
  */
+import type { OutreachPageContext } from '../content/outreach-extract';
+import { waitForTabLoad } from '../lib/wait';
+
 const LINKEDIN_RE = /^https:\/\/([a-z0-9-]+\.)?linkedin\.com\//i;
 
 export async function linkedInTabId(): Promise<number> {
@@ -30,38 +33,51 @@ function bridgeFile(): string {
   return `${dir}linkedin-inject.js`;
 }
 
-type Method = 'readChat' | 'compose' | 'send' | 'selection';
+type Method = 'readChat' | 'compose' | 'send' | 'selection' | 'page';
+
+const NO_BRIDGE = 'ApplyJobs could not attach to this LinkedIn tab. Reload the extension, refresh the LinkedIn page once, and try again.';
+
+/** Tabs that already run this popup's version of the bridge. A page load clears it, which the call itself detects. */
+const attached = new Set<number>();
+
+async function inject(tabId: number): Promise<void> {
+  // Best effort: LinkedIn pages also get the bridge from the manifest. Only a missing bridge afterwards is fatal.
+  await chrome.scripting
+    .executeScript({ target: { tabId }, files: [bridgeFile()] })
+    .then(() => attached.add(tabId))
+    .catch(() => undefined);
+}
+
+type BridgeResult<T> = (T & { __bridgeError?: string; __missing?: boolean }) | undefined;
+
+async function callBridge<T>(tabId: number, method: Method, args: unknown[]): Promise<BridgeResult<T>> {
+  const [out] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: async (m: string, a: unknown[]) => {
+      const api = (window as unknown as { __apLinkedIn?: Record<string, (...x: unknown[]) => unknown> }).__apLinkedIn;
+      if (!api || typeof api[m] !== 'function') return { __missing: true };
+      try {
+        return await api[m](...a);
+      } catch (e) {
+        return { __bridgeError: e instanceof Error ? e.message : String(e) };
+      }
+    },
+    // executeScript cannot pass undefined.
+    args: [method, args.filter((a) => a !== undefined)],
+  });
+  return out?.result as BridgeResult<T>;
+}
 
 export async function linkedInCall<T>(tabId: number, method: Method, args: unknown[] = []): Promise<T> {
   try {
-    // Injection is best-effort: LinkedIn pages already get the bridge from the manifest content script, so a
-    // failure here (wrong path, build layout) must not block the call. Only a missing bridge afterwards is fatal.
-    const candidates = [bridgeFile()];
-    for (const file of candidates) {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId }, files: [file] });
-        break;
-      } catch {
-        /* try the next candidate */
-      }
+    if (!attached.has(tabId)) await inject(tabId);
+    let result = await callBridge<T>(tabId, method, args);
+    if (result && typeof result === 'object' && result.__missing) {
+      await inject(tabId);
+      result = await callBridge<T>(tabId, method, args);
+      if (result && typeof result === 'object' && result.__missing) throw new Error(NO_BRIDGE);
     }
-    const [out] = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: async (m: string, a: unknown[]) => {
-        const api = (window as unknown as { __apLinkedIn?: Record<string, (...x: unknown[]) => unknown> }).__apLinkedIn;
-        if (!api || typeof api[m] !== 'function') return { __bridgeError: 'ApplyJobs could not attach to this LinkedIn tab. Reload the extension, refresh the LinkedIn page once, and try again.' };
-        try {
-          return await api[m](...a);
-        } catch (e) {
-          return { __bridgeError: e instanceof Error ? e.message : String(e) };
-        }
-      },
-      args: [method, args],
-    });
-    const result = out?.result as (T & { __bridgeError?: string }) | undefined;
-    if (result && typeof result === 'object' && '__bridgeError' in result && result.__bridgeError) {
-      throw new Error(result.__bridgeError);
-    }
+    if (result && typeof result === 'object' && result.__bridgeError) throw new Error(result.__bridgeError);
     return result as T;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
@@ -70,6 +86,13 @@ export async function linkedInCall<T>(tabId: number, method: Method, args: unkno
     }
     throw e;
   }
+}
+
+/** Recruiter, company, role and text of the page in the active tab. Null when there is nothing to read. */
+export async function readActivePage(): Promise<OutreachPageContext | null> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !/^https?:\/\//i.test(tab.url || '') || GMAIL_RE.test(tab.url || '')) return null;
+  return (await linkedInCall<OutreachPageContext | null>(tab.id, 'page')) ?? null;
 }
 
 const GMAIL_RE = /^https:\/\/mail\.google\.com\//i;
@@ -88,12 +111,11 @@ async function gmailTabId(): Promise<number> {
   if (!tab) tab = await chrome.tabs.create({ url: 'https://mail.google.com/mail/u/0/#inbox', active: false });
   if (!tab.id) throw new Error('Could not open Gmail.');
   const id = tab.id;
-  for (let i = 0; i < 60; i += 1) {
-    const t = await chrome.tabs.get(id);
-    if (t.status === 'complete' && GMAIL_RE.test(t.url || '')) break;
-    if (t.url && /accounts\.google\.com/.test(t.url)) throw new Error('Sign in to Gmail in the opened tab, then press the button again.');
-    await new Promise((r) => setTimeout(r, 500));
-  }
+  await waitForTabLoad(id, 30_000);
+  const loaded = await chrome.tabs.get(id).catch(() => null);
+  if (!loaded) throw new Error('The Gmail tab was closed.');
+  // Signed out, Gmail redirects to the Google sign-in page or to its product page.
+  if (loaded.url && !GMAIL_RE.test(loaded.url)) throw new Error('Sign in to Gmail in the opened tab, then press the button again.');
   return id;
 }
 
@@ -126,6 +148,8 @@ export async function gmailCompose(input: { to?: string; subject: string; body: 
   const result = out?.result as (GmailComposeOutcome & { __bridgeError?: string }) | undefined;
   if (result?.__bridgeError) throw new Error(result.__bridgeError);
   if (!result) throw new Error('Gmail did not respond.');
+  // Switching tabs closes the popup, and with it anything the user still has to read (e.g. an old recipient left in To).
+  if (result.reason) return result;
   // Bring Gmail forward only after typing: switching tabs earlier can close a popup mid-flow.
   await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
   const t = await chrome.tabs.get(tabId).catch(() => undefined);

@@ -10,10 +10,13 @@ import {
   writeFileSync,
 } from 'fs';
 import { join } from 'path';
+import { fileURLToPath } from 'url';
 import { deflateRawSync } from 'zlib';
 
 const isProd = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
 const wantZip = process.argv.includes('--zip');
+// `--outdir=<path>` builds somewhere else (perf/test runs) without touching the loaded dist/ folder.
+const OUT_DIR = process.argv.find((a) => a.startsWith('--outdir='))?.slice('--outdir='.length) || 'dist';
 
 // Load .env.production when invoked with --prod (or NODE_ENV=production). Existing process.env wins.
 if (isProd && existsSync('.env.production')) {
@@ -63,11 +66,11 @@ if (isProd && prodWebMatches.length === 0) {
 }
 
 // Start with a clean dist directory so stale sourcemaps or removed files never linger in CWS packages.
-rmSync('dist', { recursive: true, force: true });
-mkdirSync('dist', { recursive: true });
-cpSync('public', 'dist', { recursive: true });
-rmSync('dist/manifest.json', { force: true });
-rmSync('dist/store-assets', { recursive: true, force: true });
+rmSync(OUT_DIR, { recursive: true, force: true });
+mkdirSync(OUT_DIR, { recursive: true });
+cpSync('public', OUT_DIR, { recursive: true });
+rmSync(join(OUT_DIR, 'manifest.json'), { force: true });
+rmSync(join(OUT_DIR, 'store-assets'), { recursive: true, force: true });
 
 const rootManifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
 const stripDistPrefix = (p) => (typeof p === 'string' ? p.replace(/^dist\//, '') : p);
@@ -129,7 +132,7 @@ const distManifest = {
     : undefined,
 };
 
-writeFileSync('dist/manifest.json', JSON.stringify(distManifest, null, 2) + '\n', 'utf8');
+writeFileSync(join(OUT_DIR, 'manifest.json'), JSON.stringify(distManifest, null, 2) + '\n', 'utf8');
 
 await esbuild.build({
   entryPoints: {
@@ -141,7 +144,14 @@ await esbuild.build({
     'job-overlay': 'src/content/job-overlay.ts',
   },
   bundle: true,
-  outdir: 'dist',
+  outdir: OUT_DIR,
+  // Bundle workspace packages from their ES-module source, not their CommonJS dist: CommonJS cannot be tree-shaken,
+  // so one helper from @applypilot/config used to drag the whole career-site catalogue into the service worker.
+  alias: {
+    '@applypilot/config': fileURLToPath(new URL('../../packages/config/src/index.ts', import.meta.url)),
+    '@applypilot/ats-adapters': fileURLToPath(new URL('../../packages/ats-adapters/src/index.ts', import.meta.url)),
+  },
+  treeShaking: true,
   format: 'iife',
   target: ['chrome120'],
   sourcemap: !isProd,
@@ -221,7 +231,7 @@ function verifyCwsPackage(manifest, distDir) {
   }
 }
 
-verifyCwsPackage(distManifest, 'dist');
+verifyCwsPackage(distManifest, OUT_DIR);
 
 // Deterministic zero-dependency ZIP archive writer (POSIX forward slashes, standard DEFLATE).
 const crcTable = (() => {
@@ -321,13 +331,13 @@ function writeZipFromDir(sourceDir, outFile) {
 }
 
 console.log(
-  `ApplyJobs Chrome Extension built to apps/extension/dist (${isProd ? 'production' : 'local'}: API=${API_URL}, WEB=${WEB_URL})`,
+  `ApplyJobs Chrome Extension built to ${OUT_DIR === 'dist' ? 'apps/extension/dist' : OUT_DIR} (${isProd ? 'production' : 'local'}: API=${API_URL}, WEB=${WEB_URL})`,
 );
 
 if (wantZip) {
   mkdirSync('release', { recursive: true });
   const zipPath = `release/applyjobs-extension-v${distManifest.version}.zip`;
-  writeZipFromDir('dist', zipPath);
+  writeZipFromDir(OUT_DIR, zipPath);
   const kb = Math.round(statSync(zipPath).size / 1024);
   console.log(`Chrome Web Store ZIP created: apps/extension/${zipPath} (${kb} KB)`);
 }

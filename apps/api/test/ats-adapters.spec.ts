@@ -370,4 +370,68 @@ describe('ATSAdapters', () => {
 
     expect(listAdapterPlatforms().length).toBeGreaterThanOrEqual(40);
   });
+
+  it('infers & maps unified and extended autofill fields and respects autofillDisabledFields toggles', () => {
+    expect(inferSemanticKey('Legal Name', 'legal_name', 'text')).toBe('fullName');
+    expect(inferSemanticKey('Middle Name', 'middle', 'text')).toBe('middleName');
+    expect(inferSemanticKey('Preferred Name', 'pref', 'text')).toBe('preferredName');
+    expect(inferSemanticKey('Phone Type', 'phone_type', 'select')).toBe('phoneType');
+    expect(inferSemanticKey('Username', 'username', 'text')).toBe('username');
+    expect(inferSemanticKey('Date of Birth', 'dob', 'date')).toBe('birthday');
+    expect(inferSemanticKey('Street Address', 'address1', 'text')).toBe('streetAddress');
+    expect(inferSemanticKey('Postal Code', 'zip', 'text')).toBe('postalCode');
+    expect(inferSemanticKey('Twitter URL', 'twitter', 'url')).toBe('twitterUrl');
+    expect(inferSemanticKey('Behance', 'behance', 'url')).toBe('behanceUrl');
+    expect(inferSemanticKey('Dribbble', 'dribbble', 'url')).toBe('dribbbleUrl');
+    expect(inferSemanticKey('Personal Website', 'website', 'url')).toBe('portfolioUrl');
+    expect(inferSemanticKey('Highest Degree', 'degree', 'text')).toBe('highestDegree');
+    expect(inferSemanticKey('Expected Graduation Date', 'grad', 'text')).toBe('graduationDate');
+    expect(inferSemanticKey('How did you hear about us?', 'source', 'select')).toBe('defaultSource');
+    expect(inferSemanticKey('Referred By', 'ref', 'text')).toBe('referredBy');
+    expect(inferSemanticKey("Today's Date", 'date_signed', 'date')).toBe('currentDate');
+    expect(inferSemanticKey('Are you authorized to work in the US?', 'us_auth', 'radio')).toBe('workAuthUS');
+    expect(inferSemanticKey('Authorized to work in Canada?', 'ca_auth', 'radio')).toBe('workAuthCanada');
+    expect(inferSemanticKey('Hispanic or Latino', 'hispanic', 'select')).toBe('eeoHispanic');
+    expect(inferSemanticKey('Veteran Status', 'vet', 'select')).toBe('eeoVeteran');
+    expect(inferSemanticKey('Gender Identity', 'gender', 'select')).toBe('eeoGender');
+
+    const profile = {
+      id: 'p-ext',
+      userId: 'u1',
+      fullName: 'Arjun Mehta',
+      email: 'arjun@example.com',
+      location: 'Bengaluru, Karnataka, India',
+      portfolioUrl: 'https://arjun.dev',
+      skills: [{ name: 'TypeScript' }, { name: 'PostgreSQL' }],
+      educations: [{ institution: 'NIT', degree: 'B.Tech', endDate: '2026-05' }],
+      isDefault: true,
+      preferences: {
+        personal: { middleName: 'Kumar', preferredName: 'Arj', phoneType: 'Mobile' as const, username: 'arjun_dev', birthday: '2004-03-14' },
+        address: { streetAddress: '12 MG Road', city: 'Bengaluru', state: 'Karnataka', country: 'India', postalCode: '560001' },
+        links: { twitterUrl: 'https://x.com/arjun', behanceUrl: 'https://behance.net/arjun', dribbbleUrl: 'https://dribbble.com/arjun', otherWebsites: ['https://blog.arjun.dev'] },
+        screening: { authorizedToWorkUS: 'no' as const, authorizedToWorkCanada: 'yes' as const, eeoDefault: 'decline' as const },
+        eeo: { gender: 'Male', hispanic: 'no' as const },
+        other: { languages: ['English', 'Hindi'], defaultSource: 'LinkedIn', referredBy: 'Priya' },
+        autofillDisabledFields: ['birthday', 'twitterUrl'],
+      },
+    };
+
+    expect(mapSemanticValue('fullName', profile)).toBe('Arjun Mehta');
+    expect(mapSemanticValue('middleName', profile)).toBe('Kumar');
+    expect(mapSemanticValue('postalCode', profile)).toBe('560001');
+    expect(mapSemanticValue('behanceUrl', profile)).toBe('https://behance.net/arjun');
+    expect(mapSemanticValue('workAuthUS', profile)).toBe('No');
+    expect(mapSemanticValue('workAuthCanada', profile)).toBe('Yes');
+    expect(mapSemanticValue('skills', profile)).toBe('TypeScript, PostgreSQL');
+    expect(mapSemanticValue('languages', profile)).toBe('English, Hindi');
+    expect(mapSemanticValue('defaultSource', profile)).toBe('LinkedIn');
+    expect(mapSemanticValue('referredBy', profile)).toBe('Priya');
+    expect(mapSemanticValue('currentDate', profile)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // EEO defaults to decline even if values exist unless eeoDefault === 'answer'
+    expect(mapSemanticValue('eeoGender', profile)).toBe('Prefer not to say');
+    expect(mapSemanticValue('eeoGender', { ...profile, preferences: { ...profile.preferences, screening: { ...profile.preferences.screening, eeoDefault: 'answer' } } })).toBe('Male');
+    // Disabled toggles skip autofilling cleanly
+    expect(mapSemanticValue('birthday', profile)).toBeUndefined();
+    expect(mapSemanticValue('twitterUrl', profile)).toBeUndefined();
+  });
 });

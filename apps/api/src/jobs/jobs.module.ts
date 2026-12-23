@@ -43,6 +43,8 @@ import { PrismaService } from '../prisma/prisma.module';
 
 const DEFAULT_EXTENSION_BOARD_TTL_DAYS = 21;
 const BOARD_CACHE_TTL_SECONDS = Number(process.env.BOARD_CACHE_TTL_SECONDS || 20);
+/** Header totals and platform counts do not depend on the search, so they are shared by every query and page. */
+const BOARD_STATS_TTL_SECONDS = 60;
 // Deep OFFSET pagination is O(offset); cap it (users refine filters instead of paging to page 5000).
 const MAX_BOARD_PAGE = 200;
 
@@ -167,6 +169,8 @@ function defaultExtensionExpiry(from = new Date()): Date {
 @Injectable()
 export class JobsService {
   private lastPrunedAt = 0;
+  /** Part of every list cache key; raised when this process puts a job on the board so it shows up immediately. */
+  private boardEpoch = 0;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -415,6 +419,7 @@ export class JobsService {
       },
       include: { source: true },
     });
+    if (isBoardActive) this.boardEpoch += 1;
     return { job: created, inserted: true, duplicateSkipped: false };
   }
 
@@ -531,6 +536,7 @@ export class JobsService {
       { isBoardActive: true },
       { approvalStatus: 'APPROVED' },
       { OR: [{ expiresAt: null }, { expiresAt: { gt: now } }] },
+      { OR: [{ linkStatus: null }, { linkStatus: { not: 'DEAD' } }] },
     ];
 
     if (params.q?.trim()) {
@@ -597,6 +603,20 @@ export class JobsService {
     page?: number;
     limit?: number;
   }) {
+    const compute = () => this.computeList(params);
+    // The list has no per-user data, so one result serves everyone asking for the same search and page.
+    return this.cache ? this.cache.getOrSet(this.listKey('jobs', params), BOARD_CACHE_TTL_SECONDS, compute) : compute();
+  }
+
+  private listKey(prefix: string, params: object): string {
+    const entries = Object.entries(params)
+      .filter(([, v]) => v !== undefined && v !== null && v !== '')
+      .map(([k, v]) => [k, typeof v === 'string' ? v.trim().toLowerCase() : v] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
+    return `${prefix}:${this.boardEpoch}:${JSON.stringify(entries)}`;
+  }
+
+  private async computeList(params: Parameters<JobsService['list']>[0]) {
     // NOTE: expiry pruning runs in the worker (see worker.ts); reads must never write.
     const page = clampPage(params.page, 1, MAX_BOARD_PAGE);
     const limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
@@ -640,14 +660,16 @@ export class JobsService {
     page?: number;
     limit?: number;
   }) {
-    const compute = () => this.computeBoard(params);
-    if (!this.cache) return compute();
-    // Board is identical for every user -> cache briefly. 1 DB computation per 20s per key, not per request.
-    const key = `board:${JSON.stringify(params, Object.keys(params).sort())}`;
-    return this.cache.getOrSet(key, BOARD_CACHE_TTL_SECONDS, compute);
+    const [listResult, summary] = await Promise.all([
+      this.list(params),
+      this.cache
+        ? this.cache.getOrSet(`board-stats:${this.boardEpoch}`, BOARD_STATS_TTL_SECONDS, () => this.computeBoardStats())
+        : this.computeBoardStats(),
+    ]);
+    return { ...listResult, ...summary };
   }
 
-  private async computeBoard(params: Parameters<JobsService['list']>[0]) {
+  private async computeBoardStats() {
     const now = new Date();
     const threeDays = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
     const activeBase: Prisma.JobWhereInput = {
@@ -656,13 +678,12 @@ export class JobsService {
       OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
     };
 
-    const [listResult, activeBoardTotal, communityLiveTotal, closingSoonTotal, platformGroups] =
+    const [activeBoardTotal, communityLiveTotal, closingSoonTotal, platformGroups] =
       await Promise.all([
-        this.list(params),
         this.prisma.job.count({ where: activeBase }),
         this.prisma.job.count({ where: { ...activeBase, communityFillCount: { gt: 0 } } }),
         this.prisma.job.count({
-          where: { isBoardActive: true, expiresAt: { gt: now, lte: threeDays } },
+          where: { isBoardActive: true, approvalStatus: 'APPROVED', expiresAt: { gt: now, lte: threeDays } },
         }),
         this.prisma.job.groupBy({
           by: ['atsPlatform'],
@@ -672,7 +693,6 @@ export class JobsService {
       ]);
 
     return {
-      ...listResult,
       stats: {
         activeBoardTotal,
         communityLiveTotal,

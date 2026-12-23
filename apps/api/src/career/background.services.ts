@@ -80,9 +80,10 @@ export class AlertsService {
     ];
     const jobs = await this.prisma.job.findMany({ where: { AND: where }, orderBy: { createdAt: 'desc' }, take: 120 });
     const minMatch = f.minMatch ?? 60;
+    const prepared = this.matching.prepare(candidate);
     const hits = jobs
       .filter((j) => !f.locations?.length || locationInCities(j.location, f.locations))
-      .map((j) => ({ job: j, score: this.matching.scoreForCandidate(candidate, j) }))
+      .map((j) => ({ job: j, score: this.matching.scoreForCandidate(candidate, j, prepared) }))
       .filter((x) => !x.score.excludedReason && x.score.matchScore >= minMatch)
       .sort((a, b) => b.score.matchScore - a.score.matchScore)
       .slice(0, 10);

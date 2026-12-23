@@ -2,7 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ListPlus, Zap } from 'lucide-react';
 import type { CandidateProfileDto, JobDto } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
@@ -12,6 +12,7 @@ import { JobFilterBar, JobLevelLabel } from '@/components/job-filter-bar';
 import { apiFetch } from '@/lib/api';
 import { safeHref } from '@/lib/safe-url';
 import { appendJobFilter, useJobFilter } from '@/lib/job-filter';
+import { useDebounced } from '@/lib/use-debounced';
 
 export default function DiscoverJobsPage() {
   return (
@@ -24,6 +25,7 @@ export default function DiscoverJobsPage() {
 function DiscoverJobsContent() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
+  const searchTerm = useDebounced(search.trim());
   const [sourceFilter, setSourceFilter] = useState('');
   const [importUrl, setImportUrl] = useState('');
   const [boardSource, setBoardSource] = useState<'GREENHOUSE' | 'LEVER' | 'ASHBY'>('GREENHOUSE');
@@ -35,10 +37,12 @@ function DiscoverJobsContent() {
   const [queueModalJobs, setQueueModalJobs] = useState<QueueTargetJob[]>([]);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['jobs', search, sourceFilter, jobFilter],
+    queryKey: ['jobs', searchTerm, sourceFilter, jobFilter],
+    placeholderData: keepPreviousData,
+    staleTime: 20_000,
     queryFn: () => {
       const params = new URLSearchParams();
-      if (search) params.set('q', search);
+      if (searchTerm) params.set('q', searchTerm);
       if (sourceFilter) params.set('sourceType', sourceFilter);
       appendJobFilter(params, jobFilter);
       return apiFetch<{ items: Array<JobDto & { source?: { sourceType: string } }>; total: number }>(
@@ -50,6 +54,7 @@ function DiscoverJobsContent() {
   const { data: profiles = [] } = useQuery({
     queryKey: ['profiles'],
     queryFn: () => apiFetch<CandidateProfileDto[]>('/profiles'),
+    staleTime: 60_000,
   });
 
   const importMutation = useMutation({

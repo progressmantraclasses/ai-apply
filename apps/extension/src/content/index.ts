@@ -11,6 +11,7 @@ import type {
 
 export type ContentRequest =
   | { type: 'GET_FORM_STATUS'; platform?: ATSPlatform }
+  | { type: 'PAGE_STATE'; platform?: ATSPlatform }
   | { type: 'TRIGGER_APPLY'; platform?: ATSPlatform }
   | { type: 'TRIGGER_NEXT_STEP'; platform?: ATSPlatform }
   | { type: 'INSPECT_PAGE'; inspectOptions?: boolean; prepare?: boolean }
@@ -24,6 +25,8 @@ export type ContentRequest =
       profile: CandidateProfileDto;
       resume: ResumeDto | null;
       answers: Record<string, string>;
+      /** First pass: use saved data and the given answers only, never ask the server to pick an option. */
+      savedOnly?: boolean;
     }
   | { type: 'ADVANCE_STEP' }
   | { type: 'VALIDATE_PAGE' }
@@ -80,7 +83,11 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
     }
   };
   const onUnload = () => safeRespond({ navigated: true });
-  const safetyTimer = setTimeout(() => safeRespond({ error: 'Content handler timed out' }), 38000);
+  // Filling can ask the server about many dropdowns one after another, so it gets longer than a plain read.
+  const safetyTimer = setTimeout(
+    () => safeRespond({ error: 'Content handler timed out' }),
+    message.type === 'AUTOFILL_PAGE' ? 110_000 : 38_000,
+  );
   window.addEventListener('beforeunload', onUnload, { once: true });
   window.addEventListener('pagehide', onUnload, { once: true });
 
@@ -173,7 +180,7 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
         message.resume,
         message.answers,
         document,
-        resolveOption,
+        message.savedOnly ? undefined : resolveOption,
       );
       safeRespond({ fillResult });
       return;
@@ -212,6 +219,51 @@ function resolveSyncAdapter(url: string, explicitPlatform?: ATSPlatform) {
   return detectATSAdapterSync(url, document);
 }
 
+/**
+ * How long the page has been still. The observer only runs while the extension is asking (it stops itself a few
+ * seconds after the last question), so an ordinary page view carries no observer at all.
+ */
+const stillness = (() => {
+  let lastChange = 0;
+  let lastAsked = 0;
+  let timer: number | undefined;
+  const observer = new MutationObserver(() => {
+    lastChange = performance.now();
+  });
+  const stopWhenIdle = () => {
+    const left = lastAsked + 5000 - performance.now();
+    if (left > 0) {
+      timer = window.setTimeout(stopWhenIdle, left);
+      return;
+    }
+    timer = undefined;
+    observer.disconnect();
+  };
+  return (): number => {
+    lastAsked = performance.now();
+    if (timer === undefined) {
+      lastChange = lastAsked;
+      observer.observe(document, { childList: true, subtree: true });
+      timer = window.setTimeout(stopWhenIdle, 5000);
+    }
+    return lastAsked - lastChange;
+  };
+})();
+
+/**
+ * Fields that were on screen when "Next" was pressed. While all of them are still there the page has only relabelled
+ * the current step ("Saving…"), so filling or pressing "Next" again now would hit the wrong step.
+ */
+let fieldsBeforeNext: Element[] = [];
+const isOnScreen = (el: Element) => el.isConnected && el.getClientRects().length > 0;
+const rememberFields = () => {
+  fieldsBeforeNext = Array.from(document.querySelectorAll('input, textarea, select')).filter(isOnScreen);
+};
+
+function isPageBusy(): boolean {
+  return Array.from(document.querySelectorAll('[aria-busy="true"]')).some(isOnScreen);
+}
+
 if (!window.__applypilotContentLoaded) {
   window.__applypilotContentLoaded = true;
   chrome.runtime.onMessage.addListener((message: ContentRequest, sender, sendResponse) => {
@@ -229,12 +281,24 @@ if (!window.__applypilotContentLoaded) {
       sendResponse(adapter?.getFormStatus?.(document) ?? { ready: false, stepSignature: 'none' });
       return false;
     }
+    if (message.type === 'PAGE_STATE') {
+      const adapter = resolveSyncAdapter(window.location.href, message.platform);
+      sendResponse({
+        status: adapter?.getFormStatus?.(document) ?? { ready: false, stepSignature: 'none' },
+        quietMs: stillness(),
+        loaded: document.readyState === 'complete',
+        busy: isPageBusy(),
+        sameFields: fieldsBeforeNext.length > 0 && fieldsBeforeNext.every(isOnScreen),
+      });
+      return false;
+    }
     if (message.type === 'TRIGGER_APPLY') {
       const adapter = resolveSyncAdapter(window.location.href, message.platform);
       sendResponse(adapter?.triggerApply?.(document) ?? { triggered: false });
       return false;
     }
     if (message.type === 'TRIGGER_NEXT_STEP') {
+      rememberFields();
       const adapter = resolveSyncAdapter(window.location.href, message.platform);
       sendResponse(adapter?.triggerNextStep?.(document) ?? { triggered: false });
       return false;

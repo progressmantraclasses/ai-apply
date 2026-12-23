@@ -1,11 +1,6 @@
 'use client';
 
 import React, { useState } from 'react';
-import {
-  FREE_DAILY_EMAIL_CHECK_LIMIT,
-  FREE_DAILY_TAILOR_LIMIT,
-  PRICING_CATALOG,
-} from '@applypilot/config';
 
 const FORMSPREE_ENDPOINT = 'https://formspree.io/f/maejbjqa';
 
@@ -88,51 +83,14 @@ export function WaitlistPricingAndForm({
 
   return (
     <div>
-      {!compactHeader && (
-        <>
-          <span className="lp-pill">
-            <i aria-hidden /> Feedback
-          </span>
-          <h2 className="lp-h2 lp-display" style={{ marginTop: 18 }}>
-            Help us make ApplyJobs better.
-          </h2>
-          <p className="lp-sub">
-            Share a bug, feature idea, or pricing thought in 10 seconds — every message goes straight to our team.
-          </p>
-        </>
-      )}
-
       <div className="lp-waitlist-grid">
-        {/* Left: Compact Pricing at a glance */}
-        <div className="lp-tier-mini-list" aria-label="Plans at a glance">
-          <div className="lp-tier-mini">
-            <div>
-              <strong>Free Daily</strong>
-              <span>5 free autofills, {FREE_DAILY_TAILOR_LIMIT} tailored job/day (3 regens) &amp; {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks/day</span>
-            </div>
-            <b>₹0</b>
+        {!compactHeader && (
+          <div>
+            <h2 className="lp-h2 lp-display">Tell us what to fix next.</h2>
+            <p className="lp-sub">A bug, an idea or a thought on pricing. It goes straight to our team.</p>
           </div>
-
-          {PRICING_CATALOG.map((tier) => (
-            <div
-              key={tier.planCode}
-              className={`lp-tier-mini${tier.planCode === 'STARTER' ? ' is-student' : ''}`}
-            >
-              <div>
-                <strong>
-                  {tier.name}
-                  {tier.planCode === 'STARTER' ? ' · Cheapest for students' : tier.popular ? ' · Most chosen' : ''}
-                </strong>
-                <span>
-                  ₹{tier.threeMonthPassInr} for 3-month pass · ₹{tier.yearlyInr}/yr
-                </span>
-              </div>
-              <b>₹{tier.monthlyInr}/mo</b>
-            </div>
-          ))}
-        </div>
-
-        {/* Right: Minimal Feedback Form (Formspree) */}
+        )}
+        {/* Feedback form (Formspree) */}
         <div className="lp-waitlist-card">
           {submitted ? (
             <div style={{ display: 'grid', gap: 14 }}>

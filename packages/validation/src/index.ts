@@ -111,6 +111,8 @@ export const candidatePreferencesSchema = z.object({
     .object({
       requiresSponsorship: z.enum(['yes', 'no']).optional(),
       authorizedToWork: z.enum(['yes', 'no']).optional(),
+      authorizedToWorkUS: z.enum(['yes', 'no']).optional(),
+      authorizedToWorkCanada: z.enum(['yes', 'no']).optional(),
       willingToRelocate: z.enum(['yes', 'no']).optional(),
       remotePreference: z.enum(['remote', 'hybrid', 'onsite', 'flexible']).optional(),
       earliestStartDate: z.string().max(60).optional(),
@@ -120,6 +122,51 @@ export const candidatePreferencesSchema = z.object({
       eeoDefault: z.enum(['decline', 'answer']).optional(),
     })
     .optional(),
+  personal: z
+    .object({
+      middleName: z.string().max(80).optional(),
+      preferredName: z.string().max(80).optional(),
+      phoneType: z.enum(['Mobile', 'Home', 'Work', '']).optional(),
+      username: z.string().max(100).optional(),
+      birthday: z.string().max(20).optional(),
+    })
+    .optional(),
+  address: z
+    .object({
+      streetAddress: z.string().max(240).optional(),
+      city: z.string().max(100).optional(),
+      state: z.string().max(100).optional(),
+      country: z.string().max(100).optional(),
+      postalCode: z.string().max(30).optional(),
+    })
+    .optional(),
+  eeo: z
+    .object({
+      gender: z.string().max(80).optional(),
+      ethnicity: z.string().max(120).optional(),
+      hispanic: z.enum(['yes', 'no', 'decline']).optional(),
+      veteranStatus: z.string().max(120).optional(),
+      armedForces: z.string().max(120).optional(),
+      disability: z.string().max(120).optional(),
+      lgbt: z.string().max(80).optional(),
+    })
+    .optional(),
+  links: z
+    .object({
+      twitterUrl: httpUrlSchema.optional().or(z.literal('')),
+      behanceUrl: httpUrlSchema.optional().or(z.literal('')),
+      dribbbleUrl: httpUrlSchema.optional().or(z.literal('')),
+      otherWebsites: z.array(httpUrlSchema).max(10).optional(),
+    })
+    .optional(),
+  other: z
+    .object({
+      languages: z.array(z.string().max(60)).max(15).optional(),
+      defaultSource: z.string().max(120).optional(),
+      referredBy: z.string().max(120).optional(),
+    })
+    .optional(),
+  autofillDisabledFields: z.array(z.string().max(60)).max(80).optional(),
   writing: z
     .object({
       voice: z.enum(['professional', 'friendly', 'direct', 'warm-concise']).optional(),
@@ -309,6 +356,8 @@ export const generateAnswerSchema = z.object({
   profileId: z.string().uuid(),
   jobId: z.string().uuid().optional(),
   question: z.string().min(2).max(2000),
+  /** Resume to answer from; default: the one tailored for the job, then the default resume. */
+  resumeId: z.string().uuid().optional(),
   questionType: z.string().optional(),
   jobDescription: z.string().optional(),
   applicationId: z.string().uuid().optional(),

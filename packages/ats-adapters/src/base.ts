@@ -17,13 +17,38 @@ import type {
   ValidationResult,
 } from '@applypilot/shared-types';
 
-import { formatDateForControl, isPresentDate, monthCandidates, monthName, yearOf } from './dates';
+import { isPresentDate, monthCandidates, monthName, toIsoDate, yearOf } from './dates';
+import { type FieldResolution, createRowCounter, resolveField } from './form-answers';
+import { countryInText, dialCodeOf, splitPhone, validateOption } from './options';
 
 function escapeCssAttr(value: string): string {
   if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
     return CSS.escape(value);
   }
   return value.replace(/["\\]/g, '\\$&');
+}
+
+/** Tag check that also works for elements inside same-origin iframes, where `instanceof` does not. */
+const isTag = <K extends keyof HTMLElementTagNameMap>(el: unknown, tag: K): el is HTMLElementTagNameMap[K] =>
+  Boolean(el) && String((el as Element).tagName ?? '').toLowerCase() === tag;
+const isInput = (el: unknown, type?: string): el is HTMLInputElement =>
+  isTag(el, 'input') && (!type || (el.type || el.getAttribute?.('type') || 'text').toLowerCase() === type);
+
+/** Text of a label without the text of controls placed inside it (a <select> in its label would add every option). */
+function labelText(el: Element | null | undefined): string {
+  if (!el) return '';
+  let node: Element = el;
+  if (el.querySelector?.('select, textarea, script, style')) {
+    node = el.cloneNode(true) as Element;
+    node.querySelectorAll('select, textarea, script, style').forEach((n) => n.remove());
+  }
+  return (node.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+/** Text-like inputs that are not rendered: templates, captcha fields and spam traps. They are not for the user, so not for us. */
+export function isUnseenTextControl(el: Element): boolean {
+  if (!isTag(el, 'textarea') && !(isTag(el, 'input') && !/^(radio|checkbox|file)$/.test((el.getAttribute('type') || '').toLowerCase()))) return false;
+  return typeof el.checkVisibility === 'function' && !el.checkVisibility({ visibilityProperty: true });
 }
 
 function getRadioOptionLabel(radio: HTMLInputElement, doc: Document): string {
@@ -51,7 +76,7 @@ export function extractRadioGroupInfo(
     : fieldset
       ? Array.from(fieldset.querySelectorAll('input[type="radio"]'))
       : [radio];
-  const radios = rawRadios.filter((r): r is HTMLInputElement => r instanceof HTMLInputElement);
+  const radios = rawRadios.filter((r): r is HTMLInputElement => isInput(r));
   const options = radios.map((r) => getRadioOptionLabel(r, doc)).filter(Boolean);
 
   let questionLabel = '';
@@ -60,6 +85,21 @@ export function extractRadioGroupInfo(
       'legend, [data-test-form-builder-radio-button-form-component__title], .fb-dash-form-element__label, [aria-hidden="true"]',
     );
     questionLabel = titleEl?.textContent?.replace(/\s+/g, ' ').trim() || '';
+  }
+  if (!questionLabel && fieldset) {
+    questionLabel = resolveElementLabel(fieldset, doc);
+    if (questionLabel === 'Unnamed Field') questionLabel = '';
+  }
+  if (!questionLabel) {
+    // No fieldset: the question is the text around the group that is not one of the options.
+    let node: Element | null = radio.parentElement;
+    for (let depth = 0; node && node !== scopeRoot && depth < 6 && !questionLabel; depth += 1, node = node.parentElement) {
+      if (!radios.every((r) => node!.contains?.(r))) continue;
+      let text = labelText(node);
+      for (const o of [...options].sort((a, b) => b.length - a.length)) text = text.replace(o, ' ');
+      text = text.replace(/\s+/g, ' ').trim();
+      if (text.length > 2) questionLabel = text.slice(0, 300);
+    }
   }
   if (!questionLabel) {
     questionLabel = resolveElementLabel(radio, doc);
@@ -128,23 +168,37 @@ export function querySelectorAllDeep(root: Document | Element | ShadowRoot, sele
  * Resolves accessible/semantic label text for an input element without relying on brittle CSS classes.
  */
 export function resolveElementLabel(el: Element, doc: Document): string {
-  const ariaLabel = el.getAttribute('aria-label');
-  if (ariaLabel?.trim()) return ariaLabel.trim();
+  const root = (el.ownerDocument as Document | undefined) ?? doc;
+  const ariaLabel = el.getAttribute('aria-label')?.trim();
+  if (ariaLabel && !/^(select|choose|search)( an? option)?\W*$/i.test(ariaLabel)) return ariaLabel;
 
   const labelledBy = el.getAttribute('aria-labelledby');
   if (labelledBy) {
-    const labelEl = doc.getElementById(labelledBy);
-    if (labelEl?.textContent?.trim()) return labelEl.textContent.trim();
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => labelText(root.getElementById(id)))
+      .filter(Boolean)
+      .join(' ');
+    if (text) return text;
   }
 
   const id = el.getAttribute('id');
   if (id) {
-    const explicitLabel = doc.querySelector(`label[for="${escapeCssAttr(id)}"]`);
-    if (explicitLabel?.textContent?.trim()) return explicitLabel.textContent.trim();
+    const text = labelText(root.querySelector(`label[for="${escapeCssAttr(id)}"]`));
+    if (text) return text;
   }
 
-  const parentLabel = el.closest('label');
-  if (parentLabel?.textContent?.trim()) return parentLabel.textContent.trim();
+  const wrapped = labelText(el.closest('label'));
+  if (wrapped) return wrapped;
+
+  // A label next to the control, not tied to it: only trusted while the wrapper holds this one control.
+  let node = el.parentElement;
+  for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
+    if (typeof node.querySelectorAll !== 'function') break;
+    if (node.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 1) break;
+    const near = labelText(node.querySelector('label, legend, [class*="label" i]'));
+    if (near && near.length <= 400) return near;
+  }
 
   const placeholder = el.getAttribute('placeholder');
   if (placeholder?.trim()) return placeholder.trim();
@@ -152,7 +206,7 @@ export function resolveElementLabel(el: Element, doc: Document): string {
   const name = el.getAttribute('name');
   if (name?.trim()) return name.trim();
 
-  return 'Unnamed Field';
+  return ariaLabel || 'Unnamed Field';
 }
 
 const INTERN_TOKEN_REGEX = /(?:^|[^a-z])intern(?:ships?|s)?(?:$|[^a-z])/i;
@@ -260,11 +314,49 @@ function detectFormSectionUnsafe(el: Element): FormSection | undefined {
   return undefined;
 }
 
+/** Contact details of somebody else (parent, referee, emergency contact) or a second phone / email we do not have. */
+export function isThirdPartyField(text: string): boolean {
+  const t = (text || '').toLowerCase();
+  if (/\bwhats\s?app\b.*\b(number|no|phone)\b/.test(t)) return true;
+  return (
+    /\b(father|mother|parent|guardian|spouse|husband|wife|sibling|emergency|nominee|referee|references?|alternat(?:e|ive)|secondary|manager|supervisor|recruiter|referrer|hr)\b/.test(t) &&
+    /\b(name|phone|mobile|email|e-mail|contact|number|occupation|relation(?:ship)?|designation|company)\b/.test(t)
+  );
+}
+
+// A sentence that asks something. "City" is a field; "Are you open to moving to another city?" is a question that
+// only happens to contain the word.
+const ASKS =
+  /^(why|how|when|where|who|which|describe|explain|tell|share|list|rate|do|does|did|are|is|have|has|had|can|could|will|would|should|were|was|if|i|we|please|by|send|subscribe|receive|briefly)\b/;
+const LABEL_PREFIX = /^(please |kindly )?(what(?:'s| is| are)|which is|enter|provide|mention|specify|select|choose|add|fill in|type)\s+(in )?(your |the |an? )?/;
+
+/** The few things a full question can be about that have one saved answer. */
+function questionKey(text: string, original: string): string | undefined {
+  if (/\b(hispanic|latino)\b/.test(text)) return 'eeoHispanic';
+  if (/\b(veteran|military service)\b/.test(text)) return 'eeoVeteran';
+  if (/\barmed forces\b/.test(text)) return 'eeoArmedForces';
+  if (/\bdisab(ility|led|ilities)\b/.test(text)) return 'eeoDisability';
+  if (/\b(lgbt\w*|sexual orientation|transgender)\b/.test(text)) return 'eeoLgbt';
+  if (/\b(race|ethnicity)\b/.test(text)) return 'eeoEthnicity';
+  // "Can you work without sponsorship?" is the opposite question; the form-answers resolver handles it.
+  if (/\b(without|no)\b[^?]*\bsponsor/.test(text)) return undefined;
+  if (/sponsor/.test(text)) return 'sponsorship';
+  if (/(work\s*auth|authori[sz]ed|eligible to work|legally.*work|right to work)/.test(text)) {
+    const country = countryInText(original);
+    return country === 'united states' ? 'workAuthUS' : country === 'canada' ? 'workAuthCanada' : country ? undefined : 'workAuth';
+  }
+  if (/how did you (hear|find|come to know|learn)|hear about (us|this)/.test(text)) return 'defaultSource';
+  if (isInternshipCountQuestion(text)) return 'internshipCount';
+  return undefined;
+}
+
 const PLACEHOLDER_VALUES = /^(company|extracted from resume|not specified)$/i;
 
 export function inferSemanticKey(label: string, name: string, type: string, section?: FormSection): string | undefined {
   const combined = `${label} ${name}`.toLowerCase();
-  if (section) {
+  const rowLabel = label.trim().toLowerCase();
+  // "Why did you leave this role?" inside a work-history row is a question, not the job title.
+  if (section && !(ASKS.test(rowLabel) && !/^(describe|list|please|briefly|i|if)\b/.test(rowLabel))) {
     const p = section;
     const mo = /month/.test(combined);
     const yr = /year/.test(combined);
@@ -287,38 +379,104 @@ export function inferSemanticKey(label: string, name: string, type: string, sect
     }
   }
   if (combined.includes('cover letter') || combined.includes('cover_letter')) return 'coverLetter';
-  if (type === 'file' || combined.includes('resume') || combined.includes('cv')) return 'resume';
-  if (combined.includes('first name') || combined.includes('first_name')) return 'firstName';
-  if (combined.includes('last name') || combined.includes('last_name')) return 'lastName';
-  if (combined.includes('full name') || combined.trim() === 'name') return 'fullName';
-  if (combined.includes('email')) return 'email';
+  if (type === 'file') return 'resume';
+
+  const plain = label
+    .toLowerCase()
+    .replace(/[’`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .replace(/[*?:]+\s*$/g, '')
+    .trim()
+    .replace(LABEL_PREFIX, '')
+    .replace(/^your\s+/, '');
+  if (ASKS.test(plain) || plain.split(' ').length > 9) return questionKey(plain, label);
+  if (type === 'textarea') {
+    if (/\b(street|mailing address|home address|current address)\b|^address\b/.test(plain)) return 'streetAddress';
+    if (/^(key |technical |top |primary )?skills?$/.test(plain)) return 'skills';
+    return undefined;
+  }
+  if (isThirdPartyField(plain)) return undefined;
+
+  if (/\bresume\s*(headline|title)|profile headline/.test(combined)) return 'headline';
+  if (/\b(resume|cv)\b/.test(combined)) return 'resume';
+  if (/middle[\s_-]?name/.test(combined)) return 'middleName';
+  if (/preferred[\s_-]?name|nickname|known as/.test(combined)) return 'preferredName';
+  if (/(first|given)[\s_-]?name|\bforename\b/.test(combined)) return 'firstName';
+  if (/(last|family)[\s_-]?name|\bsurname\b/.test(combined)) return 'lastName';
+  if (/\busername\b|user[_-]?name/.test(combined)) return 'username';
+  if (/(full|legal)[\s_-]?name/.test(combined) || /^((candidate|applicant)('s)? )?(complete )?name(\s*[(/-].*|\s+as (per|on|in)\b.*)?$/.test(plain)) return 'fullName';
+  if (/\b(birthday|birth\s*date|date of birth|dob)\b/.test(combined)) return 'birthday';
+  if (/\be-mail\b/.test(combined) || combined.includes('email')) return 'email';
   if (
+    /\b(isd|dial(ling)?|std)[\s_-]?code\b/.test(combined) ||
     (combined.includes('country') && (combined.includes('code') || combined.includes('phone') || combined.includes('dial'))) ||
-    combined.includes('dial_code') ||
-    combined.includes('countrycode')
+    combined.includes('dial_code')
   ) {
     return 'phoneCountryCode';
   }
-  if (combined.includes('phone') || combined.includes('mobile')) return 'phone';
+  if (/(phone|mobile|device)\s*type|phone[_-]?type/.test(combined)) return 'phoneType';
+  if (/phone|mobile|\bcontact\s*(no|number)\b|\bcell\b/.test(combined)) return 'phone';
   if (combined.includes('linkedin')) return 'linkedinUrl';
   if (combined.includes('github')) return 'githubUrl';
-  if (combined.includes('portfolio') || combined.includes('website')) return 'portfolioUrl';
-  if (combined.includes('school') || combined.includes('university') || combined.includes('college') || combined.includes('institution')) return 'educationSchool';
-  if (combined.includes('degree')) return 'educationDegree';
-  if (combined.includes('discipline') || combined.includes('major') || combined.includes('field of study') || combined.includes('field_of_study')) return 'educationFieldOfStudy';
-  if ((combined.includes('start') && combined.includes('month')) || combined.includes('start_month')) return 'educationStartMonth';
-  if ((combined.includes('start') && combined.includes('year')) || combined.includes('start_year')) return 'educationStartYear';
-  if (((combined.includes('end') || combined.includes('grad')) && combined.includes('month')) || combined.includes('end_month')) return 'educationEndMonth';
-  if (((combined.includes('end') || combined.includes('grad')) && combined.includes('year')) || combined.includes('end_year')) return 'educationEndYear';
-  if (combined.includes('location') || combined.includes('city')) return 'location';
-  if (combined.includes('company') || combined.includes('current employer')) return 'currentCompany';
-  if (combined.includes('title') || combined.includes('designation')) return 'currentDesignation';
-  if (combined.includes('salary') || combined.includes('compensation')) return 'expectedSalary';
-  if (combined.includes('notice')) return 'noticePeriod';
-  if (isInternshipCountQuestion(combined)) return 'internshipCount';
+  if (/\b(twitter|x\.com|x profile|x handle)\b/.test(combined)) return 'twitterUrl';
+  if (combined.includes('behance')) return 'behanceUrl';
+  if (combined.includes('dribbble')) return 'dribbbleUrl';
+  if (/additional website|other website|second website|website 2|other link/.test(combined)) return 'otherWebsites';
+  if ((combined.includes('portfolio') || combined.includes('website')) && !/\b(company|employer|college|university)\b/.test(plain)) return 'portfolioUrl';
+  if (/\bpermanent\b/.test(plain)) return undefined; // only one (current) address is saved
+  if (/\b(postal|zip\s*code|zip|pin\s*code|pincode)\b/.test(combined)) return 'postalCode';
+  if (/\b(street|address line|mailing address|home address|current address)\b|^address\b/.test(plain)) {
+    return /\b(line\s*[2-9]|apt|apartment|landmark)\b/.test(plain) ? undefined : 'streetAddress';
+  }
+  if (/\b(preferred|desired|job|work|interview|exam|test)\b.*\b(location|city|cities|centre|center)\b/.test(plain)) {
+    return /\b(preferred|desired)\b/.test(plain) ? 'preferredLocations' : undefined;
+  }
+  if (/\b(college|university|school|institute|company|employer)\b.*\b(location|city|state|country|address)\b/.test(plain)) return undefined;
+  if (/\b(state|province|region)\b/.test(plain) && !plain.includes('united states')) return 'state';
+  if (/\bcity\b/.test(plain)) return 'city';
+  if (/\bcountry\b/.test(plain)) return 'country';
+  if (/highest\s*(level of\s*)?(degree|education|qualification)/.test(combined)) return 'highestDegree';
+  const schoolLevel = /\b(10th|12th|x|xii|ssc|hsc|high school|secondary|diploma)\b/.test(plain);
+  if (!schoolLevel && /graduation\s*date|expected\s*graduation|grad\s*date/.test(combined)) return 'graduationDate';
+  if (/\b(hispanic|latino)\b/.test(combined)) return 'eeoHispanic';
+  if (/\b(veteran|military service)\b/.test(combined)) return 'eeoVeteran';
+  if (/\barmed forces\b/.test(combined)) return 'eeoArmedForces';
+  if (/\bdisabilit/.test(combined)) return 'eeoDisability';
+  if (/\b(lgbt\w*|sexual orientation|transgender)\b/.test(combined)) return 'eeoLgbt';
+  if (/\b(race|ethnic|ethnicity)\b/.test(combined)) return 'eeoEthnicity';
+  if (/\b(gender|sex)\b/.test(combined) && !combined.includes('sexual')) return 'eeoGender';
+  const screening = questionKey(plain, label);
+  if (screening) return screening;
+  if (/sponsor|authori[sz]/.test(plain)) return undefined;
+  if (/\breferred\s*by\b|\b(name of|employee) referr(er|al)\b|\breferrer\b/.test(plain) && !/\b(id|code|number|email|phone)\b/.test(plain)) return 'referredBy';
+  if (/application source|(?<!open )\bsource\b/.test(combined)) return 'defaultSource';
+  if (/\b(today'?s?\s*date|current\s*date|date\s*signed|signature\s*date)\b/.test(combined)) return 'currentDate';
+  if (/^(spoken |known )?languages?\b(?! proficiency)/.test(plain) && !/\b(programming|coding|scripting)\b/.test(plain)) return 'languages';
+  if (/^((key|technical|top|primary|core|it|professional|relevant) )*(skills?|skill ?set)( set)?(\s*[(,/-].*)?$/.test(plain)) return 'skills';
+  if (!schoolLevel) {
+    if (/\b(roll|registration|enrol?lment|id|email|phone)\b/.test(plain) && /college|university|school/.test(plain)) return undefined;
+    if (/school|university|college|\binstitut(e|ion)\b/.test(combined)) return 'educationSchool';
+    if (combined.includes('degree')) return 'educationDegree';
+    if (/discipline|\bmajor\b|field[ _]of[ _]study/.test(combined)) return 'educationFieldOfStudy';
+    if ((combined.includes('start') && combined.includes('month')) || combined.includes('start_month')) return 'educationStartMonth';
+    if ((combined.includes('start') && combined.includes('year')) || combined.includes('start_year')) return 'educationStartYear';
+    if (((combined.includes('end') || combined.includes('grad')) && combined.includes('month')) || combined.includes('end_month')) return 'educationEndMonth';
+    if (((/\bend\b/.test(combined) || combined.includes('grad')) && combined.includes('year')) || combined.includes('end_year')) return 'educationEndYear';
+  }
+  if (/\blocation\b/.test(plain)) return 'location';
+  const past = /\b(last|previous|recent|former|past)\b/.test(plain);
+  if (/^((current|present|last|previous|most recent|latest|or|and|\/)\s*)*(company|employer|organi[sz]ation)( name)?$/.test(plain)) return past ? 'latestCompany' : 'currentCompany';
+  if (/\b(job title|designation)\b|^(current|present) (title|role|position|job)$|^title$/.test(plain) && !(type === 'select' && plain === 'title')) {
+    return past && !/current|present/.test(plain) ? undefined : 'currentDesignation';
+  }
+  if (/\b(salary|compensation|ctc)\b/.test(plain)) {
+    return /\b(current|present|existing|last|previous|fixed|variable|monthly|hourly)\b/.test(plain) ? undefined : 'expectedSalary';
+  }
+  if (/\bnotice\b/.test(plain) && !/\bserving\b/.test(plain)) return 'noticePeriod';
   if (
     !INTERN_TOKEN_REGEX.test(combined) &&
-    (combined.includes('years of experience') || combined.includes('experience'))
+    /^((total|overall|work|working|professional|full[- ]?time|industry|years?|yrs?|months?|of|in|experience|\(|\))[\s)]*)+$/.test(plain) &&
+    /\bexperience\b/.test(plain)
   ) {
     return 'experienceYears';
   }
@@ -329,34 +487,85 @@ export function inferSemanticKey(label: string, name: string, type: string, sect
  * `index` is which repeated block of the form this field is in (1st, 2nd... "Work Experience" entry), so the
  * 2nd block gets the 2nd job and the 2nd school instead of repeating the first.
  */
+export function isAutofillFieldEnabled(
+  semanticKey: string | undefined,
+  profile: CandidateProfileDto,
+): boolean {
+  if (!semanticKey) return true;
+  const disabledList = profile.preferences?.autofillDisabledFields;
+  if (!Array.isArray(disabledList) || disabledList.length === 0) return true;
+  const disabled = new Set(disabledList);
+  if (disabled.has(semanticKey)) return false;
+  if (
+    semanticKey.startsWith('education') &&
+    disabled.has('education')
+  ) {
+    return false;
+  }
+  if (
+    semanticKey.startsWith('experience') &&
+    semanticKey !== 'experienceCurrent' &&
+    disabled.has('experience')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function mapSemanticValue(
   semanticKey: string | undefined,
   profile: CandidateProfileDto,
   index = 0,
 ): string | undefined {
   if (!semanticKey) return undefined;
+  if (!isAutofillFieldEnabled(semanticKey, profile)) return undefined;
   const parts = (profile.fullName || '').trim().split(/\s+/);
+  const prefs = profile.preferences ?? {};
+  const personal = prefs.personal ?? {};
+  const address = prefs.address ?? {};
+  const eeo = prefs.eeo ?? {};
+  const screening = prefs.screening ?? {};
+  const links = prefs.links ?? {};
+  const other = prefs.other ?? {};
+  const locTokens = (profile.location || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
   const edu = profile.educations?.[index];
+  const primaryEdu = profile.educations?.[0];
   const exp = profile.experiences?.[index];
   const expEndsPresent = Boolean(exp && (exp.isCurrent || isPresentDate(exp.endDate)));
   const usable = (v?: string | null) => (v && !PLACEHOLDER_VALUES.test(v.trim()) ? v.trim() : undefined);
+  const ynText = (v?: 'yes' | 'no' | 'decline') =>
+    v === 'yes' ? 'Yes' : v === 'no' ? 'No' : v === 'decline' ? 'Prefer not to say' : undefined;
   switch (semanticKey) {
     case 'firstName':
       return parts[0] || undefined;
-    case 'lastName':
-      return parts.length > 1 ? parts.slice(1).join(' ') : undefined;
+    case 'lastName': {
+      const rest = parts.slice(1).join(' ');
+      const middle = personal.middleName?.trim();
+      // "Arjun Kumar Rao" with middle name "Kumar": the last name is "Rao".
+      return (middle && rest.toLowerCase().startsWith(`${middle.toLowerCase()} `) ? rest.slice(middle.length + 1) : rest) || undefined;
+    }
+    case 'middleName':
+      return personal.middleName?.trim() || undefined;
+    case 'preferredName':
+      return personal.preferredName?.trim() || parts[0] || undefined;
     case 'fullName':
       return profile.fullName || undefined;
+    case 'username':
+      return personal.username?.trim() || undefined;
+    case 'birthday':
+      return personal.birthday?.trim() || undefined;
     case 'email':
       return profile.email || undefined;
+    case 'phoneType':
+      return personal.phoneType?.trim() || undefined;
     case 'phoneCountryCode': {
-      const dialMatch = (profile.phone || '').match(/^\+\d{1,3}/);
-      if (dialMatch) return dialMatch[0];
-      const locParts = (profile.location || '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      return locParts[locParts.length - 1] || undefined;
+      const { dial } = splitPhone(profile.phone);
+      if (dial) return dial;
+      const country = address.country?.trim() || locTokens[locTokens.length - 1];
+      return dialCodeOf(country) ?? country ?? undefined;
     }
     case 'phone':
       return profile.phone || undefined;
@@ -366,8 +575,70 @@ export function mapSemanticValue(
       return profile.githubUrl || undefined;
     case 'portfolioUrl':
       return profile.portfolioUrl || undefined;
+    case 'twitterUrl':
+      return links.twitterUrl?.trim() || undefined;
+    case 'behanceUrl':
+      return links.behanceUrl?.trim() || undefined;
+    case 'dribbbleUrl':
+      return links.dribbbleUrl?.trim() || undefined;
+    case 'otherWebsites':
+      return links.otherWebsites?.length ? links.otherWebsites.join(', ') : undefined;
+    case 'streetAddress':
+      return address.streetAddress?.trim() || undefined;
+    case 'city':
+      return address.city?.trim() || locTokens[0] || undefined;
+    case 'state':
+      return address.state?.trim() || (locTokens.length >= 3 ? locTokens[1] : undefined);
+    case 'country':
+      return address.country?.trim() || (locTokens.length >= 2 ? locTokens[locTokens.length - 1] : undefined);
+    case 'postalCode':
+      return address.postalCode?.trim() || undefined;
     case 'location':
-      return profile.location || undefined;
+      return (
+        profile.location ||
+        [address.city, address.state, address.country].filter(Boolean).join(', ') ||
+        undefined
+      );
+    case 'preferredLocations':
+      return prefs.preferredJobLocations?.length ? prefs.preferredJobLocations.join(', ') : undefined;
+    case 'headline':
+      return prefs.writing?.headline?.trim() || undefined;
+    case 'highestDegree':
+      return primaryEdu?.degree || undefined;
+    case 'graduationDate':
+      return primaryEdu?.endDate || undefined;
+    case 'eeoGender':
+      return screening.eeoDefault === 'answer' ? eeo.gender?.trim() || undefined : 'Prefer not to say';
+    case 'eeoEthnicity':
+      return screening.eeoDefault === 'answer' ? eeo.ethnicity?.trim() || undefined : 'Prefer not to say';
+    case 'eeoHispanic':
+      return screening.eeoDefault === 'answer' ? ynText(eeo.hispanic) : 'Prefer not to say';
+    case 'eeoVeteran':
+      return screening.eeoDefault === 'answer' ? eeo.veteranStatus?.trim() || undefined : 'Prefer not to say';
+    case 'eeoArmedForces':
+      return screening.eeoDefault === 'answer' ? eeo.armedForces?.trim() || undefined : 'Prefer not to say';
+    case 'eeoDisability':
+      return screening.eeoDefault === 'answer' ? eeo.disability?.trim() || undefined : 'Prefer not to say';
+    case 'eeoLgbt':
+      return screening.eeoDefault === 'answer' ? eeo.lgbt?.trim() || undefined : 'Prefer not to say';
+    case 'workAuth':
+      return ynText(screening.authorizedToWork) || prefs.workAuthorization?.trim() || undefined;
+    case 'workAuthUS':
+      return ynText(screening.authorizedToWorkUS);
+    case 'workAuthCanada':
+      return ynText(screening.authorizedToWorkCanada);
+    case 'sponsorship':
+      return ynText(screening.requiresSponsorship);
+    case 'skills':
+      return profile.skills?.length ? profile.skills.map((s) => s.name).join(', ') : undefined;
+    case 'languages':
+      return other.languages?.length ? other.languages.join(', ') : undefined;
+    case 'defaultSource':
+      return other.defaultSource?.trim() || undefined;
+    case 'referredBy':
+      return other.referredBy?.trim() || undefined;
+    case 'currentDate':
+      return toIsoDate(new Date());
     case 'currentDesignation':
       return profile.currentDesignation || undefined;
     case 'expectedSalary':
@@ -401,9 +672,12 @@ export function mapSemanticValue(
     case 'educationEndDate':
       return edu?.endDate || undefined;
     case 'currentCompany': {
-      const cur = profile.experiences?.find((e) => e.isCurrent) ?? profile.experiences?.[0];
+      const cur =
+        profile.experiences?.find((e) => e.isCurrent || isPresentDate(e.endDate)) ?? profile.experiences?.find((e) => !e.endDate);
       return usable(cur?.company);
     }
+    case 'latestCompany':
+      return usable((profile.experiences?.find((e) => e.isCurrent) ?? profile.experiences?.[0])?.company);
     case 'experienceCompany':
       return usable(exp?.company);
     case 'experienceTitle':
@@ -443,13 +717,13 @@ export function setNativeControlValue(
   if (tracker) {
     tracker.setValue(value === '' ? '__applypilot_prev__' : '');
   }
-  const proto =
-    target instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : target instanceof HTMLSelectElement
-        ? HTMLSelectElement.prototype
-        : HTMLInputElement.prototype;
-  const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+  // The element's own prototype chain, so inputs inside iframes work too.
+  let proto = Object.getPrototypeOf(target) as object | null;
+  let descriptor: PropertyDescriptor | undefined;
+  while (proto && !descriptor) {
+    descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+    proto = Object.getPrototypeOf(proto) as object | null;
+  }
   if (descriptor?.set) {
     descriptor.set.call(target, value);
   } else {
@@ -459,8 +733,91 @@ export function setNativeControlValue(
   target.dispatchEvent(new Event('change', { bubbles: true }));
   if (shouldBlur) {
     target.dispatchEvent(new Event('blur', { bubbles: true }));
+    target.dispatchEvent(new Event('focusout', { bubbles: true })); // what React listens to for onBlur
   }
 }
+
+/**
+ * Resolves as soon as `check` passes. Reacts to page changes instead of sleeping, so it is quick on fast pages and is
+ * not slowed down by timer throttling in background tabs. Gives the last (falsy) result once the time is up.
+ */
+export function waitFor<T>(doc: Document, check: () => T, timeoutMs: number): Promise<T> {
+  const first = check();
+  if (first || timeoutMs <= 0) return Promise.resolve(first);
+  return new Promise<T>((resolve) => {
+    let observer: MutationObserver | undefined;
+    const finish = (value: T) => {
+      observer?.disconnect();
+      clearInterval(poll);
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const run = () => {
+      const value = check();
+      if (value) finish(value);
+    };
+    // The poll covers what an observer cannot see: input values and shadow roots.
+    const poll = setInterval(run, 50);
+    const timer = setTimeout(() => finish(check()), timeoutMs);
+    if (typeof MutationObserver !== 'undefined' && doc.documentElement) {
+      observer = new MutationObserver(run);
+      observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    }
+  });
+}
+
+/** Lets the page react to the events just sent; not throttled in background tabs the way timers are. */
+const nextTask = (): Promise<void> =>
+  new Promise((resolve) => {
+    if (typeof MessageChannel === 'undefined') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      resolve();
+    };
+    channel.port2.postMessage(0);
+  });
+
+const PLACEHOLDER_OPTION = /^\W*(select|choose|please|none selected|pick)\b|^[-\s.]*$/i;
+
+/** What a control currently holds, as the user sees it; '' when it is still empty. */
+export function controlValue(el: Element): string {
+  if (isTag(el, 'select')) {
+    const text = el.options?.[el.selectedIndex]?.text?.trim() ?? '';
+    return PLACEHOLDER_OPTION.test(text) ? '' : text;
+  }
+  if (isInput(el, 'checkbox') || isInput(el, 'radio')) return el.checked ? 'true' : '';
+  if (isInput(el, 'file')) return el.files?.[0]?.name ?? '';
+  const typed = isTag(el, 'input') || isTag(el, 'textarea') ? (el.value ?? '').trim() : '';
+  if (typed) return typed;
+  if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox') {
+    const wrapper = isTag(el, 'button') ? el : getSelectWrapper(el as HTMLElement).control?.querySelector('[class*="single-value" i], [class*="singleValue"], [class*="multi-value" i], [class*="multiValue"]');
+    const text = wrapper?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    return PLACEHOLDER_OPTION.test(text) ? '' : text;
+  }
+  return '';
+}
+
+const SET_MARK = 'data-applypilot-set';
+const markOf = (value: string): string => {
+  let h = 5381;
+  for (let i = 0; i < value.length; i++) h = ((h * 33) ^ value.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+};
+/** Remembers on the element what we put there, so a later run can tell our value from one the user typed. */
+const markSet = (el: Element, value = controlValue(el)) => el.setAttribute(SET_MARK, markOf(value));
+const isOurs = (el: Element, value = controlValue(el)) => el.getAttribute(SET_MARK) === markOf(value);
+
+const plainChars = (v: string) => v.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** The page may reformat a value ("+91 70652 73202"), but it must still be the same value. */
+const sameValue = (held: string, wanted: string): boolean => {
+  const a = plainChars(held);
+  const b = plainChars(wanted);
+  return Boolean(a) && (a === b || a.includes(b) || b.includes(a));
+};
 
 const OPTION_SELECTORS =
   '[role="option"], [data-automation-id="promptOption"], [data-automation-widget="wd-popup"] li, [id*="react-select"][id*="-option-"], .select__option, [class*="-option"]';
@@ -496,44 +853,41 @@ function getSelectWrapper(el: HTMLElement): {
   return { shell, control, toggleBtn };
 }
 
+const isOptionNode = (n: Element): n is HTMLElement => n.nodeType === 1;
+
 function getScopedOptionNodes(el: HTMLElement, doc: Document): HTMLElement[] {
   const controlledId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
   if (controlledId) {
     const controlled = doc.getElementById(controlledId);
     if (controlled) {
-      const scoped = Array.from(controlled.querySelectorAll(OPTION_SELECTORS)).filter(
-        (n): n is HTMLElement => n instanceof HTMLElement,
-      );
+      const scoped = Array.from(controlled.querySelectorAll(OPTION_SELECTORS)).filter(isOptionNode);
       if (scoped.length > 0) return scoped;
     }
   }
 
   const { shell } = getSelectWrapper(el);
   if (shell) {
-    const localOpts = Array.from(shell.querySelectorAll(OPTION_SELECTORS)).filter(
-      (n): n is HTMLElement => n instanceof HTMLElement,
-    );
+    const localOpts = Array.from(shell.querySelectorAll(OPTION_SELECTORS)).filter(isOptionNode);
     if (localOpts.length > 0) return localOpts;
   }
 
   const menus = Array.from(
     doc.querySelectorAll('[role="listbox"], [data-automation-widget="wd-popup"], .select__menu, [class*="-menu"]'),
   ).filter(
-    (m): m is HTMLElement => m instanceof HTMLElement && m.offsetParent !== null,
+    (m): m is HTMLElement => (m as HTMLElement).offsetParent !== null,
   );
   const activeMenu = menus[menus.length - 1];
   if (activeMenu) {
-    return Array.from(activeMenu.querySelectorAll(OPTION_SELECTORS)).filter(
-      (n): n is HTMLElement => n instanceof HTMLElement,
-    );
+    return Array.from(activeMenu.querySelectorAll(OPTION_SELECTORS)).filter(isOptionNode);
   }
 
   return Array.from(doc.querySelectorAll(OPTION_SELECTORS)).filter(
-    (n): n is HTMLElement => n instanceof HTMLElement && n.offsetParent !== null,
+    (n): n is HTMLElement => (n as HTMLElement).offsetParent !== null,
   );
 }
 
-export async function closeDropdown(el: HTMLElement, doc: Document): Promise<void> {
+export async function closeDropdown(el: HTMLElement, page: Document): Promise<void> {
+  const doc = el.ownerDocument ?? page;
   if (el.getAttribute('aria-expanded') === 'true') {
     const { toggleBtn } = getSelectWrapper(el);
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
@@ -544,14 +898,16 @@ export async function closeDropdown(el: HTMLElement, doc: Document): Promise<voi
   el.blur();
   doc.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
   doc.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
-  await new Promise((r) => setTimeout(r, 120));
+  await waitFor(doc, () => el.getAttribute('aria-expanded') !== 'true', 300);
 }
 
 export async function openDropdownAndReadOptions(
   el: HTMLElement,
-  doc: Document,
+  page: Document,
   searchQuery?: string,
 ): Promise<{ options: HTMLElement[]; texts: string[] }> {
+  const doc = el.ownerDocument ?? page;
+  const isOpen = () => el.getAttribute('aria-expanded') === 'true' || getScopedOptionNodes(el, doc).length > 0;
   el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
 
   const { control, toggleBtn } = getSelectWrapper(el);
@@ -563,15 +919,15 @@ export async function openDropdownAndReadOptions(
     } else {
       simulateRealClick(el);
     }
-    await new Promise((r) => setTimeout(r, 80));
+    await waitFor(doc, isOpen, 100);
   }
 
-  if (el.getAttribute('aria-expanded') !== 'true') {
+  if (!isOpen()) {
     el.focus();
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
   }
 
-  if (searchQuery !== undefined && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
+  if (searchQuery !== undefined && (isInput(el) || isTag(el, 'textarea'))) {
     el.focus();
     el.select?.();
     let typed = false;
@@ -587,21 +943,17 @@ export async function openDropdownAndReadOptions(
     }
   }
 
-  const maxWaitMs = searchQuery !== undefined ? 1050 : 250;
-  const stepMs = 150;
   const needle = searchQuery?.trim().toLowerCase() || '';
   let optionNodes: HTMLElement[] = [];
-  for (let waited = 0; waited < maxWaitMs; waited += stepMs) {
-    await new Promise((r) => setTimeout(r, stepMs));
-    optionNodes = getScopedOptionNodes(el, doc);
-    const hasLoadingOnly =
-      optionNodes.length === 1 && /loading/i.test(optionNodes[0].textContent || '');
-    if (hasLoadingOnly) continue;
-    if (searchQuery === undefined && optionNodes.length > 0) break;
-    if (needle && optionNodes.some((o) => (o.textContent || '').toLowerCase().includes(needle))) {
-      break;
-    }
-  }
+  await waitFor(
+    doc,
+    () => {
+      optionNodes = getScopedOptionNodes(el, doc);
+      if (optionNodes.length === 1 && /loading/i.test(optionNodes[0].textContent || '')) return false;
+      return needle ? optionNodes.some((o) => (o.textContent || '').toLowerCase().includes(needle)) : optionNodes.length > 0;
+    },
+    searchQuery !== undefined ? 1200 : 400,
+  );
 
   const texts = optionNodes
     .map((n) => n.textContent?.trim() || '')
@@ -609,6 +961,316 @@ export async function openDropdownAndReadOptions(
     .slice(0, 250);
 
   return { options: optionNodes, texts };
+}
+
+/** The form with the application questions: not the site search or a newsletter box that comes first in the page. */
+function findApplicationForm(doc: Document): Element {
+  const controls = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="search"]), textarea, select';
+  const forms = Array.from(doc.querySelectorAll('form')).filter((f) => f.getAttribute('role') !== 'search');
+  let best: Element | null = null;
+  let most = 0;
+  let inForms = 0;
+  for (const f of forms) {
+    const n = f.querySelectorAll(controls).length;
+    inForms += n;
+    if (n > most) {
+      best = f;
+      most = n;
+    }
+  }
+  const loose = doc.querySelectorAll(controls).length - inForms;
+  return best && most >= loose ? best : doc.body;
+}
+
+/** Element behind each detected field, so filling does not have to search the page again. */
+const fieldElements = new WeakMap<FormField, Element>();
+export const rememberElement = (field: FormField, el: Element): void => void fieldElements.set(field, el);
+export const lengthLimit = (el: Element): number | undefined => {
+  const n = Number(el.getAttribute('maxlength'));
+  return n > 0 ? n : undefined;
+};
+/** Id for a control without one. The label is part of it, so "field 3" of the next step is not mistaken for this one. */
+export const fallbackFieldId = (prefix: string, index: number, label: string): string =>
+  `${prefix}-field-${index}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`;
+
+export interface FieldPlan {
+  field: FormField;
+  el: HTMLElement | null;
+  /** Answer sent along with the request (AI answer or the user's edit); wins over saved data. */
+  explicit?: string;
+  row: number;
+  /** Resolves the field from saved data, optionally against the options read from the page. */
+  resolve: (options?: string[]) => FieldResolution;
+}
+
+type ResolveOption = (label: string, targetValue: string, options: string[]) => Promise<string | null>;
+type Outcome =
+  | { status: 'filled'; value: string; note?: string }
+  | { status: 'missing'; reason?: string }
+  | { status: 'review'; value: string; reason: string }
+  /** We know the value but no option says it; the resolver may pick the closest. */
+  | { status: 'ask'; known: string; options: string[] };
+
+const KEPT = 'Already filled in on the page; kept as it is.';
+const OTHER_OPTION = /\b(other|others|not listed)\b/i;
+/** "Other" is a true answer only for these, and only when we know the real value is not in the list. */
+const OTHER_IS_TRUE = /^(educationSchool|educationDegree|educationFieldOfStudy|defaultSource)$/;
+
+const isCustomDropdown = (el: Element): boolean =>
+  !isTag(el, 'select') &&
+  (/^(combobox|listbox)$/.test(el.getAttribute('role') || '') || el.getAttribute('aria-haspopup') === 'listbox');
+
+function radioGroupOf(radio: HTMLInputElement, doc: Document) {
+  const scope = radio.closest('.jobs-easy-apply-modal, [role="dialog"], dialog, form') ?? (radio.ownerDocument ?? doc).body;
+  return extractRadioGroupInfo(radio, radio.ownerDocument ?? doc, scope);
+}
+const checkedRadio = (radio: HTMLInputElement, doc: Document) => radioGroupOf(radio, doc).radios.find((r) => r.checked);
+
+const why = (r: FieldResolution): Outcome => ({
+  status: 'missing',
+  reason: r.needsAi ? 'Needs an AI answer.' : r.missing ? `Not in your profile: ${r.missing}` : undefined,
+});
+const noteFor = (r: FieldResolution, explicit?: string) =>
+  !explicit && r.confidence === 'MEDIUM' ? 'Worked out from your profile. Please check it.' : undefined;
+
+/** Puts a value into a plain control and sends the events frameworks listen to. */
+function writeControl({ el }: FieldPlan, value: string, doc: Document): void {
+  if (!el) return;
+  if (isTag(el, 'select')) {
+    const option = Array.from(el.options).find((o) => o.text.trim() === value);
+    if (option) setNativeControlValue(el, option.value);
+  } else if (isInput(el, 'radio')) {
+    const radio = radioGroupOf(el, doc).radios.find((r) => getRadioOptionLabel(r, r.ownerDocument ?? doc) === value);
+    if (!radio) return;
+    // A real click only: setting `checked` first would hide the change from React.
+    const id = radio.getAttribute('id');
+    const label = (id ? (radio.ownerDocument ?? doc).querySelector(`label[for="${escapeCssAttr(id)}"]`) : null) || radio.closest('label');
+    if (!radio.checked) simulateRealClick(label || radio);
+    if (!radio.checked) simulateRealClick(radio);
+    if (radio.checked) markSet(radio);
+    return;
+  } else if (isInput(el, 'checkbox')) {
+    const want = /^(true|yes)$/i.test(value);
+    if (el.checked !== want) el.click();
+  } else setNativeControlValue(el as HTMLInputElement, value);
+  markSet(el);
+}
+
+function stillHolds({ el, field }: FieldPlan, value: string, doc: Document): boolean {
+  if (!el || field.type === 'file' || el.isConnected === false) return true; // re-rendered or uploaded: nothing to compare
+  if (isInput(el, 'radio')) return Boolean(checkedRadio(el, doc));
+  if (isInput(el, 'checkbox')) return el.checked === /^(true|yes)$/i.test(value);
+  const held = controlValue(el);
+  // Some widgets show the choice in markup we do not know; only a value we can read counts as lost.
+  return isCustomDropdown(el) ? !held || sameValue(held, value) : sameValue(held, value);
+}
+
+/** The value in the shape the control takes; null when it cannot take it. */
+function shapeForControl({ el, field }: FieldPlan, value: string): string | null {
+  if (!isTag(el, 'input')) return value;
+  const months = field.semanticKey?.endsWith('Month') ? monthCandidates(value) : [];
+  const ph = (el.placeholder || '').toLowerCase();
+  const isNumber = (el.type || '').toLowerCase() === 'number';
+  if (months.length && (isNumber || /^(mm|m)$/.test(ph) || el.maxLength === 2)) {
+    return ph === 'mm' || el.maxLength === 2 ? months[3] : months[2]; // 06 / 6, not "June"
+  }
+  const wantsNumber = isNumber || /numeric/i.test(el.getAttribute('id') || '') || el.getAttribute('inputmode') === 'numeric';
+  if (!wantsNumber || field.type === 'tel') return value;
+  const numbers = value.replace(/(\d),(?=\d)/g, '$1').match(/\d+(?:\.\d+)?/g) ?? [];
+  if (numbers.length !== 1) return isNumber ? null : value;
+  const step = el.getAttribute('step');
+  const wholeOnly = !isNumber || !step || step === '1';
+  // Years of experience in a whole-number box: completed years, never rounded up.
+  if (wholeOnly && /\bexperience\b/i.test(field.label)) return String(Math.floor(Number(numbers[0])));
+  return isNumber ? numbers[0] : value;
+}
+
+function fillPlain(plan: FieldPlan, doc?: Document): Outcome {
+  const { field, el, explicit } = plan;
+  if (!doc || !el) {
+    const r = plan.resolve();
+    const value = explicit ?? r.answer;
+    return value ? { status: 'filled', value, note: noteFor(r, explicit) } : why(r);
+  }
+
+  if (isInput(el, 'radio') || isTag(el, 'select')) {
+    let options: string[];
+    let current: string;
+    let untouched: boolean;
+    if (isTag(el, 'select')) {
+      const all = Array.from(el.options);
+      options = all.map((o) => o.text.trim()).filter((t) => t && !PLACEHOLDER_OPTION.test(t));
+      current = controlValue(el);
+      const preset = all.findIndex((o) => o.defaultSelected);
+      untouched = !current || el.selectedIndex === Math.max(preset, 0) || isOurs(el);
+    } else {
+      const group = radioGroupOf(el, doc);
+      options = group.options.length ? group.options : (field.options ?? []);
+      const checked = group.radios.find((r) => r.checked);
+      current = checked ? getRadioOptionLabel(checked, checked.ownerDocument ?? doc) : '';
+      untouched = !checked || isOurs(checked);
+    }
+    if (!untouched) return { status: 'filled', value: current, note: KEPT };
+
+    const r = plan.resolve(options);
+    let choice = validateOption(explicit, options) ?? r.answer;
+    const wanted = explicit ?? r.known;
+    if (!choice && field.semanticKey?.endsWith('Month')) choice = matchMonth(explicit ?? plan.resolve([]).answer, options);
+    if (choice) {
+      if (current !== choice) writeControl(plan, choice, doc);
+      return { status: 'filled', value: choice, note: noteFor(r, explicit) };
+    }
+    if (current) return { status: 'review', value: current, reason: 'Preselected by the site. Please check it.' };
+    return wanted && r.type !== 'eeo' && r.type !== 'consent' ? { status: 'ask', known: wanted, options } : why(r);
+  }
+
+  const r = plan.resolve();
+  if (isInput(el, 'checkbox')) {
+    if (el.checked && !isOurs(el)) return { status: 'filled', value: 'true', note: KEPT };
+    const value = explicit ?? r.answer;
+    if (!value || !/^(true|false|yes|no)$/i.test(value)) return why(r);
+    writeControl(plan, value, doc);
+    return { status: 'filled', value };
+  }
+
+  const current = controlValue(el);
+  const onlyDialCode = field.semanticKey === 'phone' && /^\+?\d{1,4}$/.test(current.replace(/[\s()-]/g, ''));
+  if (current && !onlyDialCode && !isOurs(el)) return { status: 'filled', value: current, note: KEPT };
+  const raw = explicit ?? r.answer;
+  if (!raw) return why(r);
+  const value = shapeForControl(plan, raw);
+  if (value === null) return { status: 'missing', reason: `This field only takes a number; your saved value is "${raw.slice(0, 60)}".` };
+  if (field.maxLength && value.length > field.maxLength) {
+    return { status: 'review', value, reason: `Longer than the ${field.maxLength} characters this field allows. Shorten it and paste it in.` };
+  }
+  if (current !== value) writeControl(plan, value, doc);
+  return { status: 'filled', value, note: noteFor(r, explicit) };
+}
+
+/** Month lists spell months many ways ("June", "Jun", "6", "06", "06 - June"). */
+function matchMonth(month: string | undefined, options: string[]): string | undefined {
+  const names = month ? monthCandidates(month).map((c) => c.toLowerCase()) : [];
+  if (!names.length) return undefined;
+  return (
+    options.find((o) => names.includes(o.trim().toLowerCase())) ??
+    options.find((o) => names.slice(0, 2).some((c) => new RegExp(`\\b${c}\\b`, 'i').test(o)))
+  );
+}
+
+/** Address search boxes list the same city in several countries: take the one in the saved country. */
+function matchPlace(place: string, options: string[], profile: CandidateProfileDto): string | null {
+  const city = place.split(',')[0].trim().toLowerCase();
+  const hits = options.filter((o) => o.toLowerCase().startsWith(city));
+  const country = profile.preferences?.address?.country || profile.location?.split(',').map((t) => t.trim()).filter(Boolean)[1];
+  if (!country) return hits.length === 1 ? hits[0] : null;
+  return hits.find((o) => o.toLowerCase().includes(country.toLowerCase())) ?? null;
+}
+
+async function fillDropdown(plan: FieldPlan, doc: Document, profile: CandidateProfileDto): Promise<Outcome> {
+  const { field, el, explicit } = plan;
+  if (!el) return why(plan.resolve());
+  const current = controlValue(el);
+  if (current && !isOurs(el)) return { status: 'filled', value: current, note: KEPT };
+
+  const first = plan.resolve(field.options);
+  // Nothing saved for it: opening the list would not help. Yes/no and preference lists are worth a look.
+  if (!explicit && !first.answer && !first.known && !/^(eeo|yes_no|logistics)$/.test(first.type)) return why(first);
+  if (current && (explicit ?? first.answer) && sameValue(current, explicit ?? first.answer!)) return { status: 'filled', value: current };
+
+  const key = field.semanticKey ?? '';
+  const isSchool = key === 'educationSchool';
+  const isPlace = /^(city|location|state)$/.test(key);
+  const saved = explicit ?? first.answer ?? first.known ?? plan.resolve([]).answer;
+  let nodes: HTMLElement[] = [];
+  let texts: string[] = [];
+  let choice: string | null | undefined;
+  let last: FieldResolution = first;
+  const read = async (query?: string) => {
+    ({ options: nodes, texts } = await openDropdownAndReadOptions(el, doc, query));
+    const options = texts.filter((t) => !PLACEHOLDER_OPTION.test(t));
+    const real = isSchool ? options.filter((t) => !OTHER_OPTION.test(t)) : options;
+    if (!real.length) return;
+    last = plan.resolve(real);
+    choice = validateOption(explicit, real) ?? last.answer;
+    if (!choice && saved && isPlace) choice = matchPlace(saved, real, profile);
+    if (!choice && key.endsWith('Month')) choice = matchMonth(saved, real);
+    if (!choice && isSchool && saved) {
+      const words = schoolWords(saved);
+      choice = real.find((o) => o.toLowerCase().includes(saved.toLowerCase())) ?? (words.length ? real.find((o) => words.every((w) => o.toLowerCase().includes(w))) : undefined);
+    }
+  };
+
+  if (!isSchool) await read();
+  // Search boxes only list something once a query is typed.
+  if (!choice && saved && (isSchool || isPlace || !texts.length)) {
+    await read(isPlace ? saved.split(',')[0].trim() : saved);
+    const word = isSchool ? (schoolWords(saved)[0] ?? '') : '';
+    if (!choice && word && word !== saved.toLowerCase()) {
+      await closeDropdown(el, doc);
+      await read(word);
+    }
+    if (!choice && isSchool) {
+      await closeDropdown(el, doc);
+      ({ options: nodes, texts } = await openDropdownAndReadOptions(el, doc, 'Other'));
+      choice = texts.find((t) => /^other$/i.test(t)) ?? texts.find((t) => OTHER_OPTION.test(t));
+    }
+  }
+
+  const node = choice ? nodes.find((n) => n.textContent?.trim() === choice) : undefined;
+  if (!choice || !node) {
+    await closeDropdown(el, doc);
+    const options = texts.filter((t) => !PLACEHOLDER_OPTION.test(t));
+    if (saved && options.length && !isPlace && !isSchool && last.type !== 'eeo' && last.type !== 'consent') return { status: 'ask', known: saved, options };
+    return saved ? { status: 'missing', reason: 'Could not select a matching dropdown option.' } : why(last);
+  }
+  node.scrollIntoView({ block: 'nearest' });
+  simulateRealClick(node);
+  await waitFor(el.ownerDocument ?? doc, () => el.getAttribute('aria-expanded') !== 'true' || sameValue(controlValue(el), choice!), 400);
+  await closeDropdown(el, doc);
+  markSet(el);
+  return { status: 'filled', value: choice, note: noteFor(last, explicit) };
+}
+
+const schoolWords = (name: string): string[] =>
+  name
+    .toLowerCase()
+    .split(/[\s,.-]+/)
+    .filter((w) => w.length >= 3 && !/^(university|institute|college|school|technology|engineering|of|the|and|in|other)$/.test(w));
+
+function attachFile({ field, el }: FieldPlan, resume: ResumeDto | null): Outcome {
+  if (field.semanticKey === 'coverLetter') {
+    return { status: 'review', value: '', reason: 'Optional cover letter left for manual attachment.' };
+  }
+  if (resume?.fileBase64 && isInput(el, 'file') && typeof DataTransfer !== 'undefined') {
+    try {
+      const rawType = (resume.fileType || '').toLowerCase();
+      const isDocx = rawType.includes('docx') || rawType.includes('wordprocessingml');
+      const fallback = isDocx ? 'resume.docx' : 'resume.pdf';
+      const safeName =
+        (resume.fileName || fallback)
+          .replace(/^.*[\\/]/, '')
+          .replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_')
+          .slice(0, 120) || fallback;
+      const mark = `${safeName}:${resume.fileBase64.length}`;
+      // Attached on an earlier run, or by the user: do not upload it a second time.
+      if (isOurs(el, mark)) return { status: 'filled', value: safeName };
+      if (el.files?.length && !el.hasAttribute(SET_MARK)) return { status: 'filled', value: el.files[0].name, note: KEPT };
+      const bytes = Uint8Array.from(atob(resume.fileBase64), (c) => c.charCodeAt(0));
+      const type = isDocx ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'application/pdf';
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], safeName, { type }));
+      el.files = dt.files;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      markSet(el, mark);
+      return { status: 'filled', value: safeName };
+    } catch {
+      // Fall through to manual attachment guidance if the payload is malformed
+    }
+  }
+  return resume
+    ? { status: 'review', value: resume.fileName, reason: `Resume "${resume.fileName}" ready — attach manually if portal blocks scripted upload.` }
+    : { status: 'missing', reason: 'No resume selected. Upload or select a resume in ApplyJobs.' };
 }
 
 export abstract class BaseATSAdapter implements ATSAdapter {
@@ -649,13 +1311,13 @@ export abstract class BaseATSAdapter implements ATSAdapter {
     }
 
     const { hasCaptcha, requiresAuth } = this.detectCaptchaOrAuth(doc);
-    const form = doc.querySelector('form') ?? doc.body;
+    const form = findApplicationForm(doc);
     const screenText = (doc.querySelector('main, form')?.textContent || doc.body?.innerText || '')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 4500);
     const elements = Array.from(
-      form.querySelectorAll('input, textarea, select'),
+      form.querySelectorAll('input, textarea, select, button[aria-haspopup="listbox"]'),
     ) as HTMLElement[];
 
     const fields: FormField[] = [];
@@ -665,9 +1327,11 @@ export abstract class BaseATSAdapter implements ATSAdapter {
     for (let index = 0; index < elements.length; index++) {
       const el = elements[index];
       const inputType = (el.getAttribute('type') || el.tagName.toLowerCase()).toLowerCase();
-      if (['hidden', 'submit', 'button', 'reset'].includes(inputType)) continue;
+      const isListButton = isTag(el, 'button');
+      if (!isListButton && ['hidden', 'submit', 'button', 'reset', 'search', 'image', 'password'].includes(inputType)) continue;
+      if (isUnseenTextControl(el)) continue;
 
-      if (inputType === 'radio' && el instanceof HTMLInputElement) {
+      if (inputType === 'radio' && isInput(el)) {
         const group = extractRadioGroupInfo(el, doc, form);
         const radioKey = `radio:${group.groupKey}`;
         if (seenIds.has(radioKey)) continue;
@@ -690,16 +1354,17 @@ export abstract class BaseATSAdapter implements ATSAdapter {
           semanticKey,
           selectorHint: `[data-applypilot-field="${stampId}"]`,
         };
+        rememberElement(field, el);
         fields.push(field);
         if (!semanticKey) customQuestions.push(field);
         continue;
       }
 
-      const id = el.getAttribute('id') || el.getAttribute('name') || `${this.platform.toLowerCase()}-field-${index}`;
+      const label = resolveElementLabel(el, doc);
+      const id = el.getAttribute('id') || el.getAttribute('name') || fallbackFieldId(this.platform.toLowerCase(), index, label);
       if (seenIds.has(id)) continue;
       seenIds.add(id);
 
-      const label = resolveElementLabel(el, doc);
       const name = el.getAttribute('name') || id;
       const required =
         el.hasAttribute('required') ||
@@ -708,7 +1373,7 @@ export abstract class BaseATSAdapter implements ATSAdapter {
 
       let type: FormFieldType = 'text';
       if (el.tagName.toLowerCase() === 'textarea') type = 'textarea';
-      else if (el.tagName.toLowerCase() === 'select' || el.getAttribute('role') === 'combobox') type = 'select';
+      else if (el.tagName.toLowerCase() === 'select' || isListButton || el.getAttribute('role') === 'combobox') type = 'select';
       else if (inputType === 'email') type = 'email';
       else if (inputType === 'tel') type = 'tel';
       else if (inputType === 'url') type = 'url';
@@ -730,7 +1395,7 @@ export abstract class BaseATSAdapter implements ATSAdapter {
       // Interactive option inspection: click each combobox/listbox one-by-one to read live screen options
       if (
         inspectComboboxOptions &&
-        (el.getAttribute('role') === 'combobox' || el.getAttribute('role') === 'listbox') &&
+        (isListButton || el.getAttribute('role') === 'combobox' || el.getAttribute('role') === 'listbox') &&
         (!options || options.length === 0) &&
         semanticKey !== 'educationSchool'
       ) {
@@ -755,10 +1420,12 @@ export abstract class BaseATSAdapter implements ATSAdapter {
         required,
         placeholder: el.getAttribute('placeholder') || undefined,
         options,
+        maxLength: lengthLimit(el),
         semanticKey,
         selectorHint: `[data-applypilot-field="${stampId}"]`,
       };
 
+      rememberElement(field, el);
       fields.push(field);
       if (!semanticKey && (type === 'textarea' || type === 'select' || type === 'radio' || label.length > 30)) {
         customQuestions.push(field);
@@ -776,18 +1443,42 @@ export abstract class BaseATSAdapter implements ATSAdapter {
     };
   }
 
+  /** Pairs every field with its element, the answer sent along, and what saved data says about it. */
+  protected planFields(schema: FormSchema, profile: CandidateProfileDto, answers: Record<string, string>, doc?: Document): FieldPlan[] {
+    const rowOf = createRowCounter();
+    const splitPhoneField = schema.fields.some((f) => f.semanticKey === 'phoneCountryCode');
+    return schema.fields.map((field) => {
+      const el = (fieldElements.get(field) ?? (doc && field.selectorHint ? querySelectorDeep(doc, field.selectorHint) : null)) as HTMLElement | null;
+      const row = rowOf(field.semanticKey);
+      // Month pickers look like text fields in the schema; the date has to be written in the shape they take.
+      const controlType = (el?.getAttribute('type') || '').toLowerCase();
+      const fieldType = controlType === 'month' ? 'month' : field.type;
+      const explicit = (answers[field.id] ?? answers[field.label] ?? answers[field.name])?.trim() || undefined;
+      return {
+        field,
+        el,
+        row,
+        explicit,
+        resolve: (options = field.options) =>
+          resolveField({ label: field.label, fieldType, options, placeholder: field.placeholder, maxLength: field.maxLength }, profile, {
+            name: field.name,
+            semanticKey: field.semanticKey,
+            blockIndex: row,
+            splitPhone: splitPhoneField || field.maxLength === 10,
+          }),
+      };
+    });
+  }
+
   async fillApplication(
     profile: CandidateProfileDto,
     resume: ResumeDto | null,
     answers: Record<string, string> = {},
     doc?: Document,
-    onResolveOption?: (label: string, targetValue: string, options: string[]) => Promise<string | null>,
+    onResolveOption?: ResolveOption,
   ): Promise<FillResult> {
     const schema = await this.detectForm(doc);
-    const details: FieldFillDetail[] = [];
-    const missingFields: string[] = [];
     const warnings: string[] = [];
-
     if (schema.hasCaptcha) {
       warnings.push('CAPTCHA detected on page. User must complete verification manually.');
     }
@@ -795,397 +1486,72 @@ export abstract class BaseATSAdapter implements ATSAdapter {
       warnings.push('Authentication required before accessing full application form.');
     }
 
+    const plans = this.planFields(schema, profile, answers, doc);
+    const outcomes = new Map<FieldPlan, Outcome>();
+
+    // 1. Plain controls: all written in one go, no waiting between them.
+    const dropdowns: FieldPlan[] = [];
+    for (const plan of plans) {
+      const { field, el } = plan;
+      if (field.semanticKey && !isAutofillFieldEnabled(field.semanticKey, profile)) {
+        outcomes.set(plan, { status: 'review', value: '', reason: 'Disabled in Fields to autofill settings.' });
+      } else if (field.type === 'file') outcomes.set(plan, attachFile(plan, resume));
+      else if (doc && el && isCustomDropdown(el)) dropdowns.push(plan);
+      else outcomes.set(plan, fillPlain(plan, doc));
+    }
+
+    // 2. Custom dropdowns have to be opened one at a time.
+    for (const plan of dropdowns) outcomes.set(plan, await fillDropdown(plan, doc!, profile));
+
+    // 3. Known values no option spells out: ask for the closest option, all questions at once.
+    const asks = [...outcomes].filter((e): e is [FieldPlan, Extract<Outcome, { status: 'ask' }>] => e[1].status === 'ask');
+    const picks = await Promise.all(
+      asks.map(([{ field }, ask]) => (onResolveOption ? onResolveOption(field.label, ask.known, ask.options).catch(() => null) : null)),
+    );
+    for (let i = 0; i < asks.length; i++) {
+      const [plan, ask] = asks[i];
+      const other = OTHER_IS_TRUE.test(plan.field.semanticKey ?? '') ? ask.options.find((o) => OTHER_OPTION.test(o)) : undefined;
+      const choice = validateOption(picks[i], ask.options) ?? other;
+      if (!choice) outcomes.set(plan, { status: 'missing', reason: 'Could not match your saved value to one of the options.' });
+      else if (plan.el && isCustomDropdown(plan.el)) outcomes.set(plan, await fillDropdown({ ...plan, explicit: choice }, doc!, profile));
+      else outcomes.set(plan, fillPlain({ ...plan, explicit: choice }, doc));
+    }
+
+    // 4. Frameworks can throw a value away again: look once more, retry once, and say so if it still did not stay.
+    if (doc) {
+      await nextTask();
+      const lost = [...outcomes].filter(([plan, o]) => o.status === 'filled' && !stillHolds(plan, o.value, doc));
+      for (const [plan, o] of lost) if (o.status === 'filled' && plan.el && !isCustomDropdown(plan.el)) writeControl(plan, o.value, doc);
+      if (lost.length) await nextTask();
+      for (const [plan, o] of lost) {
+        if (o.status === 'filled' && !stillHolds(plan, o.value, doc)) {
+          outcomes.set(plan, { status: 'review', value: o.value, reason: 'The page did not keep this value. Please enter it yourself.' });
+        }
+      }
+    }
+
+    const details: FieldFillDetail[] = [];
+    const missingFields: string[] = [];
     let filledCount = 0;
-
-    // A repeated entry (Work Experience #2, Education #2) starts when a slot already filled in the current entry
-    // comes up again. "Start Month"+"Start Year" and a single "Start Date" cover the same slot, so entries that
-    // mix those shapes are still told apart.
-    const blocks: Record<string, { idx: number; seen: Set<string> }> = {};
-    const blockIndexFor = (key?: string): number => {
-      const m = key?.match(/^(experience|education)(.+?)(Month|Year|Date)?$/);
-      if (!m) return 0;
-      const [, group, slot, part] = m;
-      const tokens = (part === 'Month' ? ['M'] : part === 'Year' ? ['Y'] : part === 'Date' ? ['M', 'Y'] : ['-']).map(
-        (p) => `${slot}:${p}`,
-      );
-      const b = (blocks[group] ??= { idx: 0, seen: new Set<string>() });
-      if (tokens.some((t) => b.seen.has(t))) {
-        b.idx += 1;
-        b.seen.clear();
-      }
-      tokens.forEach((t) => b.seen.add(t));
-      return b.idx;
-    };
-    for (const field of schema.fields) {
-      const blockIndex = blockIndexFor(field.semanticKey);
-      if (field.type === 'file') {
-        if (field.semanticKey === 'coverLetter') {
-          details.push({
-            fieldId: field.id,
-            label: field.label,
-            value: '',
-            status: 'NEEDS_REVIEW',
-            reason: 'Optional cover letter left for manual attachment.',
-          });
-          continue;
-        }
-        if (doc && resume?.fileBase64 && field.selectorHint && typeof DataTransfer !== 'undefined') {
-          const el = querySelectorDeep(doc, field.selectorHint);
-          if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'file') {
-            try {
-              const binary = atob(resume.fileBase64);
-              const bytes = new Uint8Array(binary.length);
-              for (let i = 0; i < binary.length; i++) {
-                bytes[i] = binary.charCodeAt(i);
-              }
-              const rawType = (resume.fileType || '').toLowerCase();
-              const isDocx = rawType.includes('docx') || rawType.includes('wordprocessingml');
-              const mimeType = isDocx
-                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                : 'application/pdf';
-              const safeName = (resume.fileName || (isDocx ? 'resume.docx' : 'resume.pdf'))
-                .replace(/^.*[\\/]/, '')
-                .replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_')
-                .slice(0, 120) || (isDocx ? 'resume.docx' : 'resume.pdf');
-              const dt = new DataTransfer();
-              dt.items.add(new File([bytes], safeName, { type: mimeType }));
-              el.files = dt.files;
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-              filledCount += 1;
-              details.push({
-                fieldId: field.id,
-                label: field.label,
-                value: safeName,
-                status: 'FILLED',
-              });
-              continue;
-            } catch {
-              // Fall through to manual attachment guidance if base64 payload is malformed
-            }
-          }
-        }
-        details.push({
-          fieldId: field.id,
-          label: field.label,
-          value: resume ? resume.fileName : '',
-          status: resume ? 'NEEDS_REVIEW' : 'MISSING_DATA',
-          reason: resume
-            ? `Resume "${resume.fileName}" ready — attach manually if portal blocks scripted upload.`
-            : 'No resume selected. Upload or select a resume in ApplyJobs.',
-        });
-        if (!resume && field.required) missingFields.push(field.label);
-        continue;
-      }
-
-      const explicitAnswer = answers[field.id] ?? answers[field.label] ?? answers[field.name];
-      const semanticValue = mapSemanticValue(field.semanticKey, profile, blockIndex);
-      const hintEl = doc && field.selectorHint ? querySelectorDeep(doc, field.selectorHint) : null;
-      let valueToSet: string | undefined = semanticValue ?? explicitAnswer;
-      // Whole-date controls ("Start date") take the date in the shape that control expects (type=month, MM/YYYY...).
-      const dateKey = field.semanticKey?.match(/(Start|End)Date$/);
-      if (dateKey && semanticValue) {
-        valueToSet = formatDateForControl(semanticValue, dateKey[1] === 'Start' ? 'start' : 'end', {
-          type: hintEl?.getAttribute('type') || undefined,
-          placeholder: hintEl?.getAttribute('placeholder') || field.placeholder,
-        });
-      }
-      const monthCands =
-        field.semanticKey?.endsWith('Month') && valueToSet ? monthCandidates(valueToSet).map((c) => c.toLowerCase()) : [];
-      const isInteractiveDropdown =
-        Boolean(hintEl || (doc && field.selectorHint)) &&
-        (field.type === 'select' ||
-          (field.type === 'radio' && Boolean(field.options?.length)) ||
-          hintEl?.getAttribute('role') === 'combobox' ||
-          hintEl?.getAttribute('role') === 'listbox' ||
-          hintEl?.getAttribute('aria-haspopup') === 'listbox');
-
-      if (!valueToSet && !(isInteractiveDropdown && onResolveOption)) {
+    for (const plan of plans) {
+      const { field } = plan;
+      const o = outcomes.get(plan)!;
+      const base = { fieldId: field.id, label: field.label };
+      if (o.status === 'filled') {
+        filledCount += 1;
+        details.push({ ...base, value: o.value, status: 'FILLED', ...(o.note ? { reason: o.note } : {}) });
+      } else if (o.status === 'review') {
+        if (field.required && field.type !== 'file' && plan.el && !controlValue(plan.el)) missingFields.push(field.label);
+        details.push({ ...base, value: o.value, status: 'NEEDS_REVIEW', reason: o.reason });
+      } else {
         if (field.required) missingFields.push(field.label);
         details.push({
-          fieldId: field.id,
-          label: field.label,
+          ...base,
           value: '',
           status: 'MISSING_DATA',
-          reason: 'No matching profile data or approved answer available.',
+          reason: (o.status === 'missing' && o.reason) || 'No matching profile data or approved answer available.',
         });
-        continue;
       }
-
-      let resolvedFinalValue: string | undefined = valueToSet;
-
-      if (doc && field.selectorHint) {
-        const target = (hintEl ?? querySelectorDeep(doc, field.selectorHint)) as
-          | HTMLInputElement
-          | HTMLTextAreaElement
-          | HTMLSelectElement
-          | null;
-        const targetDoc = target?.ownerDocument || doc;
-        if (target) {
-          if (
-            target.getAttribute('role') === 'combobox' ||
-            target.getAttribute('role') === 'listbox' ||
-            target.getAttribute('aria-haspopup') === 'listbox'
-          ) {
-            let match: HTMLElement | undefined;
-
-            if (field.semanticKey === 'educationSchool') {
-              // Step 1: Search by full college name or first word; Step 2: If no exact/genuine match, select "Other"; Step 3: Otherwise leave blank.
-              const collegeQuery = (valueToSet || '').trim();
-              if (collegeQuery) {
-                const keywords = collegeQuery
-                  .toLowerCase()
-                  .split(/[\s,.-]+/)
-                  .filter(
-                    (w) =>
-                      w.length >= 3 &&
-                      !/^(university|institute|college|school|technology|engineering|of|the|and|in|other)$/i.test(w),
-                  );
-                const firstWord = keywords[0] || collegeQuery.split(/\s+/)[0] || collegeQuery;
-
-                let { options } = await openDropdownAndReadOptions(target, doc, collegeQuery);
-                let nonOther = options.filter((o) => !/^(other|not listed)$/i.test(o.textContent?.trim() || ''));
-                match =
-                  nonOther.find((o) => o.textContent?.trim().toLowerCase() === collegeQuery.toLowerCase()) ||
-                  nonOther.find((o) => o.textContent?.trim().toLowerCase().includes(collegeQuery.toLowerCase()));
-
-                if (!match && firstWord.toLowerCase() !== collegeQuery.toLowerCase()) {
-                  await closeDropdown(target, doc);
-                  ({ options } = await openDropdownAndReadOptions(target, doc, firstWord));
-                  nonOther = options.filter((o) => !/^(other|not listed)$/i.test(o.textContent?.trim() || ''));
-                  match =
-                    nonOther.find((o) => o.textContent?.trim().toLowerCase() === collegeQuery.toLowerCase()) ||
-                    nonOther.find((o) => o.textContent?.trim().toLowerCase().includes(collegeQuery.toLowerCase())) ||
-                    nonOther.find((o) => keywords.length > 0 && keywords.every((kw) => (o.textContent || '').toLowerCase().includes(kw)));
-                }
-              }
-
-              if (!match) {
-                // College not matched -> explicitly search and select "Other"
-                await closeDropdown(target, doc);
-                let { options } = await openDropdownAndReadOptions(target, doc, 'Other');
-                match =
-                  options.find((o) => o.textContent?.trim().toLowerCase() === 'other') ||
-                  options.find((o) => /\b(other|not listed|school not listed)\b/i.test(o.textContent?.trim() || ''));
-
-                if (!match) {
-                  await closeDropdown(target, doc);
-                  ({ options } = await openDropdownAndReadOptions(target, doc, 'Not Listed'));
-                  match = options.find((o) => /\b(other|not listed)\b/i.test(o.textContent?.trim() || ''));
-                }
-              }
-              // If still no match (neither college nor "Other" exists), match remains undefined so field is left blank
-            } else {
-              // Standard dropdown/combobox: read live options, exact match first, otherwise ALWAYS ask Gemini/LLM, then Other fallback!
-              let { options, texts } = await openDropdownAndReadOptions(target, doc);
-              if (options.length === 0 && valueToSet) {
-                ({ options, texts } = await openDropdownAndReadOptions(target, doc, valueToSet));
-              }
-
-              if (valueToSet) {
-                match = options.find((o) => o.textContent?.trim().toLowerCase() === valueToSet.toLowerCase());
-              }
-              if (!match && monthCands.length) {
-                match = options.find((o) => monthCands.includes((o.textContent || '').trim().toLowerCase()));
-              }
-
-              if (!match && texts.length > 0 && onResolveOption) {
-                const resolvedText = await onResolveOption(field.label, valueToSet || '', texts);
-                if (resolvedText) {
-                  match =
-                    options.find((o) => o.textContent?.trim().toLowerCase() === resolvedText.toLowerCase()) ||
-                    options.find((o) => o.textContent?.trim().toLowerCase().includes(resolvedText.toLowerCase()));
-                }
-              }
-
-              if (!match && valueToSet) {
-                match = options.find((o) => o.textContent?.trim().toLowerCase().includes(valueToSet.toLowerCase()));
-              }
-
-              if (!match) {
-                match =
-                  options.find((o) => o.textContent?.trim().toLowerCase() === 'other') ||
-                  options.find((o) => /\b(other|not listed)\b/i.test(o.textContent?.trim() || ''));
-              }
-            }
-
-            if (match) {
-              resolvedFinalValue = match.textContent?.trim() || valueToSet;
-              match.scrollIntoView({ block: 'nearest' });
-              simulateRealClick(match);
-              await new Promise((r) => setTimeout(r, 150));
-              await closeDropdown(target, targetDoc);
-            } else {
-              await closeDropdown(target, targetDoc);
-              if (field.required) missingFields.push(field.label);
-              details.push({
-                fieldId: field.id,
-                label: field.label,
-                value: '',
-                status: 'MISSING_DATA',
-                reason: 'Could not select a matching dropdown option.',
-              });
-              continue;
-            }
-          } else if (target instanceof HTMLSelectElement) {
-            const optTexts = Array.from(target.options).map((o) => o.text.trim()).filter(Boolean);
-            // Month dropdowns spell months many ways ("June", "Jun", "6", "06", "06 - June"): match them all.
-            let monthOpt: HTMLOptionElement | undefined;
-            if (monthCands.length) {
-              const opts = Array.from(target.options);
-              monthOpt =
-                opts.find((o) => monthCands.includes(o.text.trim().toLowerCase()) || monthCands.includes(o.value.trim().toLowerCase())) ||
-                opts.find((o) => monthCands.slice(0, 2).some((c) => new RegExp(`\\b${c}\\b`, 'i').test(o.text)));
-            }
-            let matchOpt: HTMLOptionElement | undefined = monthOpt ?? (valueToSet
-              ? Array.from(target.options).find(
-                  (o) =>
-                    o.text.trim().toLowerCase() === valueToSet.toLowerCase() ||
-                    o.value.trim().toLowerCase() === valueToSet.toLowerCase(),
-                )
-              : undefined);
-            if (!matchOpt && valueToSet) {
-              const dialMatch = valueToSet.match(/\+\d{1,3}/);
-              if (dialMatch) {
-                const dial = dialMatch[0];
-                matchOpt = Array.from(target.options).find(
-                  (o) => o.text.includes(`(${dial})`) || o.text.includes(dial),
-                );
-              }
-            }
-            if (!matchOpt && onResolveOption && optTexts.length > 0) {
-              const resolvedText = await onResolveOption(field.label, valueToSet || '', optTexts);
-              if (resolvedText) {
-                matchOpt =
-                  Array.from(target.options).find(
-                    (o) => o.text.trim().toLowerCase() === resolvedText.toLowerCase(),
-                  ) ||
-                  Array.from(target.options).find((o) =>
-                    o.text.trim().toLowerCase().includes(resolvedText.toLowerCase()),
-                  );
-              }
-            }
-            if (!matchOpt && valueToSet) {
-              matchOpt = Array.from(target.options).find((o) =>
-                o.text.toLowerCase().includes(valueToSet.toLowerCase()),
-              );
-            }
-            if (matchOpt) {
-              resolvedFinalValue = matchOpt.text.trim();
-              setNativeControlValue(target, matchOpt.value);
-            } else {
-              const currentSelected = target.options[target.selectedIndex];
-              const currentText = currentSelected?.text.trim() || '';
-              if (
-                currentText &&
-                !/^(select|choose|--|please select)/i.test(currentText)
-              ) {
-                resolvedFinalValue = currentText;
-              } else {
-                if (field.required) missingFields.push(field.label);
-                details.push({
-                  fieldId: field.id,
-                  label: field.label,
-                  value: '',
-                  status: 'MISSING_DATA',
-                });
-                continue;
-              }
-            }
-          } else if (target instanceof HTMLInputElement && target.type === 'radio') {
-            const scope = target.closest('.jobs-easy-apply-modal, [role="dialog"], dialog, form') ?? targetDoc.body;
-            const group = extractRadioGroupInfo(target, targetDoc, scope);
-            const optTexts = group.options.length > 0 ? group.options : field.options ?? [];
-            let chosenLabel = valueToSet;
-            const lowerVal = (valueToSet || '').trim().toLowerCase();
-
-            let radioMatch = lowerVal
-              ? group.radios.find((r) => {
-                  const lbl = getRadioOptionLabel(r, targetDoc).toLowerCase();
-                  return lbl === lowerVal || r.value.toLowerCase() === lowerVal;
-                })
-              : undefined;
-
-            if (!radioMatch && onResolveOption && optTexts.length > 0) {
-              const resolvedText = await onResolveOption(field.label, valueToSet || '', optTexts);
-              if (resolvedText) {
-                chosenLabel = resolvedText;
-                const rLower = resolvedText.trim().toLowerCase();
-                radioMatch =
-                  group.radios.find((r) => getRadioOptionLabel(r, targetDoc).toLowerCase() === rLower) ||
-                  group.radios.find((r) => getRadioOptionLabel(r, targetDoc).toLowerCase().includes(rLower));
-              }
-            }
-
-            if (!radioMatch && lowerVal) {
-              radioMatch = group.radios.find((r) => {
-                const lbl = getRadioOptionLabel(r, targetDoc).toLowerCase();
-                return lbl.includes(lowerVal) || lowerVal.includes(lbl);
-              });
-            }
-
-            if (radioMatch) {
-              resolvedFinalValue = getRadioOptionLabel(radioMatch, targetDoc) || chosenLabel || valueToSet;
-              const radioId = radioMatch.getAttribute('id');
-              const clickTarget =
-                (radioId ? targetDoc.querySelector(`label[for="${escapeCssAttr(radioId)}"]`) : null) ||
-                radioMatch.closest('label') ||
-                radioMatch;
-              radioMatch.checked = true;
-              simulateRealClick(clickTarget);
-              if (clickTarget !== radioMatch) {
-                radioMatch.dispatchEvent(new Event('input', { bubbles: true }));
-                radioMatch.dispatchEvent(new Event('change', { bubbles: true }));
-              }
-            } else {
-              if (field.required) missingFields.push(field.label);
-              details.push({
-                fieldId: field.id,
-                label: field.label,
-                value: '',
-                status: 'MISSING_DATA',
-                reason: 'Could not match a radio option.',
-              });
-              continue;
-            }
-          } else if (target instanceof HTMLInputElement && target.type === 'checkbox') {
-            if (!valueToSet) continue;
-            target.checked = valueToSet.toLowerCase() === 'true' || valueToSet.toLowerCase() === 'yes';
-            target.dispatchEvent(new Event('input', { bubbles: true }));
-            target.dispatchEvent(new Event('change', { bubbles: true }));
-          } else if (valueToSet) {
-            let v = valueToSet;
-            // A plain month box (type=number, "MM" placeholder) wants 6 / 06, not "June".
-            if (monthCands.length && target instanceof HTMLInputElement) {
-              const ph = (target.placeholder || '').toLowerCase();
-              if (target.type === 'number' || /^(mm|m)$/.test(ph) || target.maxLength === 2) {
-                v = /^mm$/.test(ph) || target.maxLength === 2 ? monthCands[3] : monthCands[2];
-              }
-            }
-            setNativeControlValue(target, v);
-            resolvedFinalValue = v;
-          }
-        }
-      }
-
-      if (!resolvedFinalValue) {
-        if (field.required) missingFields.push(field.label);
-        details.push({
-          fieldId: field.id,
-          label: field.label,
-          value: '',
-          status: 'MISSING_DATA',
-        });
-        continue;
-      }
-
-      filledCount += 1;
-      details.push({
-        fieldId: field.id,
-        label: field.label,
-        value: resolvedFinalValue,
-        status: 'FILLED',
-      });
     }
 
     return {
@@ -1231,16 +1597,9 @@ export abstract class BaseATSAdapter implements ATSAdapter {
     if (doc) {
       for (const field of schema.fields) {
         if (!field.required || !field.selectorHint) continue;
-        const el = doc.querySelector(field.selectorHint) as
-          | HTMLInputElement
-          | HTMLTextAreaElement
-          | HTMLSelectElement
-          | null;
+        const el = fieldElements.get(field) ?? querySelectorDeep(doc, field.selectorHint);
         if (!el) continue;
-        const empty =
-          el instanceof HTMLInputElement && el.type === 'file'
-            ? (el.files?.length ?? 0) === 0
-            : !el.value?.trim();
+        const empty = isInput(el, 'radio') ? !checkedRadio(el, doc) : !controlValue(el);
         if (empty) {
           missingRequiredFields.push(field.label);
         }

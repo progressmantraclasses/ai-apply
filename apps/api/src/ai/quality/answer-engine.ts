@@ -2,328 +2,33 @@
  * Answer Engine: classifies a form/screening question, answers it from structured data when possible,
  * and otherwise writes a grounded, human answer sized for the question type.
  */
-import type { CandidatePreferences, CandidateProfileDto } from '@applypilot/shared-types';
+import { createHash } from 'crypto';
+import { type QuestionInput, type QuestionType, classifyQuestion, isLongType, resolveField } from '@applypilot/ats-adapters';
+import type { CandidateProfileDto } from '@applypilot/shared-types';
 import { sanitizeUntrusted, wrapUntrusted } from '../../common/ai-guard';
 import type { AIProvider } from '../ai-provider';
-import { type FactBank, rankFacts, renderFacts, renderIdentity } from './fact-bank';
-import { checkGrounding } from './grounding';
+import { normalizeQuestion } from './answer-bank';
+import { type FactBank, rankFacts, renderFacts, renderIdentity, tokenize } from './fact-bank';
+import { checkGrounding, removeInvented } from './grounding';
 import { autoClean, checkStyle, styleCritique, styleGuide } from './humanizer';
 import { judgeText } from './judge';
 import { TASK_CONFIG, parseJsonLoose, runQualityLoop, words } from './pipeline';
 import { writeCoverLetter } from './cover-letter-engine';
-import { extractJdKeywords } from './skills';
+import { compactJd, jobKeywords } from './jd-brief';
 
-export type QuestionType =
-  | 'file'
-  | 'eeo'
-  | 'yes_no'
-  | 'numeric'
-  | 'logistics'
-  | 'identity'
-  | 'motivation'
-  | 'behavioral'
-  | 'strengths'
-  | 'technical'
-  | 'cover_letter'
-  | 'open_ended';
-
-export interface QuestionInput {
-  label: string;
-  /** HTML-ish field type: text, textarea, select, radio, checkbox, number, file... */
-  fieldType?: string;
-  options?: string[];
-  maxLength?: number;
-}
-
-const LONG_TYPES: QuestionType[] = ['motivation', 'behavioral', 'strengths', 'technical', 'cover_letter', 'open_ended'];
-export const isLongType = (t: QuestionType) => LONG_TYPES.includes(t);
-
-const YES_NO_OPTION = /^\s*(yes|no|y|n|true|false)\b/i;
-
-export function classifyQuestion(q: QuestionInput): QuestionType {
-  const label = (q.label || '').toLowerCase();
-  const type = (q.fieldType || '').toLowerCase();
-  const opts = q.options ?? [];
-
-  if (type === 'file') return 'file';
-  if (/\b(cover letter|covering letter|cover note|letter of (interest|motivation)|motivation letter)\b/.test(label)) return 'cover_letter';
-  if (/\b(gender|race|ethnic|veteran|disabilit|pronoun|sexual orientation|hispanic|latino|lgbt|transgender)\b/.test(label)) return 'eeo';
-  if (opts.length >= 2 && opts.length <= 4 && opts.some((o) => YES_NO_OPTION.test(o))) return 'yes_no';
-  if (/\b(salary|ctc|compensation|pay expectation|package|stipend|notice period|start date|earliest|when can you (start|join)|availability|available to start)\b/.test(label)) return 'logistics';
-  if (/\b(any|have|with)\b.*\b(active\s+)?(backlogs?|arrears?)\b/.test(label) && type !== 'number' && type !== 'textarea') return 'yes_no';
-  if (/\b(currently studying|currently enrolled|currently employed|currently working|night shift|rotational shift|work in shifts)\b/.test(label) && type !== 'textarea') return 'yes_no';
-  if (
-    /\bhow many years\b|\byears of (?:relevant |total |work |professional )?experience\b|^number of /.test(label) ||
-    type === 'number' ||
-    (/\b(c?gpa|cumulative gpa|10th|ssc|matric|class\s*x\b|12th|hsc|intermediate|class\s*xii\b|active\s+backlogs?|arrears?|graduation year|passing year|year of passing)\b/.test(label) &&
-      type !== 'textarea' &&
-      !/\b(degree|college|university|institution|branch|stream|specialization|board|school name)\b/.test(label))
-  ) {
-    return 'numeric';
-  }
-  if (/^(are|do|will|have|can|would|is|did) (you|your)\b/.test(label) && opts.length === 0 && type !== 'textarea') return 'yes_no';
-  if (/\b(first name|last name|full name|your name|email|phone|mobile|linkedin|github|portfolio|website|city|address|pincode|zip|postal|country|location|date of birth|dob|birth date)\b/.test(label) && type !== 'textarea')
-    return 'identity';
-  if (/\bwhy\b.*\b(us|this (company|role|position|job|team)|want to (join|work)|interested|apply|our)\b|what (attracts|excites|interests|draws) you|why are you (a good )?fit/.test(label)) return 'motivation';
-  if (/\b(tell (us|me) about a time|describe (?:a |your )?(time|situation|project|challenge)|give (us )?an example|biggest challenge|conflict|failure|mistake you|situation where|proudest)\b/.test(label)) return 'behavioral';
-  if (/\b(strengths?|weakness(es)?|greatest|areas? (of|for) improvement)\b/.test(label)) return 'strengths';
-  if (/\b(experience (with|in)|proficien|familiar|tell us about your (experience|background|skills)|technical skills|tech stack)\b/.test(label)) return 'technical';
-  if (type === 'textarea' || (q.maxLength ?? 0) > 200) return 'open_ended';
-  return 'identity';
-}
-
-/** Picks the option that starts with Yes or No (handles "Yes, I will require sponsorship"). */
-export function pickYesNo(options: string[], yes: boolean): string | null {
-  const want = yes ? /^\s*(yes|y|true)\b/i : /^\s*(no|n|false)\b/i;
-  return options.find((o) => want.test(o)) ?? null;
-}
-
-const pick = (options: string[] | undefined, ...preferred: RegExp[]): string | null => {
-  for (const re of preferred) {
-    const hit = options?.find((o) => re.test(o));
-    if (hit) return hit;
-  }
-  return null;
-};
-
-export interface StructuredAnswer {
-  answer: string | null;
-  source: 'structured' | 'missing';
-  missing?: string;
-}
-
-const formatCleanNumber = (n: number): string => String(Math.round(n * 100) / 100).replace(/\.00?$/, '');
-
-function parseCgpaFromEducationGrade(grade?: string | null): number | null {
-  if (!grade) return null;
-  const g = grade.trim();
-  if (!g || /%|\/\s*4(?:\.0)?\b/.test(g)) return null;
-  const m = g.match(/(\d+(?:\.\d{1,2})?)\s*(?:\/\s*10(?:\.0)?|cgpa|gpa)?/i);
-  if (!m) return null;
-  const v = Number(m[1]);
-  if (!Number.isFinite(v) || v <= 0 || v > 10) return null;
-  return /cgpa|gpa|\/\s*10/i.test(g) || v <= 10 ? v : null;
-}
-
-function parseYearFromDate(d?: string | null): number | null {
-  if (!d) return null;
-  const m = d.match(/\b(19\d{2}|20\d{2})\b/);
-  return m ? Number(m[1]) : null;
-}
-
-function parseSalaryRange(raw?: string | null): { min: number; max: number; unit: 'LPA' | 'INR' | 'UNKNOWN' } | null {
-  if (!raw) return null;
-  const s = raw.replace(/,/g, '').trim();
-  const isLpa = /\b(lpa|lakhs?|lacs?)\b/i.test(s);
-  const isInr = /\b(inr|rs\.?|rupees)\b|₹/i.test(s);
-  const nums = [...s.matchAll(/(\d+(?:\.\d+)?)/g)].map((m) => Number(m[1])).filter((n) => Number.isFinite(n) && n > 0);
-  if (!nums.length) return null;
-  const min = nums[0];
-  const max = nums.length >= 2 ? nums[1] : nums[0];
-  if (isLpa) return { min, max, unit: 'LPA' };
-  if (isInr || min >= 100000) return { min, max, unit: 'INR' };
-  return { min, max, unit: 'UNKNOWN' };
-}
-
-function formatSalaryForQuestion(
-  q: QuestionInput,
-  sc: NonNullable<CandidatePreferences['screening']>,
-  expectedSalary?: string | null,
-): string | null {
-  const label = (q.label || '').toLowerCase();
-  const wantsLpa = /\b(lpa|lakhs?|lacs?)\b/i.test(label);
-  const wantsInr = /\b(in\s*inr|inr|rupees|rs\.?|₹|annual\s*ctc\s*in\s*(?:inr|rupees))\b/i.test(label);
-  const isNumberField = (q.fieldType || '').toLowerCase() === 'number';
-  const hasOpts = Boolean(q.options?.length);
-
-  if (sc.salaryMin != null || sc.salaryMax != null) {
-    const cur = (sc.salaryCurrency || '').toUpperCase();
-    const isInrCur = cur === 'INR' || (!cur && (sc.salaryMin ?? sc.salaryMax ?? 0) >= 100000);
-    if (wantsLpa && isInrCur) {
-      const lo = sc.salaryMin != null ? sc.salaryMin / 100000 : null;
-      const hi = sc.salaryMax != null ? sc.salaryMax / 100000 : null;
-      if (isNumberField) return formatCleanNumber(lo ?? hi ?? 0);
-      const val = lo != null && hi != null && lo !== hi ? `${formatCleanNumber(lo)}-${formatCleanNumber(hi)} LPA` : `${formatCleanNumber(lo ?? hi ?? 0)} LPA`;
-      return hasOpts ? validateOption(val, q.options) ?? val : val;
-    }
-    if (isNumberField) return String(Math.round(sc.salaryMin ?? sc.salaryMax ?? 0));
-    const curPrefix = sc.salaryCurrency ? `${sc.salaryCurrency} ` : '';
-    const range = sc.salaryMin != null && sc.salaryMax != null ? `${curPrefix}${sc.salaryMin}-${sc.salaryMax}` : `${curPrefix}${sc.salaryMin ?? sc.salaryMax}`;
-    return hasOpts ? validateOption(range, q.options) ?? range : range;
-  }
-
-  if (!expectedSalary) return null;
-  const parsed = parseSalaryRange(expectedSalary);
-  if (parsed && wantsInr && !wantsLpa && parsed.unit === 'LPA') {
-    const lo = Math.round(parsed.min * 100000);
-    const hi = Math.round(parsed.max * 100000);
-    if (isNumberField) return String(lo);
-    const val = lo !== hi ? `${lo}-${hi}` : String(lo);
-    return hasOpts ? validateOption(val, q.options) ?? val : val;
-  }
-  if (parsed && wantsLpa && parsed.unit === 'INR') {
-    const lo = parsed.min / 100000;
-    const hi = parsed.max / 100000;
-    if (isNumberField) return formatCleanNumber(lo);
-    const val = lo !== hi ? `${formatCleanNumber(lo)}-${formatCleanNumber(hi)} LPA` : `${formatCleanNumber(lo)} LPA`;
-    return hasOpts ? validateOption(val, q.options) ?? val : val;
-  }
-  if (isNumberField && parsed) return formatCleanNumber(parsed.min);
-  return hasOpts ? validateOption(expectedSalary, q.options) ?? expectedSalary : expectedSalary;
-}
-
-/** Answers screening, logistics, and India academic questions from structured profile data. Never guesses: missing data -> `missing`. */
-export function resolveStructured(
-  type: QuestionType,
-  q: QuestionInput,
-  profile: Pick<CandidateProfileDto, 'expectedSalary' | 'noticePeriod' | 'experienceYears' | 'preferences'> & {
-    educations?: CandidateProfileDto['educations'];
-    experiences?: CandidateProfileDto['experiences'];
-  },
-): StructuredAnswer | null {
-  const label = (q.label || '').toLowerCase();
-  const prefs: CandidatePreferences = profile.preferences ?? {};
-  const sc = prefs.screening ?? {};
-  const academics = prefs.academics ?? {};
-  const edu = profile.educations?.[0];
-  const opts = q.options ?? [];
-  const finishOption = (raw: string, missingLabel: string): StructuredAnswer => {
-    if (!opts.length) return { answer: raw, source: 'structured' };
-    const matched = validateOption(raw, opts);
-    return matched ? { answer: matched, source: 'structured' } : { answer: null, source: 'missing', missing: missingLabel };
-  };
-  const yn = (val: 'yes' | 'no' | undefined, what: string): StructuredAnswer => {
-    if (!val) return { answer: null, source: 'missing', missing: what };
-    if (opts.length) {
-      const o = pickYesNo(opts, val === 'yes');
-      return o ? { answer: o, source: 'structured' } : { answer: null, source: 'missing', missing: what };
-    }
-    return { answer: val === 'yes' ? 'Yes' : 'No', source: 'structured' };
-  };
-
-  if (type === 'eeo') {
-    // Default is to decline; never infer someone's demographics.
-    const decline = pick(opts, /prefer not|decline|do not wish|don'?t wish|not to (say|answer|disclose)/i);
-    return decline ? { answer: decline, source: 'structured' } : { answer: null, source: 'missing', missing: 'EEO question: answer it yourself' };
-  }
-
-  // Never guess personal DOB or shift willingness.
-  if (/\b(date of birth|dob|birth date)\b/.test(label)) {
-    return { answer: null, source: 'missing', missing: 'date of birth' };
-  }
-  if (/\b(night shift|rotational shift|work in shifts|shift preference)\b/.test(label)) {
-    return { answer: null, source: 'missing', missing: 'shift preference' };
-  }
-
-  if (type === 'yes_no' || type === 'identity') {
-    if (/sponsor/.test(label)) return yn(sc.requiresSponsorship, 'visa sponsorship requirement');
-    if (/(authori[sz]ed|legally (eligible|allowed)|right to work|eligible to work|work authori)/.test(label)) return yn(sc.authorizedToWork, 'work authorization');
-    if (/relocat/.test(label)) return yn(sc.willingToRelocate, 'willingness to relocate');
-    if (/\b(remote|hybrid|on-?site|in[- ]office|work from (the )?office)\b/.test(label) && sc.remotePreference) {
-      const wantsOffice = /(on-?site|in[- ]office|work from (the )?office)/.test(label);
-      const wantsRemote = /remote/.test(label);
-      const ok =
-        sc.remotePreference === 'flexible' ||
-        (wantsOffice && (sc.remotePreference === 'onsite' || sc.remotePreference === 'hybrid')) ||
-        (wantsRemote && (sc.remotePreference === 'remote' || sc.remotePreference === 'hybrid'));
-      return yn(ok ? 'yes' : 'no', 'work mode preference');
-    }
-    if (/\b(currently studying|currently enrolled)\b/.test(label)) {
-      const batchYear = academics.batchYear ?? parseYearFromDate(edu?.endDate);
-      const currentYear = new Date().getFullYear();
-      if (batchYear != null && batchYear > currentYear) return yn('yes', 'currently studying status');
-      if (batchYear != null && batchYear < currentYear) return yn('no', 'currently studying status');
-      return { answer: null, source: 'missing', missing: 'currently studying status' };
-    }
-    if (/\b(currently employed|currently working)\b/.test(label)) {
-      if (profile.experiences?.length) {
-        const current = profile.experiences.some((e) => e.isCurrent || /\b(present|current|till\s*date)\b/i.test(e.endDate || ''));
-        return yn(current ? 'yes' : 'no', 'current employment status');
-      }
-      return { answer: null, source: 'missing', missing: 'current employment status' };
-    }
-    if (/\b(backlogs?|arrears?)\b/.test(label)) {
-      if (academics.activeBacklogs == null) return { answer: null, source: 'missing', missing: 'active backlogs' };
-      return yn(academics.activeBacklogs > 0 ? 'yes' : 'no', 'active backlogs');
-    }
-  }
-
-  // India academic fields (profile.preferences.academics with safe fallback to educations[0]).
-  if (/\b(backlogs?|arrears?)\b/.test(label)) {
-    if (academics.activeBacklogs == null) return { answer: null, source: 'missing', missing: 'active backlogs' };
-    const n = academics.activeBacklogs;
-    if (opts.length && n === 0) {
-      const noneOpt = pick(opts, /^\s*(0|none|nil|no(\s+active)?\s*(backlogs?|arrears?)?|zero)\s*$/i, /^\s*no\b/i);
-      if (noneOpt) return { answer: noneOpt, source: 'structured' };
-    }
-    return finishOption(String(n), 'active backlogs');
-  }
-  if (/\b(c?gpa|cumulative gpa)\b/.test(label) && !/\bsgpa\b/.test(label)) {
-    const cgpa = academics.cgpa ?? parseCgpaFromEducationGrade(edu?.grade);
-    return cgpa != null ? finishOption(formatCleanNumber(cgpa), 'CGPA') : { answer: null, source: 'missing', missing: 'CGPA' };
-  }
-  if (/\b(10th|ssc|matric|class\s*x\b)\b/.test(label) && !/\b(board|school|year|passing)\b/.test(label)) {
-    return academics.tenthPercent != null ? finishOption(formatCleanNumber(academics.tenthPercent), '10th percentage') : { answer: null, source: 'missing', missing: '10th percentage' };
-  }
-  if (/\b(12th|hsc|intermediate|class\s*xii\b)\b/.test(label) && !/\b(board|school|year|passing)\b/.test(label)) {
-    return academics.twelfthPercent != null ? finishOption(formatCleanNumber(academics.twelfthPercent), '12th percentage') : { answer: null, source: 'missing', missing: '12th percentage' };
-  }
-  if (/\b(graduation year|passing year|year of passing|batch year|batch)\b/.test(label)) {
-    const yr = academics.batchYear ?? parseYearFromDate(edu?.endDate);
-    return yr != null ? finishOption(String(yr), 'graduation year') : { answer: null, source: 'missing', missing: 'graduation year' };
-  }
-  if (type === 'identity' || type === 'numeric') {
-    if (/\b(highest\s+)?(degree|qualification)\b/.test(label) && !/\b(college|university|institution|branch|stream|year|cgpa|gpa|%)\b/.test(label)) {
-      const deg = academics.degree?.trim() || edu?.degree?.trim();
-      if (deg) return finishOption(deg, 'degree');
-    }
-    if (/\b(branch|stream|specialization|specialisation|field of study|major)\b/.test(label)) {
-      const branch = academics.branch?.trim() || edu?.fieldOfStudy?.trim();
-      if (branch) return finishOption(branch, 'branch / field of study');
-    }
-    if (/\b(college|university|institution)\b/.test(label) && !/\b(degree|branch|stream|batch|year|cgpa|gpa|%)\b/.test(label)) {
-      const inst = edu?.institution?.trim();
-      if (inst) return finishOption(inst, 'college / university');
-    }
-  }
-
-  if (type === 'logistics') {
-    if (/notice/.test(label)) {
-      return profile.noticePeriod ? finishOption(profile.noticePeriod, 'notice period') : { answer: null, source: 'missing', missing: 'notice period' };
-    }
-    if (/(start date|earliest|when can you (start|join)|available to start|availability)/.test(label)) {
-      if (sc.earliestStartDate) return finishOption(sc.earliestStartDate, 'earliest start date');
-      if (profile.noticePeriod) {
-        if (opts.length) {
-          const matched = validateOption(profile.noticePeriod, opts);
-          if (matched) return { answer: matched, source: 'structured' };
-        }
-        return { answer: `After my notice period (${profile.noticePeriod})`, source: 'structured' };
-      }
-      return { answer: null, source: 'missing', missing: 'earliest start date' };
-    }
-    if (/\b(current|present|existing|last\s*drawn)\b.*\b(salary|ctc|compensation|package|pay)\b/.test(label) && !/\bexpected\b/.test(label)) {
-      return { answer: null, source: 'missing', missing: 'current salary / CTC' };
-    }
-    if (/(salary|ctc|compensation|pay|package)/.test(label)) {
-      const formatted = formatSalaryForQuestion(q, sc, profile.expectedSalary);
-      return formatted ? { answer: formatted, source: 'structured' } : { answer: null, source: 'missing', missing: 'expected salary' };
-    }
-  }
-
-  if (type === 'numeric' && /years/.test(label) && !/(internship)/.test(label)) {
-    if (profile.experienceYears == null) return { answer: null, source: 'missing', missing: 'years of experience' };
-    const yrs = formatCleanNumber(profile.experienceYears);
-    if (opts.length) {
-      const matched = validateOption(yrs, opts);
-      return matched ? { answer: matched, source: 'structured' } : { answer: null, source: 'missing', missing: 'years of experience' };
-    }
-    return { answer: yrs, source: 'structured' };
-  }
-  return null;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
+/** Classification and saved-data answers live in the shared package, so the page can use them without a request. */
+export {
+  type QuestionInput,
+  type QuestionType,
+  type StructuredAnswer,
+  classifyQuestion,
+  isLongType,
+  pickYesNo,
+  resolveField,
+  resolveFields,
+  resolveStructured,
+  validateOption,
+} from '@applypilot/ats-adapters';
 
 interface LengthSpec {
   min: number;
@@ -349,11 +54,20 @@ export function lengthFor(type: QuestionType, q: QuestionInput): LengthSpec {
   }
 }
 
+/** Asking for 130 words about one line of evidence forces a model to make things up, so thin facts get a shorter target. */
+export function fitLengthToFacts(spec: LengthSpec, bank: FactBank): LengthSpec {
+  const evidence = bank.facts.filter((f) => f.type !== 'education' && f.type !== 'summary').reduce((n, f) => n + words(f.text), 0);
+  if (evidence >= 120 || spec.min < 45) return spec;
+  const min = Math.round(spec.min * 0.45);
+  const max = Math.round(spec.max * 0.7);
+  return { min, max, note: `${spec.note.replace(/^About [\d-]+ words/, `About ${Math.round(min * 1.3)}-${Math.round(max * 0.8)} words`)} The candidate gave few details, so keep it short.` };
+}
+
 const TYPE_GUIDE: Partial<Record<QuestionType, string>> = {
   motivation:
     'Why this company/role: open with ONE specific reason drawn from the job description or company context (a product, problem, stack or mission detail), connect it to ONE real project or experience of the candidate, and close with what they want to contribute. No flattery.',
   behavioral:
-    'Use STAR in flowing prose (not labelled): the situation in one sentence, what the candidate personally did, and the real outcome. Use only a real experience or project from the facts; if the outcome has no number, do not invent one.',
+    'Use STAR in flowing prose (not labelled): where it happened, what the candidate personally did, and the outcome. Use only a real experience or project from the facts. Give a background problem, a step or an outcome ONLY if the facts state it; otherwise leave that part out.',
   strengths:
     'Name one or two real strengths that the facts demonstrate (with a concrete example). For weaknesses, choose a real, non-critical one and say what the candidate does about it. Honest, not a disguised brag.',
   technical:
@@ -370,7 +84,7 @@ export interface JobContext {
 export interface AnswerResult {
   answer: string | null;
   type: QuestionType;
-  source: 'structured' | 'llm' | 'fallback' | 'skipped';
+  source: 'structured' | 'answer_bank' | 'llm' | 'fallback' | 'skipped';
   confidence: 'HIGH' | 'MEDIUM' | 'LOW';
   requiresUserInput: boolean;
   missingInformation: string[];
@@ -388,35 +102,88 @@ export interface AnswerContext {
   /** Recent answers the user already approved/sent; used to avoid repeating the same opener. */
   recentAnswers?: string[];
   /** Approved answers to similar questions (Answer Bank); adapted, not copied. */
-  similarApproved?: Array<{ question: string; answer: string }>;
+  similarApproved?: Array<{ question: string; answer: string; companyName?: string | null }>;
   useJudge?: boolean;
+  /** Raw text of the selected resume; used only when it could not be parsed into facts. */
+  resumeText?: string | null;
+  /** Reuse a recent checked answer to the same prompt (form filling). Leave off where the user asks for a new draft. */
+  useCache?: boolean;
+}
+
+/** A draft written together with other questions of the same form; it still goes through every check. */
+export interface FirstDraft {
+  answer: string | null;
+  usedFacts: string[];
 }
 
 const jdBrief = (job?: JobContext): string => {
   if (!job?.description) return '';
-  const k = extractJdKeywords(job.description);
-  const top = k.mustHave.slice(0, 10).join(', ');
-  const body = sanitizeUntrusted(job.description, 1200).text;
-  return [top ? `Key requirements: ${top}` : '', `Excerpt: ${body}`].filter(Boolean).join('\n');
+  const top = jobKeywords(job.description).mustHave.slice(0, 10).join(', ');
+  return [top ? `Key requirements: ${top}` : '', `Excerpt: ${compactJd(sanitizeUntrusted(job.description, 12000).text, 1500)}`].filter(Boolean).join('\n');
 };
 
-function buildLongPrompt(type: QuestionType, q: QuestionInput, ctx: AnswerContext, spec: LengthSpec, critique?: string, previous?: string) {
-  const prefs = ctx.profile.preferences ?? {};
-  const w = prefs.writing ?? {};
-  const target = [ctx.job?.title, ctx.job?.company, ctx.job?.description?.slice(0, 1500), q.label].filter(Boolean).join(' ');
-  const facts = rankFacts(ctx.bank, target, { limit: 9, perTypeLimit: { experience: 5, project: 3, education: 1, certification: 1, achievement: 2, summary: 1 } });
-  const prompt = [
+/** Pay and notice details go into a prompt only when the question itself asks for them. */
+function askedPrivateFacts(label: string, profile: CandidateProfileDto): string {
+  const lines = [
+    /\b(salary|ctc|compensation|pay|package)\b/i.test(label) && profile.expectedSalary ? `Expected salary: ${profile.expectedSalary}` : '',
+    /\b(notice|availability|available|join|start date)\b/i.test(label) && profile.noticePeriod ? `Notice period: ${profile.noticePeriod}` : '',
+    /\brelocat/i.test(label) && profile.preferences?.screening?.willingToRelocate ? `Willing to relocate: ${profile.preferences.screening.willingToRelocate}` : '',
+  ].filter(Boolean);
+  return lines.length ? `ASKED FOR IN THE QUESTION:\n${lines.join('\n')}` : '';
+}
+
+/** Contact lines do not help an answer; keep them out of the prompt. */
+const resumeExcerpt = (text?: string | null): string =>
+  sanitizeUntrusted((text || '').split(/\r?\n/).filter((l) => !/@|\+?\d[\d\s-]{8,}|\b(address|date of birth|dob|gender|marital|passport|salary|ctc)\b/i.test(l)).join('\n'), 3000).text;
+
+/** The candidate block shared by every AI call of the form: facts ranked for this job, never the whole profile. */
+export function candidateBlock(ctx: AnswerContext, questions: string[], limit = 9): string {
+  const target = [ctx.job?.title, ctx.job?.company, compactJd(ctx.job?.description, 1500), ...questions].filter(Boolean).join(' ');
+  const facts = rankFacts(ctx.bank, target, { limit, perTypeLimit: { experience: 5, project: 3, education: 1, certification: 1, achievement: 2, summary: 1 } });
+  const excerpt = ctx.bank.facts.length < 4 ? resumeExcerpt(ctx.resumeText) : '';
+  return [
+    `CANDIDATE (verified):\n${renderIdentity(ctx.bank, ctx.profile)}`,
+    `FACTS (cite only these; each line starts with its id):\n${renderFacts(facts)}`,
+    excerpt ? `RESUME TEXT (verified):\n${excerpt}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function ownWords(types: QuestionType[], ctx: AnswerContext): string {
+  const w = ctx.profile.preferences?.writing ?? {};
+  const why = types.includes('motivation');
+  return [
+    w.careerGoal && why ? `Candidate's own words about what they want next: ${JSON.stringify(w.careerGoal)}` : '',
+    w.industriesOfInterest?.length && why ? `Industries the candidate is interested in: ${w.industriesOfInterest.slice(0, 5).join(', ')}` : '',
+    w.headline ? `Candidate headline (own words): ${JSON.stringify(w.headline)}` : '',
+    w.aboutMe ? `Candidate about-me (own words): ${JSON.stringify(w.aboutMe)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+const jobBlock = (ctx: AnswerContext): string =>
+  [
+    ctx.job?.title || ctx.job?.company ? `Applying to: ${[ctx.job?.title, ctx.job?.company].filter(Boolean).join(' at ')}` : '',
+    wrapUntrusted('job_description', jdBrief(ctx.job), 1900),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+const LONG_RULES =
+  'RULES: use ONLY the facts above. Never invent employers, tools, numbers, outcomes or team sizes. Never add steps, causes, techniques, features or results that the facts do not state, even plausible ones. If the facts are thin, write a shorter answer instead of padding it. If the facts cannot answer the question, set "answer" to null and explain in "missing".';
+
+function buildLongPrompt(type: QuestionType, q: QuestionInput, ctx: AnswerContext, spec: LengthSpec, critique?: string, previous?: string): string {
+  const w = ctx.profile.preferences?.writing ?? {};
+  return [
     `Question: ${JSON.stringify(sanitizeUntrusted(q.label, 600).text)}`,
     `Question type: ${type}. ${TYPE_GUIDE[type] ?? ''}`,
     `Length: ${spec.note} Hard limit ${spec.min}-${spec.max} words${q.maxLength ? `, at most ${q.maxLength} characters` : ''}.`,
-    ctx.job?.title || ctx.job?.company ? `Applying to: ${[ctx.job?.title, ctx.job?.company].filter(Boolean).join(' at ')}` : '',
-    wrapUntrusted('job_description', jdBrief(ctx.job), 1800),
-    w.careerGoal && type === 'motivation' ? `Candidate's own words about what they want next: ${JSON.stringify(w.careerGoal)}` : '',
-    w.aboutMe ? `Candidate about-me (own words): ${JSON.stringify(w.aboutMe)}` : '',
-    'CANDIDATE (verified):',
-    renderIdentity(ctx.bank, ctx.profile),
-    'FACTS (cite only these; each line starts with its id):',
-    renderFacts(facts),
+    jobBlock(ctx),
+    ownWords([type], ctx),
+    askedPrivateFacts(q.label, ctx.profile),
+    candidateBlock(ctx, [q.label]),
     ctx.similarApproved?.length
       ? `PREVIOUSLY APPROVED ANSWERS to similar questions (adapt the substance to THIS job, never copy sentences verbatim):\n${ctx.similarApproved
           .slice(0, 2)
@@ -425,30 +192,145 @@ function buildLongPrompt(type: QuestionType, q: QuestionInput, ctx: AnswerContex
       : '',
     styleGuide(w.voice, { bannedPhrases: w.bannedPhrases, sample: w.sampleWriting }),
     previous && critique ? `PREVIOUS DRAFT (rejected): ${JSON.stringify(previous)}\nFix this: ${critique}` : critique ? `Fix this: ${critique}` : '',
-    'RULES: use ONLY the facts above. Never invent employers, tools, numbers, outcomes or team sizes. If the facts cannot answer the question, set "answer" to null and explain in "missing".',
+    LONG_RULES,
     'Return ONLY JSON: {"answer": string|null, "usedFacts": ["f1","f2"], "missing": string[]}',
   ]
     .filter(Boolean)
     .join('\n\n');
-  return { prompt, facts };
+}
+
+const LONG_SYSTEM = 'You write honest, specific job-application answers in the candidate\'s voice. Use only the facts provided.';
+
+const readDraft = (raw: { answer?: unknown; usedFacts?: unknown } | null | undefined): FirstDraft => ({
+  answer: typeof raw?.answer === 'string' && raw.answer.trim() ? autoClean(raw.answer) : null,
+  usedFacts: Array.isArray(raw?.usedFacts) ? raw.usedFacts.map(String).filter((id) => /^f\d+$/.test(id)) : [],
+});
+
+/**
+ * Drafts several long answers of one form in a single call, so the job and the facts are sent once and the answers
+ * do not tell the same story twice. Questions without a usable draft are simply absent from the result.
+ */
+export async function draftTogether(items: Array<{ id: string; q: QuestionInput; similar?: AnswerContext['similarApproved'] }>, ctx: AnswerContext): Promise<Map<string, FirstDraft>> {
+  const w = ctx.profile.preferences?.writing ?? {};
+  const types = items.map((i) => classifyQuestion(i.q));
+  const prompt = [
+    'Answer each application question below. Every answer stands on its own and uses a DIFFERENT main example where the facts allow it.',
+    `QUESTIONS:\n${items
+      .map(({ id, q, similar }, i) => {
+        const spec = fitLengthToFacts(lengthFor(types[i], q), ctx.bank);
+        return [
+          `(${id}) ${JSON.stringify(sanitizeUntrusted(q.label, 600).text)}`,
+          `   Type: ${types[i]}. ${TYPE_GUIDE[types[i]] ?? ''}`,
+          `   Length: ${spec.note} Hard limit ${spec.min}-${spec.max} words${q.maxLength ? `, at most ${q.maxLength} characters` : ''}.`,
+          similar?.length ? `   Approved earlier for a similar question (adapt, do not copy): ${JSON.stringify(similar[0].answer.slice(0, 700))}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      })
+      .join('\n')}`,
+    jobBlock(ctx),
+    ownWords(types, ctx),
+    askedPrivateFacts(items.map((i) => i.q.label).join(' '), ctx.profile),
+    candidateBlock(ctx, items.map((i) => i.q.label), 12),
+    styleGuide(w.voice, { bannedPhrases: w.bannedPhrases, sample: w.sampleWriting }),
+    LONG_RULES,
+    'Return ONLY JSON: {"answers": {"<question id>": {"answer": string|null, "usedFacts": ["f1"]}}}',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  const out = await ctx.provider.generateJson({
+    system: LONG_SYSTEM,
+    prompt,
+    ...TASK_CONFIG.longAnswer,
+    maxTokens: Math.min(4000, 300 + items.length * 500),
+  });
+  const parsed = parseJsonLoose<{ answers?: Record<string, { answer?: unknown; usedFacts?: unknown }> }>(out.data);
+  const drafts = new Map<string, FirstDraft>();
+  for (const { id } of items) {
+    const d = readDraft(parsed?.answers?.[id]);
+    if (d.answer) drafts.set(id, d);
+  }
+  return drafts;
+}
+
+// ---- reuse ------------------------------------------------------------------------------------------------------
+
+const CACHE_TTL_MS = 15 * 60_000;
+const CACHE_MAX = 300;
+const answerCache = new Map<string, { at: number; result: AnswerResult }>();
+
+/** The prompt holds the question, the job and every fact used, so a profile or job change is a new key by itself. */
+const cacheKey = (ctx: AnswerContext, prompt: string): string =>
+  createHash('sha256').update([ctx.profile.userId, ctx.profile.id, ctx.provider.providerName, ctx.provider.modelName, prompt].join('\u0000')).digest('hex');
+
+/** Drops every remembered answer (tests). */
+export const clearAnswerCache = (): void => answerCache.clear();
+
+function readCache(key: string): AnswerResult | null {
+  const hit = answerCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > CACHE_TTL_MS) {
+    answerCache.delete(key);
+    return null;
+  }
+  return hit.result;
+}
+
+function writeCache(key: string, result: AnswerResult): void {
+  if (answerCache.size >= CACHE_MAX) answerCache.delete(answerCache.keys().next().value as string);
+  answerCache.set(key, { at: Date.now(), result });
+}
+
+/**
+ * An approved answer to the same question can be used as it is: for the same company always, for another company only
+ * when the question is not about the company and the text does not name the old one.
+ */
+function approvedAsIs(type: QuestionType, q: QuestionInput, ctx: AnswerContext): string | null {
+  const company = ctx.job?.company?.trim().toLowerCase();
+  const asked = normalizeQuestion(q.label, ctx.job?.company);
+  for (const a of ctx.similarApproved ?? []) {
+    if (normalizeQuestion(a.question, a.companyName ?? ctx.job?.company) !== asked) continue;
+    if (q.maxLength && a.answer.length > q.maxLength) continue;
+    const old = a.companyName?.trim().toLowerCase();
+    if (company && old === company) return a.answer;
+    if (type === 'behavioral' || type === 'strengths' || type === 'technical') {
+      if (old && !a.answer.toLowerCase().includes(old)) return a.answer;
+    }
+  }
+  return null;
+}
+
+/** True when `answerQuestion` can answer without a model call (approved before, or drafted minutes ago). */
+export function hasReadyAnswer(q: QuestionInput, ctx: AnswerContext): boolean {
+  const type = classifyQuestion(q);
+  return Boolean(approvedAsIs(type, q, ctx) || (ctx.useCache && readCache(cacheKey(ctx, buildLongPrompt(type, q, ctx, lengthFor(type, q))))));
+}
+
+/** A "why us" answer that names neither the company nor anything from its job description fits every company. */
+function ignoresTheJob(type: QuestionType, draft: string, job?: JobContext): boolean {
+  if (type !== 'motivation' || (!job?.company && !job?.description)) return false;
+  const low = draft.toLowerCase();
+  if (job.company && low.includes(job.company.toLowerCase())) return false;
+  const said = new Set(tokenize(draft));
+  return tokenize(compactJd(job.description, 1500)).filter((t) => t.length > 4 && said.has(t)).length < 2;
 }
 
 /** Public entry: answer one question end to end. */
-export async function answerQuestion(q: QuestionInput, ctx: AnswerContext): Promise<AnswerResult> {
+export async function answerQuestion(q: QuestionInput, ctx: AnswerContext, firstDraft?: FirstDraft): Promise<AnswerResult> {
   const type = classifyQuestion(q);
   const base: AnswerResult = { answer: null, type, source: 'skipped', confidence: 'LOW', requiresUserInput: false, missingInformation: [], groundedFactIds: [] };
 
   if (type === 'file') return base;
 
-  const structured = resolveStructured(type, q, ctx.profile);
-  if (structured) {
-    return structured.answer
-      ? { ...base, answer: structured.answer, source: 'structured', confidence: 'HIGH' }
-      : { ...base, requiresUserInput: true, missingInformation: [structured.missing ?? q.label] };
+  if (!isLongType(type)) {
+    const known = resolveField(q, ctx.profile);
+    if (known.answer) return { ...base, answer: known.answer, source: 'structured', confidence: known.confidence ?? 'HIGH' };
+    return { ...base, requiresUserInput: true, missingInformation: [known.missing ?? q.label] };
   }
-  // Identity/contact and short numeric fields are handled by rule-based autofill; do not spend an LLM call.
-  if (type === 'identity' || type === 'numeric' || type === 'yes_no' || type === 'logistics') {
-    return { ...base, requiresUserInput: type !== 'identity', missingInformation: type === 'identity' ? [] : [q.label] };
+
+  const approved = approvedAsIs(type, q, ctx);
+  if (approved && checkGrounding(approved, ctx.bank, { allowNames: [ctx.job?.company, ctx.job?.title].filter(Boolean) as string[], contextText: ctx.job?.description }).ok) {
+    return { ...base, answer: approved, source: 'answer_bank', confidence: 'HIGH' };
   }
 
   if (type === 'cover_letter') {
@@ -476,7 +358,7 @@ export async function answerQuestion(q: QuestionInput, ctx: AnswerContext): Prom
     return { ...base, source: 'fallback', requiresUserInput: true, missingInformation: ['Could not write a fully grounded cover letter; generate one in Cover Letters and review it'] };
   }
 
-  const spec = lengthFor(type, q);
+  const spec = fitLengthToFacts(lengthFor(type, q), ctx.bank);
   const outlineFacts = rankFacts(ctx.bank, `${ctx.job?.title ?? ''} ${q.label}`, { limit: 3 });
   const outline = outlineFacts.map((f) => `${f.title}: ${f.text.slice(0, 140)}`);
 
@@ -484,31 +366,41 @@ export async function answerQuestion(q: QuestionInput, ctx: AnswerContext): Prom
     return { ...base, source: 'fallback', requiresUserInput: true, missingInformation: ['An AI key is needed to draft this answer'], outline };
   }
 
+  const key = ctx.useCache ? cacheKey(ctx, buildLongPrompt(type, q, ctx, spec)) : null;
+  const cached = key ? readCache(key) : null;
+  if (cached) return cached;
+
   const allowNames = [ctx.job?.company, ctx.job?.title].filter(Boolean) as string[];
   let usedFacts: string[] = [];
   let lastScore: number | undefined;
+  let tries = 0;
+
+  const own = [ctx.profile.preferences?.writing?.aboutMe, ctx.profile.preferences?.writing?.careerGoal, ...(ctx.similarApproved ?? []).map((a) => a.answer), q.label].filter(Boolean).join(' ');
+  const honest = (text: string) => removeInvented(text, ctx.bank, { contextText: ctx.job?.description, companyNames: ctx.job?.company ? [ctx.job.company] : [], ownWords: own });
 
   const loop = await runQualityLoop<string | null>({
     maxAttempts: 2,
     minScore: ctx.useJudge ? 7 : undefined,
     generate: async (critique, previous) => {
-      const { prompt } = buildLongPrompt(type, q, ctx, spec, critique, previous ?? undefined);
-      const cfg = spec.max <= 40 ? TASK_CONFIG.shortAnswer : TASK_CONFIG.longAnswer;
-      const out = await ctx.provider.generateJson({
-        system: 'You write honest, specific job-application answers in the candidate\'s voice. Use only the facts provided.',
-        prompt,
-        ...cfg,
-      });
-      const parsed = parseJsonLoose<{ answer?: unknown; usedFacts?: unknown }>(out.data);
-      usedFacts = Array.isArray(parsed.usedFacts) ? parsed.usedFacts.map(String).filter((id) => /^f\d+$/.test(id)) : [];
-      return typeof parsed.answer === 'string' && parsed.answer.trim() ? autoClean(parsed.answer) : null;
+      let draft = !critique && firstDraft ? firstDraft : null;
+      if (!draft) {
+        const cfg = spec.max <= 40 ? TASK_CONFIG.shortAnswer : TASK_CONFIG.longAnswer;
+        const out = await ctx.provider.generateJson({ system: LONG_SYSTEM, prompt: buildLongPrompt(type, q, ctx, spec, critique, previous ?? undefined), ...cfg });
+        draft = readDraft(parseJsonLoose<{ answer?: unknown; usedFacts?: unknown }>(out.data));
+      }
+      usedFacts = draft.usedFacts;
+      return draft.answer;
     },
-    evaluate: async (draft) => {
+    evaluate: async (raw) => {
+      // Cut invented details first; only ask again when too little is left.
+      const draft = raw == null ? null : honest(raw);
+      tries += 1;
       if (draft == null) return { hard: ['no answer produced'], soft: [], critique: 'Answer the question using the facts, or return null with what is missing.' };
       const hard: string[] = [];
       const soft: string[] = [];
       const wc = words(draft);
-      if (wc < spec.min) hard.push(`too short (${wc} words, need ${spec.min}-${spec.max})`);
+      // After one rewrite a short true answer is better than an empty field.
+      if (wc < spec.min) (tries >= 2 && wc >= Math.min(20, spec.min) ? soft : hard).push(`too short (${wc} words, need ${spec.min}-${spec.max})`);
       if (wc > spec.max * 1.15) hard.push(`too long (${wc} words, max ${spec.max})`);
       if (q.maxLength && draft.length > q.maxLength) hard.push(`over ${q.maxLength} characters`);
       if (/\[[A-Za-z][A-Za-z ]{1,30}\]/.test(draft)) hard.push('contains a [placeholder]');
@@ -517,15 +409,18 @@ export async function answerQuestion(q: QuestionInput, ctx: AnswerContext): Prom
       const style = checkStyle(draft, { bannedPhrases: ctx.profile.preferences?.writing?.bannedPhrases, recentMessages: ctx.recentAnswers, checkRhythm: wc > 60 });
       const styleNote = styleCritique(style);
       if (!style.ok) soft.push(styleNote);
+      const offTopic = ignoresTheJob(type, draft, ctx.job) ? `says nothing about ${ctx.job?.company || 'this job'}; name one specific thing from the job description` : '';
+      if (offTopic) soft.push(offTopic);
       let score: number | undefined;
       let judgeNote = '';
-      if (ctx.useJudge && hard.length === 0) {
+      // The judge is a second model call: only worth it when the free checks already found something to improve.
+      if (ctx.useJudge && hard.length === 0 && soft.length > 0) {
         const j = await judgeText(ctx.provider, { kind: 'answer', text: draft, jobContext: `${ctx.job?.title ?? ''} ${ctx.job?.company ?? ''} Question: ${q.label}` });
         score = j?.score;
         judgeNote = j?.critique ?? '';
         lastScore = score;
       }
-      const critique = [...hard.map((h) => `Problem: ${h}`), styleNote, judgeNote].filter(Boolean).join('. ');
+      const critique = [raw !== draft ? 'Problem: the draft stated steps, causes or results the facts do not; keep to the facts' : '', ...hard.map((h) => `Problem: ${h}`), styleNote, offTopic && `Problem: ${offTopic}`, judgeNote].filter(Boolean).join('. ');
       return { hard, soft, critique, score };
     },
   });
@@ -535,137 +430,22 @@ export async function answerQuestion(q: QuestionInput, ctx: AnswerContext): Prom
       ...base,
       source: 'fallback',
       requiresUserInput: true,
-      missingInformation: loop.trace.hardIssues.length ? ['Could not write a fully grounded answer; please review'] : ['No answer'],
+      missingInformation: loop.trace.hardIssues.includes('no answer produced')
+        ? ['Your profile and resume do not say enough to answer this; please answer it yourself']
+        : loop.trace.hardIssues.length ? ['Could not write a fully grounded answer; please review'] : ['No answer'],
       outline,
       quality: { attempts: loop.trace.attempts, passed: false, issues: loop.trace.hardIssues },
     };
   }
   const confidence: AnswerResult['confidence'] = loop.trace.softIssues.length ? 'MEDIUM' : (lastScore ?? 8) >= 8 ? 'HIGH' : 'MEDIUM';
-  return {
+  const result: AnswerResult = {
     ...base,
-    answer: loop.result,
+    answer: honest(loop.result),
     source: 'llm',
     confidence,
     groundedFactIds: usedFacts,
     quality: { attempts: loop.trace.attempts, passed: true, issues: loop.trace.softIssues, score: lastScore },
   };
-}
-
-function parseNoticeDays(raw: string): number | null {
-  const s = raw.trim().toLowerCase();
-  if (!s) return null;
-  if (/\b(immediate|immediately|now|asap|available\s+now|zero)\b/.test(s)) return 0;
-  const monthMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:months?|mos?)\b/);
-  if (monthMatch) return Number(monthMatch[1]) * 30;
-  const weekMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:weeks?|wks?)\b/);
-  if (weekMatch) return Number(weekMatch[1]) * 7;
-  const dayMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:days?|d\b)/);
-  if (dayMatch) return Number(dayMatch[1]);
-  return null;
-}
-
-function optionMatchesNumber(option: string, n: number, unitScale: 'raw' | 'days' = 'raw'): boolean {
-  const s = option.replace(/,/g, '').trim().toLowerCase();
-  if (!s) return false;
-  const scale = (v: number, ctx: string): number => {
-    if (unitScale !== 'days') return v;
-    if (/\b(months?|mos?)\b/.test(ctx)) return v * 30;
-    if (/\b(weeks?|wks?)\b/.test(ctx)) return v * 7;
-    return v;
-  };
-  // Range: "0-1", "0 to 1", "2–4 years", "15 - 30 days", "8.0 - 9.0"
-  const range = s.match(/(\d+(?:\.\d+)?)\s*(%|months?|mos?|weeks?|wks?|days?|years?|yrs?|lpa)?\s*(?:-|–|—|\bto\b)\s*(\d+(?:\.\d+)?)\s*(%|months?|mos?|weeks?|wks?|days?|years?|yrs?|lpa)?/i);
-  if (range) {
-    const rightUnit = range[4] || s;
-    const leftUnit = range[2] || rightUnit;
-    const lo = scale(Number(range[1]), leftUnit);
-    const hi = scale(Number(range[3]), rightUnit);
-    if (Number.isFinite(lo) && Number.isFinite(hi)) return n >= lo && n <= hi;
-  }
-  // Upper bound: "< 1", "<= 15 days", "less than 1 year", "below 6.0", "under 2", "15 days or less", "up to 15 days"
-  const upper = s.match(/(?:<=?|less\s+than|below|under|up\s*to)\s*(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?|%|lpa)?/i);
-  if (upper) {
-    const bound = scale(Number(upper[1]), upper[2] || s);
-    return /^<(?!=)|less\s+than|below|under/i.test(upper[0]) ? n < bound : n <= bound;
-  }
-  const orLess = s.match(/(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?)?\s*or\s*(?:less|fewer|under)/i);
-  if (orLess) return n <= scale(Number(orLess[1]), orLess[2] || s);
-
-  // Lower bound: "5+", ">= 7.5", "> 7", "above 7", "more than 3", "at least 2"
-  const lower = s.match(/(?:>=?|above|more\s+than|over|at\s+least)\s*(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?|%|lpa)?/i);
-  if (lower) {
-    const bound = scale(Number(lower[1]), lower[2] || s);
-    return /^>(?!=)|above|more\s+than|over/i.test(lower[0]) ? n > bound : n >= bound;
-  }
-  const plus = s.match(/(\d+(?:\.\d+)?)\s*(months?|mos?|weeks?|wks?|days?|years?|yrs?|%|lpa)?\s*(?:\+|and\s+above|or\s+more)/i);
-  if (plus) return n >= scale(Number(plus[1]), plus[2] || s);
-
-  // Exact single value with matching unit or percent (e.g. "92%" matches 92, "1 month" matches 30 days)
-  const exact = s.match(/^\s*(\d+(?:\.\d+)?)\s*(%|months?|mos?|weeks?|wks?|days?|years?|yrs?|lpa)?\s*$/i);
-  if (exact) {
-    const target = scale(Number(exact[1]), exact[2] || '');
-    return Math.abs(n - target) < 1e-6;
-  }
-  return false;
-}
-
-const DEGREE_EQUIV: Array<[RegExp, RegExp]> = [
-  [/^(b\.?\s*tech|b\.?\s*e\.?|bachelor of technology|bachelor of engineering)\b/i, /\b(b\.?\s*tech|b\.?\s*e\.?|bachelor of technology|bachelor of engineering)\b/i],
-  [/^(m\.?\s*tech|m\.?\s*e\.?|master of technology|master of engineering)\b/i, /\b(m\.?\s*tech|m\.?\s*e\.?|master of technology|master of engineering)\b/i],
-  [/^(mca|master of computer applications?)\b/i, /\b(mca|master of computer applications?)\b/i],
-  [/^(bca|bachelor of computer applications?)\b/i, /\b(bca|bachelor of computer applications?)\b/i],
-  [/^(b\.?\s*sc|bachelor of science)\b/i, /\b(b\.?\s*sc|bachelor of science)\b/i],
-  [/^(m\.?\s*sc|master of science)\b/i, /\b(m\.?\s*sc|master of science)\b/i],
-  [/^(mba|master of business administration)\b/i, /\b(mba|master of business administration)\b/i],
-];
-
-/** Validates a value chosen for a field with options: exact, case-insensitive, or safe numeric/notice/fresher/degree equivalence; else null. */
-export function validateOption(value: string | null | undefined, options?: string[]): string | null {
-  if (value == null || value === '') return null;
-  if (!options?.length) return value;
-  const exact = options.find((o) => o === value);
-  if (exact) return exact;
-  const norm = String(value).trim().toLowerCase();
-  const ci = options.find((o) => o.trim().toLowerCase() === norm);
-  if (ci) return ci;
-
-  // Notice period equivalence ("Immediate", "0 days", "30 days" <-> "1 month" / "15-30 days" / "0-15 days").
-  const noticeDays = parseNoticeDays(norm);
-  const looksLikeNoticeList = options.some((o) => /\b(immediate|immediately|day|days|week|weeks|month|months|serving)\b/i.test(o));
-  if (noticeDays != null && looksLikeNoticeList) {
-    if (noticeDays === 0) {
-      const imm = options.find((o) => /\b(immediate|immediately|available\s+now|zero\s+days?|0\s*days?)\b/i.test(o));
-      if (imm) return imm;
-    }
-    const dayHit = options.find((o) => optionMatchesNumber(o, noticeDays, 'days'));
-    if (dayHit) return dayHit;
-  }
-
-  // Degree equivalence ("B.Tech" <-> "B.Tech / B.E." / "Bachelor of Technology").
-  for (const [valRe, optRe] of DEGREE_EQUIV) {
-    if (valRe.test(norm)) {
-      const degHit = options.find((o) => optRe.test(o));
-      if (degHit) return degHit;
-    }
-  }
-
-  // Plain numeric or "<n> years" / "<n> LPA" matching against bands ("0" -> "Fresher" / "0-1 years", "8.5" -> "7.5 - 9.0", "92" -> "90%+").
-  const isFresherWord = /\b(fresher|entry[- ]level|no\s+experience)\b/i.test(norm);
-  const numMatch = isFresherWord ? ['0', '0'] : norm.match(/^(\d+(?:\.\d+)?)(?:\s*(?:years?|yrs?|%|lpa|lakhs?|lacs?))?$/i);
-  if (numMatch) {
-    const n = Number(numMatch[1]);
-    if (Number.isFinite(n)) {
-      const looksLikeExpList = options.some((o) => /\b(fresher|entry[- ]level|year|years|yr|yrs|exp|experience)\b/i.test(o));
-      if (n === 0 && (looksLikeExpList || isFresherWord)) {
-        const fresh = options.find((o) => /\b(fresher|entry[- ]level|no\s+experience|less\s+than\s*1|under\s*1|<\s*1)\b/i.test(o));
-        if (fresh) return fresh;
-      }
-      if (!looksLikeNoticeList) {
-        const rangeHit = options.find((o) => optionMatchesNumber(o, n, 'raw'));
-        if (rangeHit) return rangeHit;
-      }
-    }
-  }
-
-  return null;
+  if (key) writeCache(key, result);
+  return result;
 }

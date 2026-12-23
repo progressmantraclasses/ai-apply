@@ -1,22 +1,27 @@
 /**
- * Form-fill v2: field classifier -> structured answers -> one compact LLM call for the remaining short fields
- * -> long-form fields through the Answer Engine. Every value is validated before it leaves the API.
+ * Form-fill v2. Saved data answers everything it can first (no model, a few ms). What is left goes to the model in as
+ * few calls as sensible: short fields in one compact call per batch, long questions drafted together, all in parallel
+ * under one cap. Every value is validated before it leaves the API.
  */
 import { countInternships } from '@applypilot/ats-adapters';
 import type { FormField } from '@applypilot/shared-types';
 import { sanitizeUntrusted, wrapUntrusted } from '../../common/ai-guard';
+import type { AIProvider } from '../ai-provider';
 import {
   type AnswerContext,
   type AnswerResult,
+  type FirstDraft,
   type QuestionType,
   answerQuestion,
-  classifyQuestion,
+  candidateBlock,
+  draftTogether,
+  hasReadyAnswer,
   isLongType,
-  resolveStructured,
+  resolveFields,
   validateOption,
 } from './answer-engine';
-import { rankFacts, renderFacts, renderIdentity } from './fact-bank';
 import { checkGrounding } from './grounding';
+import { compactJd } from './jd-brief';
 import { TASK_CONFIG, parseJsonLoose } from './pipeline';
 
 export interface FormFillResult {
@@ -24,137 +29,189 @@ export interface FormFillResult {
   missingFields: string[];
   /** Per field: how it was answered, for the UI and telemetry. */
   details: Record<string, { type: QuestionType; source: AnswerResult['source'] | 'llm-map'; confidence: AnswerResult['confidence'] }>;
-  /** Long answers that need a human look. */
+  /** Answers that need a human look. */
   needsReview: string[];
+  /** Every field left empty (required or not) and why. */
+  unanswered: Array<{ id: string; label: string; reason: string }>;
+  /** Only with `fastOnly`: fields a second, normal call should send for AI answers. */
+  pendingFieldIds: string[];
   usedLlm: boolean;
 }
 
-const MAX_LONG_PER_CALL = 12;
-const LONG_CONCURRENCY = 4;
+export type FormFillContext = AnswerContext & {
+  screenText?: string;
+  /** Approved answers close to this question, best first. */
+  findApproved?: (question: string, type: QuestionType) => AnswerContext['similarApproved'];
+};
+
+const MAX_LONG_PER_CALL = 24;
+const LLM_CONCURRENCY = 4;
 const BATCH = 25;
 
-const fieldQ = (f: FormField) => ({
-  label: f.label,
-  fieldType: f.type,
-  options: f.options,
-  maxLength: (f as FormField & { maxLength?: number }).maxLength,
-});
+interface Pending {
+  f: FormField;
+  type: QuestionType;
+  /** The value we know when no option says exactly that. */
+  known?: string;
+}
 
-export async function mapFormFields(
-  fields: FormField[],
-  ctx: AnswerContext & { screenText?: string; resumeText?: string | null },
-): Promise<FormFillResult> {
-  const out: FormFillResult = { mappedValues: {}, missingFields: [], details: {}, needsReview: [], usedLlm: false };
-  const shortFields: Array<{ f: FormField; type: QuestionType }> = [];
-  const longFields: Array<{ f: FormField; type: QuestionType }> = [];
+const fieldQ = (f: FormField) => ({ label: f.label, fieldType: f.type, options: f.options, maxLength: f.maxLength, placeholder: f.placeholder });
 
+/** Same provider, but at most `max` model calls at a time across every part of the form. */
+function withCallLimit(provider: AIProvider, max: number): AIProvider {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const limited = Object.create(provider) as AIProvider;
+  limited.generateJson = async (params) => {
+    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    else active++;
+    try {
+      return await provider.generateJson(params);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+  return limited;
+}
+
+const chunk = <T>(items: T[], size: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+};
+
+function buildShortPrompt(batch: Pending[], ctx: FormFillContext): string {
+  return [
+    'Fill each form field using ONLY the verified data below. Return JSON {"values": {"<fieldId>": string|null}, "evidence": {"<fieldId>": "<fact id>"}}.',
+    'Rules: for fields with options, return ONE option exactly as written. If a field has "known", that is the true value: pick the option closest to it. Text fields: at most one short sentence. Unknown or not in the data: null (never guess, never invent numbers, names or dates).',
+    'For Yes/No fields answer "Yes" only when one fact proves it and give that fact id in "evidence"; otherwise null. A missing skill is null, not "No".',
+    'Do not include salary, notice period or demographic data.',
+    `Fields: ${JSON.stringify(
+      batch.map(({ f, known }) => ({
+        id: f.id,
+        label: sanitizeUntrusted(f.label, 200).text,
+        type: f.type,
+        options: f.options?.slice(0, 80),
+        maxLength: f.maxLength,
+        known,
+      })),
+    )}`,
+    `DerivedMetrics: ${JSON.stringify({ totalExperienceYears: ctx.profile.experienceYears ?? null, verifiedInternshipCount: countInternships(ctx.profile, ctx.resumeText) })}`,
+    candidateBlock(ctx, batch.map(({ f }) => f.label), 12),
+    ctx.job?.title ? `Role applied for: ${[ctx.job.title, ctx.job.company].filter(Boolean).join(' at ')}` : '',
+    wrapUntrusted('job_description', compactJd(ctx.job?.description, 1200), 1300),
+    ctx.screenText ? wrapUntrusted('page_text', ctx.screenText, 1000) : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function mapFormFields(fields: FormField[], input: FormFillContext, opts: { fastOnly?: boolean } = {}): Promise<FormFillResult> {
+  const out: FormFillResult = { mappedValues: {}, missingFields: [], details: {}, needsReview: [], unanswered: [], pendingFieldIds: [], usedLlm: false };
+  const leaveEmpty = (f: FormField, reason: string) => {
+    out.unanswered.push({ id: f.id, label: f.label, reason });
+    if (f.required) out.missingFields.push(f.label);
+  };
+
+  // ---- 1. everything saved data can answer --------------------------------------------------------------------
+  const resolved = resolveFields(fields, input.profile);
+  const shortFields: Pending[] = [];
+  const longFields: Pending[] = [];
   for (const f of fields) {
-    const q = fieldQ(f);
-    const type = classifyQuestion(q);
-    if (type === 'file') continue;
-    const s = resolveStructured(type, q, ctx.profile);
-    if (s) {
-      const v = validateOption(s.answer, f.options);
-      if (v) {
-        out.mappedValues[f.id] = v;
-        out.details[f.id] = { type, source: 'structured', confidence: 'HIGH' };
-      } else if (f.required) out.missingFields.push(f.label);
-      continue;
+    const r = resolved.get(f.id)!;
+    if (r.type === 'file') continue;
+    if (r.answer) {
+      out.mappedValues[f.id] = r.answer;
+      out.details[f.id] = { type: r.type, source: 'structured', confidence: r.confidence ?? 'HIGH' };
+      if (r.confidence === 'MEDIUM') out.needsReview.push(f.label);
+    } else if (r.needsAi) (isLongType(r.type) ? longFields : shortFields).push({ f, type: r.type, known: r.known });
+    else leaveEmpty(f, r.missing ?? 'not in your profile');
+  }
+  const finish = () => {
+    out.missingFields = [...new Set(out.missingFields)];
+    out.needsReview = [...new Set(out.needsReview)];
+    return out;
+  };
+
+  const canUseLlm = input.provider.isConfigured() && input.provider.providerName !== 'mock';
+  if (opts.fastOnly) {
+    for (const { f } of [...shortFields, ...longFields]) {
+      if (canUseLlm) out.pendingFieldIds.push(f.id);
+      else leaveEmpty(f, 'needs an AI key');
     }
-    if (isLongType(type)) longFields.push({ f, type });
-    else shortFields.push({ f, type });
+    return finish();
   }
 
-  const canUseLlm = ctx.provider.isConfigured() && ctx.provider.providerName !== 'mock';
+  const ctx: FormFillContext = { ...input, provider: withCallLimit(input.provider, LLM_CONCURRENCY), useCache: true };
 
-  // ---- short fields: one compact, fact-based call per batch ------------------------------------------------
-  if (canUseLlm && shortFields.length) {
-    const target = [ctx.job?.title, ctx.job?.company, ctx.job?.description?.slice(0, 1200)].filter(Boolean).join(' ');
-    const facts = rankFacts(ctx.bank, target || 'engineer', { limit: 10 });
-    const eduFacts = ctx.bank.facts.filter((f) => f.type === 'education').slice(0, 3);
-    const derived = {
-      totalExperienceYears: ctx.profile.experienceYears ?? null,
-      verifiedInternshipCount: countInternships(ctx.profile, ctx.resumeText),
-    };
-    for (let i = 0; i < shortFields.length; i += BATCH) {
-      const batch = shortFields.slice(i, i + BATCH);
-      const prompt = [
-        'Fill each form field using ONLY the verified data below. Return JSON {"values": {"<fieldId>": string|null}, "missing": ["<fieldId>"]}.',
-        'Rules: for fields with options, return ONE option exactly as written. Text fields: at most one short sentence. Unknown or not in the data: null (never guess, never invent numbers, names or dates).',
-        'Do not include salary, notice period or demographic data unless the field asks for it.',
-        `Fields: ${JSON.stringify(batch.map(({ f }) => ({ id: f.id, label: sanitizeUntrusted(f.label, 200).text, type: f.type, options: f.options?.slice(0, 80), required: f.required })))}`,
-        `DerivedMetrics: ${JSON.stringify(derived)}`,
-        'CANDIDATE:',
-        renderIdentity(ctx.bank, ctx.profile),
-        'FACTS:',
-        renderFacts([...eduFacts, ...facts]),
-        ctx.job?.title ? `Role applied for: ${[ctx.job.title, ctx.job.company].filter(Boolean).join(' at ')}` : '',
-        ctx.screenText ? wrapUntrusted('page_text', ctx.screenText, 1500) : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      try {
-        const res = await ctx.provider.generateJson({
-          system: 'You are a careful form-filling assistant. Truth over completeness.',
-          prompt,
-          ...TASK_CONFIG.map,
-        });
-        out.usedLlm = true;
-        const parsed = parseJsonLoose<{ values?: Record<string, unknown> }>(res.data);
-        for (const { f, type } of batch) {
-          const raw = parsed.values?.[f.id];
-          const val = typeof raw === 'string' ? raw.trim() : null;
-          const checked = validateOption(val, f.options);
-          if (!checked) {
-            if (f.required) out.missingFields.push(f.label);
-            continue;
-          }
-          // Free-text values are checked against the facts as well (numbers, skills, employers).
-          if (!f.options?.length) {
-            const g = checkGrounding(checked, ctx.bank, { allowNames: [ctx.job?.company ?? '', ctx.job?.title ?? ''], contextText: ctx.job?.description });
-            if (!g.ok) {
-              if (f.required) out.missingFields.push(f.label);
-              continue;
-            }
-          }
-          const cap = (f as FormField & { maxLength?: number }).maxLength;
-          const maxLen = cap && cap > 0 ? Math.min(cap, 500) : 500;
-          out.mappedValues[f.id] = checked.slice(0, maxLen);
-          out.details[f.id] = { type, source: 'llm-map', confidence: 'MEDIUM' };
-        }
-      } catch {
-        // Provider failure: leave these to the rule-based autofill; they are reported as missing if required.
-        for (const { f } of batch) if (f.required) out.missingFields.push(f.label);
+  // ---- 2. short fields: one compact, fact-based call per batch ---------------------------------------------------
+  const runShort = async (batch: Pending[]) => {
+    let values: Record<string, unknown> = {};
+    let evidence: Record<string, unknown> = {};
+    try {
+      const res = await ctx.provider.generateJson({ system: 'You are a careful form-filling assistant. Truth over completeness.', prompt: buildShortPrompt(batch, ctx), ...TASK_CONFIG.map });
+      const parsed = parseJsonLoose<{ values?: Record<string, unknown>; evidence?: Record<string, unknown> }>(res.data);
+      values = parsed?.values ?? {};
+      evidence = parsed?.evidence ?? {};
+      out.usedLlm = true;
+    } catch {
+      for (const { f } of batch) leaveEmpty(f, 'AI is not available right now');
+      return;
+    }
+    for (const { f, type } of batch) {
+      const raw = values[f.id];
+      let value = validateOption(typeof raw === 'string' ? raw.trim() : null, f.options);
+      if (value && type === 'yes_no') {
+        const proof = ctx.bank.facts.some((x) => x.id === evidence[f.id]);
+        if (!/^\s*(yes|y|true)\b/i.test(value) || !proof) value = null;
+      } else if (value && !f.options?.length) {
+        // Free-text values are checked against the facts as well (numbers, skills, employers).
+        const g = checkGrounding(value, ctx.bank, { allowNames: [ctx.job?.company ?? '', ctx.job?.title ?? ''], contextText: ctx.job?.description });
+        if (!g.ok) value = null;
       }
+      if (!value) {
+        leaveEmpty(f, 'not in your profile or resume');
+        continue;
+      }
+      const cap = f.maxLength && f.maxLength > 0 ? Math.min(f.maxLength, 500) : 500;
+      out.mappedValues[f.id] = f.options?.length ? value : value.slice(0, cap);
+      out.details[f.id] = { type, source: 'llm-map', confidence: 'MEDIUM' };
+      if (f.options?.length) out.needsReview.push(f.label);
     }
-  }
+  };
 
-  // ---- long-form fields: Answer Engine, bounded concurrency ----------------------------------------------------
-  const longBatch = longFields.slice(0, MAX_LONG_PER_CALL);
-  for (const { f } of longFields.slice(MAX_LONG_PER_CALL)) if (f.required) out.missingFields.push(f.label);
-  const results: Array<{ f: FormField; r: AnswerResult | null }> = [];
-  for (let i = 0; i < longBatch.length; i += LONG_CONCURRENCY) {
-    const chunk = longBatch.slice(i, i + LONG_CONCURRENCY);
-    const chunkRes = await Promise.all(
-      chunk.map(async ({ f }) => {
-        try {
-          return { f, r: await answerQuestion(fieldQ(f), ctx) };
-        } catch {
-          return { f, r: null };
-        }
+  // ---- 3. long questions: drafted together when there are many, each checked (and repaired) on its own --------------
+  const runLong = async (group: Pending[]) => {
+    const items = group.map((p) => ({ ...p, id: p.f.id, q: fieldQ(p.f), similar: ctx.findApproved?.(p.f.label, p.type) ?? ctx.similarApproved }));
+    const together = items.filter((i) => i.type !== 'cover_letter' && !hasReadyAnswer(i.q, { ...ctx, similarApproved: i.similar }));
+    let drafts = new Map<string, FirstDraft>();
+    if (together.length > 1) drafts = await draftTogether(together, ctx).catch(() => new Map<string, FirstDraft>());
+    await Promise.all(
+      items.map(async ({ f, q, id, similar }) => {
+        const r = await answerQuestion(q, { ...ctx, similarApproved: similar }, drafts.get(id)).catch(() => null);
+        if (r?.source === 'llm') out.usedLlm = true;
+        if (!r?.answer) return leaveEmpty(f, r?.missingInformation[0] ?? 'AI is not available right now');
+        out.mappedValues[f.id] = r.answer;
+        out.details[f.id] = { type: r.type, source: r.source, confidence: r.confidence };
+        if (r.confidence !== 'HIGH') out.needsReview.push(f.label);
       }),
     );
-    results.push(...chunkRes);
-  }
-  for (const { f, r } of results) {
-    if (r?.answer) {
-      out.mappedValues[f.id] = r.answer;
-      out.details[f.id] = { type: r.type, source: r.source, confidence: r.confidence };
-      if (r.confidence !== 'HIGH') out.needsReview.push(f.label);
-      out.usedLlm = true;
-    } else if (f.required) out.missingFields.push(f.label);
+  };
+
+  if (!canUseLlm) {
+    for (const { f } of shortFields) leaveEmpty(f, 'needs an AI key');
+    await runLong(longFields); // approved answers are still reused; nothing else is written
+    return finish();
   }
 
-  out.missingFields = [...new Set(out.missingFields)];
-  return out;
+  const now = longFields.slice(0, MAX_LONG_PER_CALL);
+  for (const { f } of longFields.slice(MAX_LONG_PER_CALL)) leaveEmpty(f, 'too many long questions on one page');
+  const letters = now.filter((p) => p.type === 'cover_letter');
+  const questions = now.filter((p) => p.type !== 'cover_letter');
+  // Up to four questions run as separate parallel calls (fastest); more are spread over four calls.
+  const perCall = Math.max(1, Math.ceil(questions.length / LLM_CONCURRENCY));
+  await Promise.all([...chunk(shortFields, BATCH).map(runShort), ...chunk(questions, perCall).map(runLong), ...letters.map((p) => runLong([p]))]);
+  return finish();
 }

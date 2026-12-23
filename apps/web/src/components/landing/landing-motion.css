@@ -1182,208 +1182,92 @@
   }
 }
 
-/* ---------- features: one full stop each ---------- */
-.lp-reel-head {
-  padding-top: clamp(72px, 9vw, 112px);
-  padding-bottom: 24px;
-}
-.lp-reel {
-  --step: 80vh;
+/* ---------- slow scroll: same content, pinned while it moves (see slow-scroll.tsx) ---------- */
+.lp-slow {
   position: relative;
-  height: calc(var(--shots) * var(--step) + 100vh);
 }
-/* link targets: the middle of the first feature of each group */
-.lp .lp-reel-mark {
+.lp .lp-slow-mark {
   position: absolute;
-  top: calc((var(--i) + 0.4) * var(--step));
-  scroll-margin-top: 0;
-}
-.lp-reel-pin {
-  position: sticky;
   top: 0;
-  height: 100vh;
-  height: 100svh;
-  padding-top: 64px;
+  scroll-margin-top: 64px;
+}
+.lp-slow[data-slow] > .lp-slow-pin {
+  position: sticky;
+  top: 64px;
+  height: calc(100vh - 64px);
+  height: calc(100svh - 64px);
   overflow: hidden;
+  overflow: clip;
 }
-.lp-reel-in {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  padding-top: 18px;
-  padding-bottom: 18px;
-}
-.lp-reel-rail {
-  display: flex;
-  gap: 8px;
-}
-.lp-reel-rail a {
+.lp-slow[data-slow] > .lp-slow-pin > .lp-slow-in {
   position: relative;
-  flex: 1 1 0;
-  min-height: 44px;
-  padding: 12px 0 6px;
-  color: var(--lp-faint);
-  font-size: 15px;
-  font-weight: 600;
-  transition: color 0.2s;
+  display: flow-root;
+  will-change: transform;
 }
-.lp-reel-rail a:hover,
-.lp-reel-rail a[aria-current] {
-  color: var(--lp-ink);
+.lp-slow[data-slow] .lp-fg-head {
+  position: static;
 }
-.lp-reel-rail a[data-group]::before,
-.lp-reel-rail a[data-group]::after {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 4px;
-  border-radius: 4px;
-  background: var(--lp-line);
-}
-.lp-reel-rail a[data-group]::after {
-  background: var(--lp-go);
-  transform: scaleX(var(--fill, 0));
-  transform-origin: left;
-  transition: transform 0.8s cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-.lp-reel-rail .lp-reel-skip {
-  flex: none;
-  padding-left: 8px;
-  text-decoration: underline;
-  text-underline-offset: 4px;
-}
-.lp-shots {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-}
-.lp-shot {
+
+/* ---------- features ---------- */
+.lp-features [data-play] {
   --slow: 1.9;
-  position: absolute;
-  inset: 0;
+}
+.lp-fg {
   display: grid;
-  align-content: center;
-  gap: clamp(16px, 3.4svh, 36px);
+  gap: 24px;
+  padding-top: 56px;
 }
-.lp-shot:not([data-state='on']) {
-  pointer-events: none;
-}
-/* the next card rides up over the last one, which sinks back and fades */
-.lp-shot-art {
-  min-width: 0;
-  transition: transform 0.95s cubic-bezier(0.22, 0.8, 0.2, 1), opacity 0.6s ease;
-}
-.lp-shot-art .lp-gl {
-  width: min(100%, 72svh);
-  padding: 5% 6%;
-  border-radius: 24px;
-}
-.lp-shot[data-state='next'] .lp-shot-art {
-  opacity: 0;
-  transform: translateY(70svh);
-}
-.lp-shot[data-state='past'] .lp-shot-art {
-  opacity: 0;
-  transform: translateY(-5svh) scale(0.88);
-}
-.lp-shot-copy {
-  transition: transform 0.7s cubic-bezier(0.22, 0.8, 0.2, 1) 0.25s, opacity 0.5s ease 0.25s;
-}
-.lp-shot[data-state='next'] .lp-shot-copy,
-.lp-shot[data-state='past'] .lp-shot-copy {
-  opacity: 0;
-  transition-duration: 0.25s;
-  transition-delay: 0s;
-}
-.lp-shot[data-state='next'] .lp-shot-copy {
-  transform: translateY(36px);
-}
-.lp-shot[data-state='past'] .lp-shot-copy {
-  transform: translateY(-24px);
-}
-.lp-shot-copy h3 {
-  max-width: 13ch;
-  font-size: clamp(34px, min(6vw, 10svh), 80px);
+.lp-fg-head h3 {
+  font-size: clamp(28px, 3.4vw, 40px);
   font-weight: 700;
-  line-height: 1;
-  text-wrap: balance;
+  line-height: 1.05;
 }
-.lp-shot-copy p {
-  margin-top: clamp(8px, 1.8svh, 20px);
-  max-width: 36ch;
+.lp-fg-head p {
+  margin-top: 8px;
   color: var(--lp-muted);
-  font-size: clamp(16px, 1.6vw, 21px);
-  line-height: 1.45;
 }
-.lp-shot-copy small {
-  display: block;
-  margin-top: clamp(8px, 1.8svh, 20px);
-  color: var(--lp-faint);
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
+.lp-fg ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px 14px;
 }
-@media (max-width: 859px) {
-  .lp-shot-copy {
-    min-height: 11.5em;
-  }
+.lp-fg h4 {
+  margin: 14px 0 0;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
 }
-@media (min-width: 860px) {
-  .lp-shot {
-    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-    align-items: center;
-    gap: clamp(32px, 5vw, 72px);
-  }
-  .lp-shot-art .lp-gl {
-    width: min(100%, 112svh);
-  }
+.lp-fg li p {
+  margin-top: 5px;
+  color: var(--lp-muted);
+  font-size: 15px;
+  line-height: 1.5;
 }
-/* very short screens and reduced motion: a plain grid */
-@media (max-height: 480px), (prefers-reduced-motion: reduce) {
-  .lp-reel,
-  .lp-reel-in {
-    height: auto;
-  }
-  .lp .lp-reel-mark {
-    top: 0;
-  }
-  .lp-reel-pin {
-    position: static;
-    height: auto;
-    padding: 24px 0 0;
-  }
-  .lp-reel-rail {
-    display: none;
-  }
-  .lp-shots {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+@media (min-width: 720px) {
+  .lp-fg ul {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 36px 24px;
   }
-  .lp-reel .lp-shot {
-    position: static;
-    display: block;
-    pointer-events: auto;
+  .lp-fg ul.is-four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    column-gap: 18px;
   }
-  .lp-reel .lp-shot :is(.lp-shot-art, .lp-shot-copy) {
-    opacity: 1;
-    transform: none;
-    transition: none;
+}
+@media (min-width: 1040px) {
+  .lp-fg {
+    grid-template-columns: 210px minmax(0, 1fr);
+    gap: 48px;
+    padding-top: 80px;
   }
-  .lp-reel .lp-shot-art .lp-gl {
-    width: 100%;
-  }
-  .lp-reel .lp-shot-copy {
-    min-height: 0;
-    margin-top: 16px;
-  }
-  .lp-reel .lp-shot-copy h3 {
-    font-size: 24px;
+  .lp-fg-head {
+    position: sticky;
+    top: 104px;
+    align-self: start;
   }
 }
 .lp-hiring {
-  padding-top: 24px;
-  padding-bottom: 72px;
-  scroll-margin-top: 80px;
+  margin-top: 72px !important;
   color: var(--lp-muted);
 }
 .lp-hiring strong {

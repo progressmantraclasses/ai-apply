@@ -157,7 +157,7 @@ export function HeroDemo() {
   const pct = (filled / FIELDS.length) * 100;
 
   return (
-    <figure className="lp-stage" ref={root}>
+    <figure className="lp-stage" ref={root} data-stop="">
       <p className="lp-sr">
         Sample: name, email, experience, visa answer, a tailored resume and a written answer move from a saved profile into a job application form. The person then presses submit.
       </p>

@@ -353,7 +353,7 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              <strong>Daily tailored resume limit reached ({quota.dailyLimit ?? 1} a day).</strong> {limitAdvice(quota.planCode)} You can still use your normal resume.
+              <strong>Daily tailored resume limit reached ({quota.dailyLimit ?? 1} a day).</strong> {limitAdvice(quota.planCode, quota.hasCustomKey)} You can still use your normal resume.
             </span>
           </div>
           <Link href="/pricing">

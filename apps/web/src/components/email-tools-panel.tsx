@@ -302,7 +302,9 @@ export function EmailToolsPanel() {
             <p className="text-xs text-muted-foreground">
               {quota?.isUnlimited
                 ? `Unlimited checks (${quota.usedToday} used today)`
-                : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 10} used today · domain search counts as 3`}
+                : quota?.dailyLimit === 0
+                  ? 'Not included in the Free plan'
+                  : `${quota?.usedToday ?? 0} / ${quota?.dailyLimit ?? 0} used today · domain search counts as 3`}
             </p>
           </div>
         </div>
@@ -322,7 +324,13 @@ export function EmailToolsPanel() {
           <div className="flex items-center gap-2.5">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
             <span>
-              <strong>Daily email-check limit reached.</strong> {limitAdvice(quota.planCode)}
+              {quota.dailyLimit === 0 ? (
+                <strong>Email checks are part of the paid plans.</strong>
+              ) : (
+                <>
+                  <strong>Daily email-check limit reached.</strong> {limitAdvice(quota.planCode, quota.hasCustomKey)}
+                </>
+              )}
             </span>
           </div>
           <Link href="/pricing">

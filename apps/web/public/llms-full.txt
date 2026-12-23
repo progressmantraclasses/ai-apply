@@ -35,7 +35,7 @@ ApplyJobs computes transparent match scores using explicit weights:
 - 5% Pay
 
 ## Free Apply Jobs & Pricing Details (Indian Rupees, INR)
-- **Free Daily (₹0)**: Access to core workflow features, Chrome autofill, and auto-apply queue with 5 autofills (unlimited with your own AI key), and per day 1 tailored resume, 5 AI emails, 5 LinkedIn messages and 10 email checks.
+- **Free Daily (₹0)**: Access to core workflow features, Chrome autofill, and auto-apply queue with 5 autofills (unlimited with your own AI key), and per day 1 tailored resume, 2 AI emails and 2 LinkedIn messages. Email checks are part of the paid plans.
 - **Starter (Student-Friendly Tier)**: ₹49/month, ₹129 for 3-month pass (90 days), ₹490/year. Per day: 49 autofills, 5 tailored resumes, 29 AI emails, 29 LinkedIn messages, 29 email checks.
-- **Pro (Most Popular)**: ₹199/month, ₹499 for 3-month pass, ₹1,990/year. 30 tailored resumes a day with unlimited rewrites; autofills, AI emails, LinkedIn messages and email checks are unlimited.
-- **Max**: ₹299/month, ₹749 for 3-month pass, ₹2,990/year. Everything unlimited with your own AI key. With ApplyJobs AI, per day: 29 autofills, 10 tailored resumes, 10 AI emails, 10 LinkedIn messages, 10 email checks.
+- **Pro (Most Popular)**: ₹199/month, ₹499 for 3-month pass, ₹1,990/year. Runs on your own AI key (Starter limits until you add one). 30 tailored resumes a day with unlimited rewrites; autofills, AI emails, LinkedIn messages and email checks are unlimited.
+- **Max**: ₹299/month, ₹749 for 3-month pass, ₹2,990/year. No AI key needed. With ApplyJobs AI, per day: 29 autofills, 10 tailored resumes, 10 AI emails, 10 LinkedIn messages, 10 email checks. Everything is unlimited if you add your own AI key.

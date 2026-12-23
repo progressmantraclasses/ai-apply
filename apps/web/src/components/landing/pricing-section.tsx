@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { PRICING_CATALOG, planLimits } from '@applypilot/config';
 import type { BillingCycle, PlanCode, PricingTierDto, SubscriptionDto } from '@applypilot/shared-types';
@@ -18,7 +18,7 @@ const inr = (n: number) => `₹${n.toLocaleString('en-IN')}`;
 
 /** What the plan allows, read from the same table the API enforces. */
 function Limits({ plan }: { plan: PlanCode }) {
-  const l = planLimits(plan);
+  const l = planLimits(plan, plan === 'PRO');
   const rows: Array<[string, number | null, string]> = [
     ['Autofills', l.autofills, l.autofillPeriod === 'day' ? 'a day' : 'in total'],
     ['Tailored resumes', l.tailoredResumesPerDay, 'a day'],
@@ -28,16 +28,14 @@ function Limits({ plan }: { plan: PlanCode }) {
   ];
   return (
     <dl className="lp-plan-limits">
-      {plan === 'MAX' && (
-        <div>
-          <dt>With your key</dt>
-          <dd className="is-free">Unlimited</dd>
-        </div>
-      )}
+      <div>
+        <dt>Your own AI key</dt>
+        <dd>{plan === 'PRO' ? 'Needed' : 'Not needed'}</dd>
+      </div>
       {rows.map(([name, limit, unit]) => (
         <div key={name}>
           <dt>{name}</dt>
-          <dd className={limit === null ? 'is-free' : undefined}>{limit === null ? 'Unlimited' : `${limit} ${unit}`}</dd>
+          <dd className={limit === null ? 'is-free' : undefined}>{limit === null ? 'Unlimited' : limit === 0 ? 'Not included' : `${limit} ${unit}`}</dd>
         </div>
       ))}
     </dl>
@@ -63,6 +61,17 @@ export function PricingShowcase({
   onSelectPlan,
 }: PricingShowcaseProps) {
   const [cycle, setCycle] = useState<Cycle>('MONTHLY');
+  const grid = useRef<HTMLDivElement>(null);
+
+  // Touch screens have no hover, so there the card in the middle of the screen grows while scrolling.
+  useEffect(() => {
+    if (loading || !grid.current || !window.matchMedia('(hover: none)').matches) return;
+    const io = new IntersectionObserver((entries) => entries.forEach((e) => e.target.classList.toggle('is-near', e.isIntersecting)), {
+      rootMargin: '-50% 0px -50% 0px',
+    });
+    grid.current.querySelectorAll('.lp-plan').forEach((c) => io.observe(c));
+    return () => io.disconnect();
+  }, [loading, plans]);
   const catalog = plans && plans.length > 0 ? plans : PRICING_CATALOG;
   const currentCycle = CYCLES.find((c) => c.id === cycle) ?? CYCLES[0];
 
@@ -107,7 +116,7 @@ export function PricingShowcase({
           ))}
         </div>
       ) : (
-        <div className="lp-plans">
+        <div className="lp-plans" ref={grid}>
           <div className="lp-plan">
             <h3 className="lp-display">
               Free
@@ -117,7 +126,7 @@ export function PricingShowcase({
             </h3>
             <div className="lp-plan-price">{inr(0)}</div>
             {cycle !== 'MONTHLY' && <div className="lp-plan-save" aria-hidden />}
-            <p className="lp-plan-tag">Every feature, with small limits</p>
+            <p className="lp-plan-tag">Try it, with small limits</p>
             {mode === 'marketing' ? (
               <Link href="/login?mode=signup&plan=FREE_DAILY" className="lp-btn lp-btn-ghost lp-btn-block">
                 Start free

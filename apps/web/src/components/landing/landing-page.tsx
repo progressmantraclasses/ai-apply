@@ -100,7 +100,8 @@ function Hero() {
                 </a>
               </div>
               <p className="lp-fine">
-                Free: {PLAN_LIMITS.FREE.autofills} autofills, plus {PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume and {PLAN_LIMITS.FREE.emailChecksPerDay} email checks a day.
+                Free: {PLAN_LIMITS.FREE.autofills} autofills, plus {PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume, {PLAN_LIMITS.FREE.aiEmailsPerDay} emails and{' '}
+              {PLAN_LIMITS.FREE.linkedinMessagesPerDay} LinkedIn messages a day.
               </p>
             </div>
           </div>

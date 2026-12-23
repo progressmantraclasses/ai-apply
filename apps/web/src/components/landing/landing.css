@@ -364,6 +364,32 @@
   background: var(--lp-surface);
   box-shadow: var(--lp-hi);
 }
+/* the plan being looked at grows: hover or keyboard on desktop, the middle card on touch screens */
+.lp-plan {
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.3s ease;
+}
+.lp-plan.is-near {
+  transform: scale(1.03);
+}
+.lp-plan:has(:focus-visible) {
+  z-index: 2;
+  transform: scale(1.06);
+}
+@media (hover: hover) {
+  .lp-plan:hover {
+    z-index: 2;
+    transform: scale(1.06);
+    box-shadow: var(--lp-shadow);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lp-plan {
+    transition: none;
+  }
+  .lp .lp-plan {
+    transform: none;
+  }
+}
 /* the recommended (or active) plan sits on the brand green, in both themes */
 .lp .lp-plan.is-pop {
   --lp-surface: #0d3f30;

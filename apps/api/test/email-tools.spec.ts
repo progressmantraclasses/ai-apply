@@ -1,3 +1,4 @@
+import { encryptSecret } from '../src/common/ai-keys.util';
 import { createServer, type Server } from 'net';
 import { ForbiddenException } from '@nestjs/common';
 
@@ -269,9 +270,11 @@ describe('scraping', () => {
 });
 
 describe('EmailToolsService quota', () => {
-  const make = (used: number, plan?: string) => {
+  const make = (used: number, plan?: string, key = false) => {
     const prisma = {
-      userSetting: { findUnique: jest.fn().mockResolvedValue(null) },
+      userSetting: {
+        findUnique: jest.fn().mockResolvedValue(key ? { preferences: { aiKeysEnc: { geminiApiKeyEnc: encryptSecret('AIzaTestKey1234567890') } } } : null),
+      },
       subscription: { findFirst: jest.fn().mockResolvedValue(plan ? { planCode: plan } : null) },
       emailLookup: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { units: used } }),
@@ -282,17 +285,21 @@ describe('EmailToolsService quota', () => {
     return { svc: new EmailToolsService(prisma as never, cache as never), prisma };
   };
 
-  it('blocks a free user at the daily limit with a machine-readable code', async () => {
-    const { svc } = make(10);
+  it('does not include email checks in the Free plan', async () => {
+    const { svc } = make(0);
+    await expect(svc.verify('u1', 'a@acme.com')).rejects.toThrow('not part of the Free plan');
+  });
+  it('blocks a Starter user at the daily limit with a machine-readable code', async () => {
+    const { svc } = make(29, 'STARTER');
     await expect(svc.verify('u1', 'a@acme.com')).rejects.toBeInstanceOf(ForbiddenException);
     await expect(svc.verify('u1', 'a@acme.com')).rejects.toMatchObject({ response: { code: 'EMAIL_TOOLS_DAILY_LIMIT_REACHED' } });
   });
   it('domain search needs 3 units', async () => {
-    const { svc } = make(8);
+    const { svc } = make(27, 'STARTER');
     await expect(svc.domainSearch('u1', 'acme.com')).rejects.toBeInstanceOf(ForbiddenException);
   });
-  it('does not limit Pro users and does not charge for syntax errors', async () => {
-    const { svc, prisma } = make(999, 'PRO');
+  it('does not limit Pro users with their own key and does not charge for syntax errors', async () => {
+    const { svc, prisma } = make(999, 'PRO', true);
     expect((await svc.getQuota('u1')).isUnlimited).toBe(true);
     const r = await svc.verify('u1', 'not-an-email');
     expect(r.status).toBe('invalid');
@@ -471,7 +478,7 @@ describe('latency without extra probing', () => {
     };
     const prisma = {
       userSetting: { findUnique: jest.fn().mockResolvedValue(null) },
-      subscription: { findFirst: jest.fn().mockResolvedValue(null) },
+      subscription: { findFirst: jest.fn().mockResolvedValue({ planCode: 'STARTER' }) },
       emailLookup: { aggregate: jest.fn().mockResolvedValue({ _sum: { units: 0 } }), create: jest.fn().mockResolvedValue({}) },
     };
     return new EmailToolsService(prisma as never, cache as never);

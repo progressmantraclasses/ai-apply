@@ -142,7 +142,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'What does the free plan include?',
-    a: `${FREE.autofills} autofills in total (unlimited with your own AI key). Every day: ${FREE.tailoredResumesPerDay} tailored resume, ${FREE.aiEmailsPerDay} AI emails, ${FREE.linkedinMessagesPerDay} LinkedIn messages and ${FREE.emailChecksPerDay} email checks. Paid plans raise these limits.`,
+    a: `${FREE.autofills} autofills in total (unlimited with your own AI key). Every day: ${FREE.tailoredResumesPerDay} tailored resume, ${FREE.aiEmailsPerDay} AI emails and ${FREE.linkedinMessagesPerDay} LinkedIn messages. Paid plans raise these limits and add recruiter email checks.`,
   },
   {
     q: 'Which browser do I need?',
@@ -150,10 +150,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
 ];
 
-/**
- * What the Free plan includes. The product only limits two things on Free (tailored resumes and email checks per
- * day); everything else is open. `limit` items are shown with a different marker.
- */
+/** What the Free plan includes. Its limits live in PLAN_LIMITS. */
 export const FREE_FEATURES: string[] = [
   'Autofill and auto-apply queue in Chrome',
   'Match score, ATS score and cover letters',

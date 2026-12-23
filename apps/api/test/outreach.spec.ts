@@ -1,3 +1,4 @@
+import { encryptSecret } from '../src/common/ai-keys.util';
 import type { CandidateProfileDto } from '@applypilot/shared-types';
 import { createDraftStore, intentFromChat } from '../../extension/src/popup/outreach-drafts';
 import {
@@ -441,7 +442,7 @@ describe('outreach: what reaches the model', () => {
   const dm =
     "Hi Rohit,\n\nYour Backend Engineer opening at Globex mentions query tuning for a payments ledger. At Initech I moved a PostgreSQL ledger to partitions, and report time dropped by 60%.\n\nCould I send you my resume, or is someone else handling this role?\n\nAsha";
 
-  const service = (reply: (n: number, prompt: string) => unknown, opts: { resumes?: (where: Record<string, unknown>) => unknown; tailored?: unknown[]; jobs?: unknown[]; plan?: string; draftsToday?: number } = {}) => {
+  const service = (reply: (n: number, prompt: string) => unknown, opts: { resumes?: (where: Record<string, unknown>) => unknown; tailored?: unknown[]; jobs?: unknown[]; plan?: string; draftsToday?: number; key?: boolean } = {}) => {
     const prompts: string[] = [];
     const provider = Object.assign(new MockAIProvider(), {
       providerName: 'fake',
@@ -454,7 +455,9 @@ describe('outreach: what reaches the model', () => {
     });
     const prisma = {
       subscription: { findFirst: jest.fn(async () => (opts.plan ? { planCode: opts.plan } : null)) },
-      userSetting: { findUnique: jest.fn(async () => null) },
+      userSetting: {
+        findUnique: jest.fn(async () => (opts.key ? { preferences: { aiKeysEnc: { geminiApiKeyEnc: encryptSecret('AIzaTestKey1234567890') } } } : null)),
+      },
       aiGeneration: { count: jest.fn(async () => opts.draftsToday ?? 0) },
       resume: {
         findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) => (opts.resumes ? opts.resumes(where) : where.isDefault ? resume : null)),
@@ -493,7 +496,7 @@ describe('outreach: what reaches the model', () => {
     // The instant draft uses no AI and keeps working.
     expect((await full.svc.generate('u1', { ...input, instant: true })).instant).toBe(true);
 
-    const pro = service(reply, { plan: 'PRO', draftsToday: 500 });
+    const pro = service(reply, { plan: 'PRO', draftsToday: 500, key: true });
     await expect(pro.svc.generate('u1', input)).resolves.toMatchObject({ instant: false });
     const max = service(reply, { plan: 'MAX', draftsToday: 10 });
     await expect(max.svc.generate('u1', input)).rejects.toThrow('own AI key');

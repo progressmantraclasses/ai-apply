@@ -722,6 +722,7 @@ export interface ATSSupportedPlatform {
 
 export interface TailorQuotaDto {
   planCode: PlanCode;
+  hasCustomKey?: boolean;
   isUnlimited: boolean;
   usedToday: number;
   dailyLimit: number | null;

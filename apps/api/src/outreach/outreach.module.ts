@@ -500,7 +500,7 @@ export class OutreachService {
 
   /** AI-written drafts per day and channel. Instant drafts and the user's own template filled as is cost nothing and are not counted. */
   private async assertDraftQuota(userId: string, input: GenerateInput): Promise<void> {
-    const { planCode, limits } = await loadUserPlan(this.prisma, userId);
+    const { planCode, hasOwnKey, limits } = await loadUserPlan(this.prisma, userId);
     const email = input.channel === 'EMAIL';
     const limit = email ? limits.aiEmailsPerDay : limits.linkedinMessagesPerDay;
     if (limit === null) return;
@@ -511,7 +511,7 @@ export class OutreachService {
     throw new ForbiddenException({
       statusCode: 403,
       code: 'OUTREACH_DAILY_LIMIT_REACHED',
-      message: `Daily limit of ${limit} AI ${email ? 'emails' : 'LinkedIn messages'} reached. ${limitAdvice(planCode)}`,
+      message: `Daily limit of ${limit} AI ${email ? 'emails' : 'LinkedIn messages'} reached. ${limitAdvice(planCode, hasOwnKey)}`,
     });
   }
 

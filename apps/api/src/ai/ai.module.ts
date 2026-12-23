@@ -105,7 +105,7 @@ export class AIService {
     const limit = limits.autofills;
     const isUnlimited = limit === null;
     const hasCustomKey = hasOwnKey;
-    const unlimitedReason = !isUnlimited ? null : hasOwnKey && planCode !== 'PRO' ? 'BYOK_KEY' : 'PRO_OR_MAX';
+    const unlimitedReason = isUnlimited ? 'BYOK_KEY' : null;
 
     const dayStart = startOfUtcDay();
     const everFilled = new Set(sessions.map((s) => s.jobId));
@@ -136,7 +136,7 @@ export class AIService {
       throw new ForbiddenException({
         statusCode: 403,
         code: 'AUTOFILL_FREE_LIMIT_REACHED',
-        message: `You have used all ${quota.limit} autofills${quota.period === 'day' ? ' for today' : ''}. ${limitAdvice(quota.planCode)}`,
+        message: `You have used all ${quota.limit} autofills${quota.period === 'day' ? ' for today' : ''}. ${limitAdvice(quota.planCode, quota.hasCustomKey)}`,
         quota,
       });
     }

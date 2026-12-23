@@ -136,7 +136,7 @@ export class EmailToolsService {
   /* ------------------------------------------------------------ quota */
 
   async getQuota(userId: string): Promise<EmailToolsQuotaDto> {
-    const [{ planCode, limits }, agg] = await Promise.all([
+    const [{ planCode, hasOwnKey, limits }, agg] = await Promise.all([
       loadUserPlan(this.prisma, userId),
       this.prisma.emailLookup.aggregate({
         where: { userId, createdAt: { gte: startOfUtcDay() } },
@@ -147,6 +147,7 @@ export class EmailToolsService {
     const usedToday = agg._sum.units ?? 0;
     return {
       planCode,
+      hasCustomKey: hasOwnKey,
       isUnlimited: dailyLimit === null,
       usedToday,
       dailyLimit,
@@ -161,7 +162,10 @@ export class EmailToolsService {
       throw new ForbiddenException({
         statusCode: 403,
         code: 'EMAIL_TOOLS_DAILY_LIMIT_REACHED',
-        message: `Daily limit of ${quota.dailyLimit} email checks reached (a domain search uses ${EMAIL_DOMAIN_SEARCH_UNITS}). ${limitAdvice(quota.planCode)}`,
+        message:
+          quota.dailyLimit === 0
+            ? 'Email checks are not part of the Free plan. See the plans to turn them on.'
+            : `Daily limit of ${quota.dailyLimit} email checks reached (a domain search uses ${EMAIL_DOMAIN_SEARCH_UNITS}). ${limitAdvice(quota.planCode, quota.hasCustomKey)}`,
         quota,
       });
     }

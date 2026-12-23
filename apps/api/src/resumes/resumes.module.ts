@@ -285,7 +285,7 @@ export class ResumesService {
 
   async getTailorQuota(userId: string, jobId?: string | null): Promise<TailorQuotaDto> {
     const cleanJobId = jobId?.trim() || null;
-    const [{ planCode, limits }, todayTailored, jobTailorCount] = await Promise.all([
+    const [{ planCode, hasOwnKey, limits }, todayTailored, jobTailorCount] = await Promise.all([
       loadUserPlan(this.prisma, userId),
       this.prisma.resume.findMany({
         where: {
@@ -317,6 +317,7 @@ export class ResumesService {
 
     return {
       planCode,
+      hasCustomKey: hasOwnKey,
       isUnlimited,
       usedToday,
       dailyLimit,
@@ -384,14 +385,14 @@ export class ResumesService {
         throw new ForbiddenException({
           statusCode: 403,
           code: 'TAILOR_JOB_REGEN_LIMIT_REACHED',
-          message: `You have used all ${quota.jobRegenerationsLimit} rewrites for this job.${quota.planCode === 'MAX' ? ` ${limitAdvice('MAX')}` : ' Pro has no limit on rewrites.'}`,
+          message: `You have used all ${quota.jobRegenerationsLimit} rewrites for this job. ${quota.planCode === 'MAX' || quota.planCode === 'PRO' ? limitAdvice(quota.planCode, quota.hasCustomKey) : 'Pro has no limit on rewrites.'}`,
           quota,
         });
       }
       throw new ForbiddenException({
         statusCode: 403,
         code: 'TAILOR_DAILY_LIMIT_REACHED',
-        message: `Daily limit of ${quota.dailyLimit} tailored resume${quota.dailyLimit === 1 ? '' : 's'} reached. You can still use your normal resume or rewrite one from today. ${limitAdvice(quota.planCode)}`,
+        message: `Daily limit of ${quota.dailyLimit} tailored resume${quota.dailyLimit === 1 ? '' : 's'} reached. You can still use your normal resume or rewrite one from today. ${limitAdvice(quota.planCode, quota.hasCustomKey)}`,
         quota,
       });
     }

@@ -76,7 +76,7 @@ export function buildWebSiteJsonLd(siteUrl: string) {
 export function buildSoftwareApplicationJsonLd(siteUrl: string) {
   const featureList = [
     'Free Auto Apply Chrome Extension',
-    `Free Apply Jobs Daily Tier (${PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume job & ${PLAN_LIMITS.FREE.emailChecksPerDay} email checks/day)`,
+    `Free Apply Jobs Daily Tier (${PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume job, ${PLAN_LIMITS.FREE.aiEmailsPerDay} AI emails & ${PLAN_LIMITS.FREE.linkedinMessagesPerDay} LinkedIn messages/day)`,
     ...FEATURE_GROUPS.flatMap((group) => group.items.map((item) => item.title)),
     `Supports ${SUPPORTED_SITES.join(', ')}`,
   ];
@@ -87,7 +87,7 @@ export function buildSoftwareApplicationJsonLd(siteUrl: string) {
       name: 'Free Apply Jobs & Auto Apply Daily Plan',
       price: '0',
       priceCurrency: 'INR',
-      description: `Every feature included free daily with ${PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume job and ${PLAN_LIMITS.FREE.emailChecksPerDay} email checks per day.`,
+      description: `Free every day: ${PLAN_LIMITS.FREE.tailoredResumesPerDay} tailored resume job, ${PLAN_LIMITS.FREE.aiEmailsPerDay} AI emails and ${PLAN_LIMITS.FREE.linkedinMessagesPerDay} LinkedIn messages.`,
       url: `${siteUrl}/#pricing`,
     },
     ...PRICING_CATALOG.map((tier) => ({

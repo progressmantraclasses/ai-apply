@@ -206,32 +206,34 @@ export const PRICING_CATALOG: PricingTierDto[] = [
     threeMonthPassInr: 129,
     features: [
       'Every Free feature',
+      'Recruiter email checks',
       'New limits every day',
     ],
   },
   {
     planCode: 'PRO',
     name: 'Pro',
-    tagline: 'For applying every week',
+    tagline: 'Uses your own AI key',
     popular: true,
     monthlyInr: 199,
     yearlyInr: 1990,
     threeMonthPassInr: 499,
     features: [
-      'Every feature, no AI key needed',
+      'Add your AI key in Settings',
       'Unlimited rewrites for each job',
+      'Starter limits until you add a key',
     ],
   },
   {
     planCode: 'MAX',
     name: 'Max',
-    tagline: 'Bring your own AI key',
+    tagline: 'No AI key needed',
     monthlyInr: 299,
     yearlyInr: 2990,
     threeMonthPassInr: 749,
     features: [
-      'Every feature',
-      'Use our AI, your own key, or both',
+      'Our AI is included',
+      'Add your own key and everything is unlimited',
     ],
   },
 ];
@@ -585,16 +587,16 @@ export interface PlanLimits {
   emailChecksPerDay: number | null;
 }
 
-/** What each plan allows on ApplyJobs' own AI. Days are UTC days. */
+/** What each plan allows. Pro runs on the user's own AI key; the others run on ApplyJobs' AI. Days are UTC days. */
 export const PLAN_LIMITS: Record<PlanCode, PlanLimits> = {
   FREE: {
     autofills: 5,
     autofillPeriod: 'total',
     tailoredResumesPerDay: 1,
     regenerationsPerJob: 3,
-    aiEmailsPerDay: 5,
-    linkedinMessagesPerDay: 5,
-    emailChecksPerDay: 10,
+    aiEmailsPerDay: 2,
+    linkedinMessagesPerDay: 2,
+    emailChecksPerDay: 0,
   },
   STARTER: {
     autofills: 49,
@@ -625,8 +627,12 @@ export const PLAN_LIMITS: Record<PlanCode, PlanLimits> = {
   },
 };
 
-/** The user's own AI key removes every limit on Max, and the autofill limit on the other plans. */
+/**
+ * The limits in force for one user. Pro needs the user's own AI key and works like Starter until one is added.
+ * An own key also removes every limit on Max, and the autofill limit on Free and Starter.
+ */
 export function planLimits(planCode?: string | null, hasOwnKey = false): PlanLimits {
+  if (planCode === 'PRO') return hasOwnKey ? PLAN_LIMITS.PRO : PLAN_LIMITS.STARTER;
   const base = PLAN_LIMITS[(planCode ?? 'FREE') as PlanCode] ?? PLAN_LIMITS.FREE;
   if (!hasOwnKey) return base;
   if (planCode !== 'MAX') return { ...base, autofills: null };
@@ -642,11 +648,11 @@ export function planLimits(planCode?: string | null, hasOwnKey = false): PlanLim
 }
 
 /** What someone who has hit a limit can do about it. */
-export function limitAdvice(planCode?: string | null): string {
+export function limitAdvice(planCode?: string | null, hasOwnKey = false): string {
   if (planCode === 'MAX') return 'Add your own AI key in Settings to remove every limit.';
-  if (planCode === 'PRO') return 'It resets tomorrow.';
-  if (planCode === 'STARTER') return 'It resets tomorrow, or upgrade to Pro for more.';
-  return 'Upgrade your plan for more.';
+  if (planCode === 'PRO') return hasOwnKey ? 'It resets tomorrow.' : 'Add your own AI key in Settings to turn on your Pro limits.';
+  if (planCode === 'STARTER') return 'It resets tomorrow, or see the plans for more.';
+  return 'See the plans for more.';
 }
 
 export const EMAIL_DOMAIN_SEARCH_UNITS = 3;

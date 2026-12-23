@@ -73,9 +73,11 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
     tailoredRowsToday = Array.from({ length: 5 }, (_, i) => ({ id: `t-${i}`, jobId: `job-x${i}` }));
     expect((await svc.getTailorQuota('user-1', 'job-2')).upgradeRequired).toBe(true);
 
-    // Pro: 30 a day, rewrites of one job unlimited
-    jobTailorCount = 9;
+    // Pro runs on the user's own key: Starter limits without one, then 30 a day and unlimited rewrites
     activePlanCode = 'PRO';
+    expect((await svc.getTailorQuota('user-1', 'job-2')).dailyLimit).toBe(5);
+    preferences = { aiKeysEnc: { geminiApiKeyEnc: encryptSecret('AIzaTestKey1234567890') } };
+    jobTailorCount = 9;
     expect(await svc.getTailorQuota('user-1', 'job-2')).toMatchObject({
       dailyLimit: 30, remaining: 25, jobRegenerationsLimit: null, jobRegenLimitReached: false, canTailorForThisJob: true,
     });
@@ -85,6 +87,7 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
 
     // Max: 10 a day on our AI, no limits with the user's own key
     activePlanCode = 'MAX';
+    preferences = {};
     jobTailorCount = 0;
     expect(await svc.getTailorQuota('user-1', 'job-2')).toMatchObject({ dailyLimit: 10, isUnlimited: false, upgradeRequired: true });
     preferences = { aiKeysEnc: { geminiApiKeyEnc: encryptSecret('AIzaTestKey1234567890') } };
@@ -137,17 +140,20 @@ describe('Auto-Apply, Daily Tailored Resume & Free Autofill Quotas', () => {
     expect(byokQuota.unlimitedReason).toBe('BYOK_KEY');
     expect(byokQuota.upgradeRequired).toBe(false);
 
-    // Without BYOK, on Pro -> unlimited
-    preferences = {};
+    // Pro with the user's own key -> unlimited
     activePlanCode = 'PRO';
     filledJobs = ['j-1', 'j-2', 'j-3', 'j-4', 'j-5', 'j-6', 'j-7'];
     const proQuota = await ai.getAutofillQuota('user-1', 'j-8');
     expect(proQuota.isUnlimited).toBe(true);
-    expect(proQuota.unlimitedReason).toBe('PRO_OR_MAX');
+    expect(proQuota.unlimitedReason).toBe('BYOK_KEY');
     expect(proQuota.upgradeRequired).toBe(false);
 
     // Starter 49 and Max 29 a day, counted from today only
     filledJobs = Array.from({ length: 49 }, (_, i) => `d-${i}`);
+    preferences = {};
+    activePlanCode = 'PRO';
+    expect((await ai.getAutofillQuota('user-1', 'new')).limit).toBe(49);
+    await expect(ai.authorizeAutofill('user-1', 'new')).rejects.toThrow('Add your own AI key');
     activePlanCode = 'STARTER';
     expect(await ai.getAutofillQuota('user-1', 'new')).toMatchObject({ limit: 49, period: 'day', usedCount: 49, upgradeRequired: true });
     activePlanCode = 'MAX';

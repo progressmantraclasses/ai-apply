@@ -364,7 +364,7 @@ export class AutoApplyService {
             upgradeSuggested = true;
             const limitText = `${
               quota.jobRegenLimitReached ? `All ${quota.jobRegenerationsLimit} rewrites for this job are used.` : `Daily limit of ${quota.dailyLimit} tailored resume${quota.dailyLimit === 1 ? '' : 's'} reached.`
-            } ${limitAdvice(quota.planCode)}`;
+            } ${limitAdvice(quota.planCode, quota.hasCustomKey)}`;
             if (fallbackToNormal) {
               effectiveResume = baseResume;
               usedNormalFallback = true;

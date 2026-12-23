@@ -1,5 +1,11 @@
 /* Landing page. Everything is scoped under .lp so it cannot leak into the app. */
 
+/* the landing page is always black, whatever theme the app uses */
+html:has(.lp-black) {
+  background: #000;
+  color-scheme: dark;
+}
+
 .lp {
   --lp-display: 'Bricolage Grotesque', system-ui, sans-serif;
   --lp-body: 'IBM Plex Sans', system-ui, sans-serif;
@@ -460,8 +466,7 @@
   align-items: start;
 }
 .lp-waitlist-card {
-  min-width: 0;
-  padding: clamp(18px, 5vw, 28px);
+  padding: 28px;
   border-radius: 22px;
   border: 1px solid var(--lp-line-strong);
   background: var(--lp-surface);
@@ -481,22 +486,14 @@
 .lp-input,
 .lp-select {
   width: 100%;
-  min-width: 0;
-  height: 46px;
+  height: 44px;
   padding: 0 14px;
   border-radius: 12px;
   border: 1px solid var(--lp-line-strong);
   background: var(--lp-bg);
   color: var(--lp-ink);
   font: inherit;
-  /* 16px or more, or iPhones zoom the page when a field is tapped */
-  font-size: 16px;
-}
-.lp .lp-textarea {
-  height: auto;
-  min-height: 96px;
-  padding: 10px 14px;
-  resize: vertical;
+  font-size: 14.5px;
 }
 .lp-input::placeholder {
   color: var(--lp-faint);

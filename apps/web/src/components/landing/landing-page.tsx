@@ -1,20 +1,23 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import Link from 'next/link';
 import { Menu, X } from 'lucide-react';
 import { FREE_DAILY_EMAIL_CHECK_LIMIT, FREE_DAILY_TAILOR_LIMIT } from '@applypilot/config';
 import { BrandMark } from '@/components/brand-logo';
 import { HeroDemo } from './hero-demo';
-import { FeatureReel } from './feature-reel';
+import { FeatureArt } from './feature-art';
+import { usePlayOnView } from './motion';
 import { PricingShowcase } from './pricing-section';
 import { Proof, SiteWall } from './proof';
+import { SiteFooter } from './site-footer';
 import { Story } from './story';
 import { WaitlistPricingAndForm } from './waitlist-card';
-import { SiteFooter } from './site-footer';
-import { FAQ } from './landing-data';
+import { FAQ, FEATURE_GROUPS } from './landing-data';
 import './landing.css';
 import './landing-motion.css';
+
+const TOTAL_FEATURES = FEATURE_GROUPS.reduce((n, g) => n + g.items.length, 0);
 
 const NAV = [
   { href: '#how', label: 'How it works' },
@@ -73,26 +76,64 @@ function Header() {
 
 function Hero() {
   return (
-    <section className="lp-hero">
-      <div className="lp-wrap lp-hero-in">
-        <div className="lp-hero-copy">
-          <h1 className="lp-display">Stop retyping yourself into every application.</h1>
-          <p className="lp-lead">ApplyJobs finds jobs, tailors your resume and fills the forms. You press submit.</p>
-          <div className="lp-cta-row">
-            <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
-              Start free
-            </Link>
-            <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
-              See how it works
-            </a>
-          </div>
-          <p className="lp-fine">
-            Free: 5 autofills, plus {FREE_DAILY_TAILOR_LIMIT} tailored resume and {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day.
+    <section className="lp-hero2">
+      <div className="lp-wrap">
+        <h1 className="lp-display">Stop retyping yourself into every application.</h1>
+        <div className="lp-hero2-row">
+          <p className="lp-lead">
+            ApplyJobs finds jobs, tailors your resume and fills the forms in your Chrome. You check and press submit.
           </p>
+          <div>
+            <div className="lp-cta-row">
+              <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
+                Start free
+              </Link>
+              <a href="#how" className="lp-btn lp-btn-ghost lp-btn-lg">
+                See how it works
+              </a>
+            </div>
+            <p className="lp-fine">
+              Free: 5 autofills, plus {FREE_DAILY_TAILOR_LIMIT} tailored resume and {FREE_DAILY_EMAIL_CHECK_LIMIT} email checks a day.
+            </p>
+          </div>
         </div>
-        <div className="lp-hero-slot">
-          <HeroDemo />
+        <HeroDemo />
+      </div>
+    </section>
+  );
+}
+
+function Features() {
+  const ref = useRef<HTMLElement>(null);
+  usePlayOnView(ref);
+  return (
+    <section className="lp-section" id="features" ref={ref}>
+      <div className="lp-wrap">
+        <div className="lp-head">
+          <h2 className="lp-h2 lp-display">All {TOTAL_FEATURES} features at a glance.</h2>
+          <p className="lp-sub">The pictures tell you most of it.</p>
         </div>
+        {FEATURE_GROUPS.map((g) => (
+          <div className="lp-fg" key={g.id} id={`f-${g.id}`}>
+            <div className="lp-fg-head">
+              <h3 className="lp-display">{g.title}</h3>
+              <p>{g.intro}</p>
+            </div>
+            <ul className={g.items.length % 3 === 1 ? 'is-four' : undefined}>
+              {g.items.map((f) => (
+                <li key={f.id} data-play="">
+                  <FeatureArt id={f.id} />
+                  <h4>{f.title}</h4>
+                  <p>{f.body}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+        <p className="lp-hiring">
+          <strong>Hiring?</strong> Post roles with your own questions, using your company email.{' '}
+          <Link href="/recruiter">Open the recruiter portal</Link>
+        </p>
       </div>
     </section>
   );
@@ -153,19 +194,19 @@ export function LandingPage() {
   return (
     <div className="dark lp-black">
       <div className="lp">
-      <Header />
-      <main>
-        <Hero />
-        <Story />
-        <SiteWall />
-        <FeatureReel />
-        <Proof />
-        <Pricing />
-        <FeedbackSection />
-        <Faq />
-        <Final />
-      </main>
-      <SiteFooter />
+        <Header />
+        <main>
+          <Hero />
+          <Story />
+          <SiteWall />
+          <Features />
+          <Proof />
+          <Pricing />
+          <FeedbackSection />
+          <Faq />
+          <Final />
+        </main>
+        <SiteFooter />
       </div>
     </div>
   );

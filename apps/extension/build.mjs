@@ -13,12 +13,12 @@ import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { deflateRawSync } from 'zlib';
 
-const isProd = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
+const isProd = process.argv.includes('--prod');
 const wantZip = process.argv.includes('--zip');
 // `--outdir=<path>` builds somewhere else (perf/test runs) without touching the loaded dist/ folder.
 const OUT_DIR = process.argv.find((a) => a.startsWith('--outdir='))?.slice('--outdir='.length) || 'dist';
 
-// Load .env.production when invoked with --prod (or NODE_ENV=production). Existing process.env wins.
+// Load .env.production when invoked with --prod. Existing process.env wins.
 if (isProd && existsSync('.env.production')) {
   for (const raw of readFileSync('.env.production', 'utf8').split(/\r?\n/)) {
     const line = raw.trim();

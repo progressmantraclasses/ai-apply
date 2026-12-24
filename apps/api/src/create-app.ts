@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { json, urlencoded } from 'express';
 import { AppModule } from './app.module';
+import { allowedWebOrigins } from './common/cors-origins';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 
 /**
@@ -57,16 +58,7 @@ export function configureNestApp(app: NestExpressApplication): NestExpressApplic
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new HttpExceptionFilter());
 
-  const corsOrigin = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(',')
-        .map((o) => o.trim().replace(/\/+$/, ''))
-        .filter(Boolean)
-    : [
-        'http://localhost:3000',
-        'http://localhost:3001',
-        'http://127.0.0.1:3000',
-        'http://127.0.0.1:3001',
-      ];
+  const corsOrigin = allowedWebOrigins();
 
   const extensionIds = (process.env.EXTENSION_IDS || '')
     .split(',')

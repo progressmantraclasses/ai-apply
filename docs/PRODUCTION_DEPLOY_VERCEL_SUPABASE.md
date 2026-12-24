@@ -4,9 +4,9 @@ All three apps deploy as **separate Vercel projects** from the same monorepo:
 
 | App | Vercel Root Directory | Production Domain | Config |
 | --- | --- | --- | --- |
-| **Candidate Web App** | `apps/web` | `https://applyjobs.in` | `apps/web/vercel.json` |
-| **Admin Panel** | `apps/admin` | `https://admin.applyjobs.in` | `apps/admin/vercel.json` |
-| **Production API (NestJS)** | `apps/api` | `https://api.applyjobs.in` | `apps/api/vercel.json` + `apps/api/src/main.ts` |
+| **Candidate Web App** | `apps/web` | `https://jobspirit.shivamtiwari.me` | `apps/web/vercel.json` |
+| **Admin Panel** | `apps/admin` | `https://admin.shivamtiwari.me` *(or your admin subdomain)* | `apps/admin/vercel.json` |
+| **Production API (NestJS)** | `apps/api` | `https://api.shivamtiwari.me` | `apps/api/vercel.json` + `apps/api/src/main.ts` |
 
 External services:
 - **Database:** **Supabase PostgreSQL** (`Transaction Pooler :6543` for runtime + `Session Pooler :5432` for migrations)
@@ -39,14 +39,14 @@ External services:
    - `REDIS_URL` (Redis Cloud `rediss://...`)
    - `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `AI_KEYS_ENCRYPTION_SECRET` *(from your rotated 512-bit keys)*
    - `STORAGE_DRIVER=imagekit`, `IMAGEKIT_PUBLIC_KEY`, `IMAGEKIT_PRIVATE_KEY`, `IMAGEKIT_URL_ENDPOINT`, `IMAGEKIT_FOLDER=/applyjobs`, `IMAGEKIT_PRIVATE_FILES=true`
-   - `CORS_ORIGIN=https://applyjobs.in,https://www.applyjobs.in,https://admin.applyjobs.in`
-   - `API_PUBLIC_URL=https://api.applyjobs.in`, `NEXT_PUBLIC_WEB_URL=https://applyjobs.in`
+   - `CORS_ORIGIN=https://jobspirit.shivamtiwari.me,https://admin.shivamtiwari.me` *(include your exact admin URL, no trailing slashes)*
+   - `API_PUBLIC_URL=https://api.shivamtiwari.me`, `NEXT_PUBLIC_WEB_URL=https://jobspirit.shivamtiwari.me`
    - `ENABLE_CAREER_SCHEDULER=0` *(Vercel serverless does not run persistent `setInterval` timers)*
    - `EMAIL_SMTP_PROBE_ENABLED=false` *(Vercel serverless blocks outbound Port 25 — use free API keys / Reacher URL)*
    - Google OAuth, Razorpay live keys, SMTP, AI keys
 4. Deploy → verify:
    ```
-   GET https://api.applyjobs.in/api/v1/health
+   GET https://api.shivamtiwari.me/api/v1/health
    -> { "status": "ok", "services": { "database": "up", "redis": "up" } }
    ```
 
@@ -56,11 +56,11 @@ External services:
 
 1. Vercel → **Add New Project** → same repo → **Root Directory:** `apps/web`.
 2. Add env vars from [`apps/web/.env.production.example`](../apps/web/.env.production.example):
-   - `NEXT_PUBLIC_API_URL=https://api.applyjobs.in/api/v1`
-   - `NEXT_PUBLIC_WEB_URL=https://applyjobs.in`
-   - `NEXT_PUBLIC_SITE_URL=https://applyjobs.in`
+   - `NEXT_PUBLIC_API_URL=https://api.shivamtiwari.me/api/v1`
+   - `NEXT_PUBLIC_WEB_URL=https://jobspirit.shivamtiwari.me`
+   - `NEXT_PUBLIC_SITE_URL=https://jobspirit.shivamtiwari.me`
    - `NEXT_PUBLIC_GOOGLE_CLIENT_ID=<your-google-client-id>`
-3. Deploy → assign `applyjobs.in` (and `www.applyjobs.in`).
+3. Deploy → assign `jobspirit.shivamtiwari.me`.
 
 ---
 
@@ -68,10 +68,10 @@ External services:
 
 1. Vercel → **Add New Project** → same repo → **Root Directory:** `apps/admin`.
 2. Add env vars from [`apps/admin/.env.production.example`](../apps/admin/.env.production.example):
-   - `NEXT_PUBLIC_API_URL=https://api.applyjobs.in/api/v1`
-   - `NEXT_PUBLIC_WEB_URL=https://applyjobs.in`
+   - `NEXT_PUBLIC_API_URL=https://api.shivamtiwari.me/api/v1`
+   - `NEXT_PUBLIC_WEB_URL=https://jobspirit.shivamtiwari.me`
    - *(No Google Sign-In vars on Admin.)*
-3. Deploy → assign `admin.applyjobs.in`.
+3. Deploy → assign your admin domain.
 
 ---
 
@@ -81,7 +81,7 @@ External services:
 - **Background `worker.ts` (BullMQ consumer):** Vercel serverless does not run persistent Node daemons. Queued notifications / retention sweeps / expiry sweeps won't run automatically unless you later host `node dist/worker.js` on a small VPS/container or trigger admin endpoints via **Vercel Cron**.
 - **Outbound Port 25:** Blocked on Vercel serverless, so keep `EMAIL_SMTP_PROBE_ENABLED=false` and add `ZEROBOUNCE_API_KEY` / `HUNTER_API_KEY` / `MILLIONVERIFIER_API_KEY` / `ABSTRACT_EMAIL_API_KEY` (or external `REACHER_API_URL`).
 - **Google OAuth & Razorpay:**
-  - Google Cloud Console origins: `https://applyjobs.in`, `https://www.applyjobs.in`
-  - Redirect URIs: `https://api.applyjobs.in/api/v1/auth/google/callback`, `https://api.applyjobs.in/api/v1/outreach/gmail/callback`
-  - Razorpay webhook: `https://api.applyjobs.in/api/v1/billing/webhook` (with `PAYMENT_TEST_MODE=false`)
-- **Chrome Extension:** Build with `VITE_API_URL=https://api.applyjobs.in/api/v1` and set `EXTENSION_IDS` on the API.
+  - Google Cloud Console Authorized JavaScript origins: `https://jobspirit.shivamtiwari.me`
+  - Redirect URIs: `https://api.shivamtiwari.me/api/v1/auth/google/callback`, `https://api.shivamtiwari.me/api/v1/outreach/gmail/callback`
+  - Razorpay webhook: `https://api.shivamtiwari.me/api/v1/billing/webhook` (with `PAYMENT_TEST_MODE=false`)
+- **Chrome Extension:** Build with `VITE_API_URL=https://api.shivamtiwari.me/api/v1`, `VITE_WEB_URL=https://jobspirit.shivamtiwari.me`, and set `EXTENSION_IDS` on the API.

@@ -29,7 +29,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     items: [
       { id: 'discover', title: 'Discover jobs', body: 'Paste a job link or a company board. The role is saved to your list.' },
       { id: 'boards', title: 'Startup and VC boards', body: 'Search YC, Wellfound, a16z, Sequoia, Peak XV and more from your own Chrome.' },
-      { id: 'board', title: 'Job board', body: 'Roles that recruiters post directly on ApplyJobs.' },
+      { id: 'board', title: 'Job board', body: 'Roles that recruiters post directly on JobSpirit.' },
       { id: 'match', title: 'Match score', body: 'See which skills fit and which are missing, before you apply.' },
     ],
   },
@@ -111,7 +111,7 @@ export const SUPPORTED_SITES: string[] = [
 export const STEPS: Array<{ title: string; body: string }> = [
   { title: 'Add your details', body: 'Create a profile and upload your resume. Set your screening answers and writing voice once.' },
   { title: 'Pick jobs', body: 'Discover roles, search startup boards, or paste links. Check the match score and queue the ones you want.' },
-  { title: 'Let the extension fill', body: 'ApplyJobs tailors your resume, fills the form and writes the open answers, all in your own Chrome.' },
+  { title: 'Let the extension fill', body: 'JobSpirit tailors your resume, fills the form and writes the open answers, all in your own Chrome.' },
   { title: 'Review and submit', body: 'Check what was filled, finish any verification check, and press submit yourself.' },
 ];
 
@@ -130,7 +130,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'What happens when a site shows a CAPTCHA?',
-    a: 'Simple image captchas are read by AI. Checks like reCAPTCHA need a person, so ApplyJobs fills every other field, stops, and marks that application as waiting for you.',
+    a: 'Simple image captchas are read by AI. Checks like reCAPTCHA need a person, so JobSpirit fills every other field, stops, and marks that application as waiting for you.',
   },
   {
     q: 'Do I need my own AI key?',
@@ -138,7 +138,7 @@ export const FAQ: Array<{ q: string; a: string }> = [
   },
   {
     q: 'Where is my data kept?',
-    a: 'Your profile and resumes live in your ApplyJobs account. Results from startup-board searches are saved in your own browser. ApplyJobs does not read or store your job-site passwords.',
+    a: 'Your profile and resumes live in your JobSpirit account. Results from startup-board searches are saved in your own browser. JobSpirit does not read or store your job-site passwords.',
   },
   {
     q: 'What does the free plan include?',

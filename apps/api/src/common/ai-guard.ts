@@ -101,5 +101,5 @@ export function guardAiOutput(output: unknown, opts: GuardOptions = {}): string 
 
 /** True when the output echoes our own security rules / prompt scaffolding (a leaked system prompt). */
 export function looksLikePromptLeak(output: string): boolean {
-  return /SECURITY RULES \(highest priority|<untrusted_data|you are applypilot, writing truthful/i.test(output);
+  return /SECURITY RULES \(highest priority|<untrusted_data|you are (?:applypilot|jobspirit), (?:writing truthful|an expert)/i.test(output);
 }

@@ -280,7 +280,7 @@ export function App() {
             if (mounted) {
               setError(
                 /failed to fetch|networkerror|err_connection/i.test(msg)
-                  ? `Cannot connect to ApplyJobs API (${API_BASE}). Please check your connection and try again.`
+                  ? `Cannot connect to JobSpirit API (${API_BASE}). Please check your connection and try again.`
                   : msg || 'Could not load your workspace. Please try again.',
               );
             }
@@ -1117,7 +1117,7 @@ export function App() {
       parentOriginal ?? picked ?? resumes.find((r) => r.isDefault) ?? resumes[0] ?? null;
 
     if (!sourceResume) {
-      setError('Upload a base resume in ApplyJobs Web (Resumes tab) first before tailoring for this job.');
+      setError('Upload a base resume in JobSpirit Web (Resumes tab) first before tailoring for this job.');
       return;
     }
 
@@ -1284,7 +1284,7 @@ export function App() {
             explicitUserApproval: true,
           }),
         });
-        setSubmissionMessage('Application approved & recorded with timestamp in ApplyJobs.');
+        setSubmissionMessage('Application approved & recorded with timestamp in JobSpirit.');
       } else {
         await extensionApi('/applications', {
           method: 'POST',
@@ -1374,8 +1374,8 @@ export function App() {
     <div className="container">
       <header className="header">
         <div className="brand">
-          <span className="logo">AJ</span>
-          <span>ApplyJobs</span>
+          <span className="logo">JS</span>
+          <span>JobSpirit</span>
         </div>
         <div className="header-actions">
           {user && (
@@ -1415,7 +1415,7 @@ export function App() {
                     .then(() => window.close())
                     .catch((err) => setError(err instanceof Error ? err.message : 'Side panel unavailable'));
                 } else {
-                  setError('Right-click the ApplyJobs icon and choose "Open side panel".');
+                  setError('Right-click the JobSpirit icon and choose "Open side panel".');
                 }
               }}
             >
@@ -1425,7 +1425,7 @@ export function App() {
             <button
               className="icon-btn"
               type="button"
-              title="Open ApplyJobs Web App"
+              title="Open JobSpirit Web App"
               aria-label="Open web dashboard"
               onClick={() => chrome.tabs.create({ url: `${WEB_URL}/dashboard` })}
             >
@@ -1453,7 +1453,7 @@ export function App() {
                     <strong>
                       {user.displayName ||
                         profiles.find((p) => p.id === selectedProfileId)?.fullName ||
-                        'ApplyJobs Account'}
+                        'JobSpirit Account'}
                     </strong>
                     <span>{user.email}</span>
                   </div>
@@ -1688,10 +1688,10 @@ export function App() {
         {checkingAuth ? (
           <div className="login-card" style={{ alignItems: 'center', padding: '36px 20px' }}>
             <span className="logo" style={{ width: 42, height: 42, borderRadius: 11, fontSize: 15, fontWeight: 800 }}>
-              AJ
+              JS
             </span>
             <div className="row" style={{ gap: 8, color: 'var(--text-2)', fontSize: 13 }}>
-              <span className="spinner" /> Connecting your ApplyJobs workspace…
+              <span className="spinner" /> Connecting your JobSpirit workspace…
             </div>
           </div>
         ) : screen === 'LOGIN' && (
@@ -1706,7 +1706,7 @@ export function App() {
             }
           >
             <div className="hero">
-              <span className="logo">AJ</span>
+              <span className="logo">JS</span>
               <h1>{authMode === 'login' ? 'Welcome back' : 'Create account'}</h1>
               <p className="muted">
                 {authMode === 'login'
@@ -2679,7 +2679,7 @@ export function App() {
                     <p>
                       {inspected?.jobDetails
                         ? `Tailored to ${inspected.jobDetails.title} at ${inspected.jobDetails.companyName} using your profile.`
-                        : 'Answers are grounded strictly in your verified ApplyJobs profile and resume.'}
+                        : 'Answers are grounded strictly in your verified JobSpirit profile and resume.'}
                     </p>
                   </div>
                   <div className="prompt-list">
@@ -2835,7 +2835,7 @@ export function App() {
             <h2 className="card-title">We couldn't detect a form here</h2>
             <p className="muted">
               Open a job application page (Greenhouse, Lever, Ashby, Workday, LinkedIn and 50+ more) and try again — or
-              save this URL to ApplyJobs and apply manually later.
+              save this URL to JobSpirit and apply manually later.
             </p>
             <button
               className="btn block"
@@ -2857,7 +2857,7 @@ export function App() {
                 }
               }}
             >
-              {busy && <span className="spinner" />} Save this URL to ApplyJobs
+              {busy && <span className="spinner" />} Save this URL to JobSpirit
             </button>
             <button className="btn secondary block" onClick={() => setScreen('DASHBOARD')}>
               Back

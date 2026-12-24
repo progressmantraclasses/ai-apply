@@ -1,17 +1,16 @@
-import type { Metadata } from 'next';
 import Link from 'next/link';
 import { BrandMark } from '@/components/brand-logo';
+import { pageMetadata } from '@/lib/seo';
 import '@/components/landing/landing.css';
 
-export const metadata: Metadata = {
-  title: 'Privacy Policy — ApplyJobs Web App, API & Chrome Extension',
-  description:
-    'Comprehensive Privacy Policy for ApplyJobs: personal data collection, consent and withdrawal, Chrome extension Limited Use, BYOK AES-256-GCM encryption, security controls, grievance redressal, and 30-day account deletion with recovery.',
-  alternates: { canonical: '/privacy' },
-};
+export const metadata = pageMetadata({
+  title: 'Privacy Policy',
+  description: 'What personal data JobSpirit collects, how the web app and Chrome extension use it, how it is protected, and how to delete your account and data.',
+  path: '/privacy',
+});
 
 const TOC = [
-  { id: 'scope', label: '1. Scope & Role of ApplyJobs' },
+  { id: 'scope', label: '1. Scope & Role of JobSpirit' },
   { id: 'collection', label: '2. Information We Collect & Purpose' },
   { id: 'consent', label: '3. Consent, Withdrawal & User Control' },
   { id: 'extension', label: '4. Chrome Extension & Browser Permissions' },
@@ -33,7 +32,7 @@ export default function PrivacyPolicyPage() {
         <div className="lp-wrap lp-header-in">
           <Link href="/" className="lp-brand lp-display">
             <BrandMark size={30} />
-            ApplyJobs
+            JobSpirit
           </Link>
           <div className="lp-actions">
             <Link href="/terms" className="lp-btn lp-btn-ghost lp-btn-sm">
@@ -62,7 +61,7 @@ export default function PrivacyPolicyPage() {
             Privacy Policy
           </h1>
           <p className="lp-lead" style={{ marginTop: 14 }}>
-            ApplyJobs (&quot;ApplyJobs&quot;, &quot;Platform&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;) provides a technology platform comprising our web application, application programming interfaces (API), candidate automation utilities, recruiter boards, and Chrome Extension (&quot;Services&quot;). We are committed to clear, consent-based processing of personal data, strong technical security controls, zero sale of personal data, and full user control including self-service account deletion with a 30-day recovery window.
+            JobSpirit (&quot;JobSpirit&quot;, &quot;Platform&quot;, &quot;we&quot;, &quot;us&quot;, or &quot;our&quot;) provides a technology platform comprising our web application, application programming interfaces (API), candidate automation utilities, recruiter boards, and Chrome Extension (&quot;Services&quot;). We are committed to clear, consent-based processing of personal data, strong technical security controls, zero sale of personal data, and full user control including self-service account deletion with a 30-day recovery window.
           </p>
 
           <div
@@ -100,12 +99,12 @@ export default function PrivacyPolicyPage() {
 
           <div style={{ display: 'grid', gap: 32, marginTop: 36, lineHeight: 1.75 }}>
             <section id="scope">
-              <h2 className="lp-h3 lp-display">1. Scope &amp; Role of ApplyJobs</h2>
+              <h2 className="lp-h3 lp-display">1. Scope &amp; Role of JobSpirit</h2>
               <p style={{ marginTop: 10, color: 'var(--lp-muted)' }}>
-                This Privacy Policy explains how personal data is collected, used, stored, encrypted, disclosed, and erased when you visit our website, create an account, upload resumes or profile details, use our Chrome Extension, submit feedback, or publish verified employer roles through ApplyJobs.
+                This Privacy Policy explains how personal data is collected, used, stored, encrypted, disclosed, and erased when you visit our website, create an account, upload resumes or profile details, use our Chrome Extension, submit feedback, or publish verified employer roles through JobSpirit.
               </p>
               <p style={{ marginTop: 10, color: 'var(--lp-muted)' }}>
-                ApplyJobs operates purely as a user-directed software tool and neutral technical intermediary. You retain ownership of every resume, profile entry, prompt, cover letter, and job posting you supply. We process your information strictly on your instructions to deliver the features you actively invoke, prevent abuse, keep sessions secure, and satisfy applicable legal obligations.
+                JobSpirit operates purely as a user-directed software tool and neutral technical intermediary. You retain ownership of every resume, profile entry, prompt, cover letter, and job posting you supply. We process your information strictly on your instructions to deliver the features you actively invoke, prevent abuse, keep sessions secure, and satisfy applicable legal obligations.
               </p>
             </section>
 
@@ -131,7 +130,7 @@ export default function PrivacyPolicyPage() {
                   <strong style={{ color: 'var(--lp-ink)' }}>Recruiter Verification &amp; Job Post Data:</strong> Work email, company name, domain ownership TXT verification records, and job descriptions submitted by verified recruiters.
                 </li>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>Billing &amp; Plan Metadata:</strong> Plan tier, billing cycle, renewal toggle, transaction reference IDs from payment checkout partners (such as Razorpay), and daily quota counters. ApplyJobs does not store full credit/debit card numbers or banking PINs on its own servers.
+                  <strong style={{ color: 'var(--lp-ink)' }}>Billing &amp; Plan Metadata:</strong> Plan tier, billing cycle, renewal toggle, transaction reference IDs from payment checkout partners (such as Razorpay), and daily quota counters. JobSpirit does not store full credit/debit card numbers or banking PINs on its own servers.
                 </li>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Feedback &amp; Support Submissions:</strong> Details voluntarily sent through our waitlist/feedback form or grievance channel to respond to your inquiry or troubleshoot issues.
@@ -152,7 +151,7 @@ export default function PrivacyPolicyPage() {
                   <strong style={{ color: 'var(--lp-ink)' }}>Right to Withdraw Consent:</strong> You may withdraw consent at any time by removing optional API keys, disconnecting integrations, deleting individual resumes/profiles, disabling alerts, signing out of the Chrome Extension, or requesting permanent account deletion inside Settings. Withdrawing consent does not affect the lawfulness of actions already performed before withdrawal, though it may limit features that depend on the removed data.
                 </li>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>Mandatory Review Before Submission:</strong> ApplyJobs assists you in drafting text and filling form fields, but you remain the decision-maker who reviews every field, checks factual accuracy, resolves any human verification challenge directly, and clicks Submit.
+                  <strong style={{ color: 'var(--lp-ink)' }}>Mandatory Review Before Submission:</strong> JobSpirit assists you in drafting text and filling form fields, but you remain the decision-maker who reviews every field, checks factual accuracy, resolves any human verification challenge directly, and clicks Submit.
                 </li>
               </ul>
             </section>
@@ -164,7 +163,7 @@ export default function PrivacyPolicyPage() {
               </p>
               <ul style={{ marginTop: 12, paddingLeft: 20, color: 'var(--lp-muted)', display: 'grid', gap: 10 }}>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>Zero Silent Exfiltration When Signed Out:</strong> When you are signed out of the ApplyJobs extension, page-detection and quick-match content overlays do not transmit page text or URLs to ApplyJobs servers.
+                  <strong style={{ color: 'var(--lp-ink)' }}>Zero Silent Exfiltration When Signed Out:</strong> When you are signed out of the JobSpirit extension, page-detection and quick-match content overlays do not transmit page text or URLs to JobSpirit servers.
                 </li>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Active Tab &amp; Form Autofill:</strong> Only when you click detect, autofill, or start a queued auto-fill batch does the extension inspect form labels and inputs on the active tab to populate your saved profile facts and attach your selected resume file. Whenever a site presents a CAPTCHA, anti-bot challenge, or multi-factor login check, the extension pauses and leaves verification entirely to you.
@@ -173,7 +172,7 @@ export default function PrivacyPolicyPage() {
                   <strong style={{ color: 'var(--lp-ink)' }}>Local Job Board Discovery Storage:</strong> Discovery scans executed across your own signed-in Chrome tabs keep matched job cards locally in isolated extension storage (<code>chrome.storage.local</code>) until you choose to save, queue, or export specific roles.
                 </li>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>LinkedIn Chat &amp; Gmail Compose Safeguards:</strong> Extension helpers inspect visible LinkedIn conversation threads only when you tick the explicit opt-in consent box and click Write; no raw LinkedIn chat archive is saved on ApplyJobs databases. Gmail helpers open and populate a local draft inside Gmail and never transmit emails without your own click.
+                  <strong style={{ color: 'var(--lp-ink)' }}>LinkedIn Chat &amp; Gmail Compose Safeguards:</strong> Extension helpers inspect visible LinkedIn conversation threads only when you tick the explicit opt-in consent box and click Write; no raw LinkedIn chat archive is saved on JobSpirit databases. Gmail helpers open and populate a local draft inside Gmail and never transmit emails without your own click.
                 </li>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>No Remote Executable Code:</strong> All extension JavaScript is compiled and bundled locally within the signed Chrome Web Store package; no external script payloads are fetched or executed.
@@ -188,10 +187,10 @@ export default function PrivacyPolicyPage() {
               </p>
               <ul style={{ marginTop: 12, paddingLeft: 20, color: 'var(--lp-muted)', display: 'grid', gap: 10 }}>
                 <li>
-                  ApplyJobs requests the minimum OAuth scopes required solely to verify your identity or prepare/send outreach messages explicitly triggered by you.
+                  JobSpirit requests the minimum OAuth scopes required solely to verify your identity or prepare/send outreach messages explicitly triggered by you.
                 </li>
                 <li>
-                  ApplyJobs&apos; use and transfer to any other app of information received from Google APIs strictly adheres to the{' '}
+                  JobSpirit&apos; use and transfer to any other app of information received from Google APIs strictly adheres to the{' '}
                   <strong style={{ color: 'var(--lp-ink)' }}>Google API Services User Data Policy</strong> and{' '}
                   <strong style={{ color: 'var(--lp-ink)' }}>Chrome Web Store User Data Policy</strong>, including the Limited Use requirements.
                 </li>
@@ -207,7 +206,7 @@ export default function PrivacyPolicyPage() {
                 When you run AI resume tailoring, ATS analysis, cover-letter generation, or screening-question drafting, relevant job description excerpts and your selected profile fields are sent over HTTPS to the configured LLM provider (either your encrypted BYOK provider key or platform runtime provider if enabled).
               </p>
               <p style={{ marginTop: 10, color: 'var(--lp-muted)' }}>
-                ApplyJobs does <strong style={{ color: 'var(--lp-ink)' }}>not</strong> sell or pool candidate resumes to train proprietary foundation models. Prompts instruct providers to write strictly from verifiable profile facts without fabricating degrees, companies, dates, or metrics. Output remains subject to your mandatory review before use.
+                JobSpirit does <strong style={{ color: 'var(--lp-ink)' }}>not</strong> sell or pool candidate resumes to train proprietary foundation models. Prompts instruct providers to write strictly from verifiable profile facts without fabricating degrees, companies, dates, or metrics. Output remains subject to your mandatory review before use.
               </p>
             </section>
 
@@ -282,7 +281,7 @@ export default function PrivacyPolicyPage() {
                     to open the recovery screen and click <strong style={{ color: 'var(--lp-ink)' }}>&quot;Cancel Deletion &amp; Recover Account&quot;</strong>. Your profile, resumes, applications, and settings are immediately restored intact.
                   </li>
                   <li>
-                    <strong style={{ color: 'var(--lp-ink)' }}>Permanent Erasure After Day 30:</strong> Once 30 days pass without recovery, ApplyJobs permanently and irreversibly deletes your user account, candidate profiles, uploaded and tailored resume files (across server storage/ImageKit), applications, cover letters, outreach logs, alerts, saved jobs, queue entries, and encrypted BYOK keys, and deactivates any active recruiter boards linked to that account.
+                    <strong style={{ color: 'var(--lp-ink)' }}>Permanent Erasure After Day 30:</strong> Once 30 days pass without recovery, JobSpirit permanently and irreversibly deletes your user account, candidate profiles, uploaded and tailored resume files (across server storage/ImageKit), applications, cover letters, outreach logs, alerts, saved jobs, queue entries, and encrypted BYOK keys, and deactivates any active recruiter boards linked to that account.
                   </li>
                 </ol>
               </div>
@@ -301,7 +300,7 @@ export default function PrivacyPolicyPage() {
             <section id="children">
               <h2 className="lp-h3 lp-display">11. Eligibility &amp; Age Requirements</h2>
               <p style={{ marginTop: 10, color: 'var(--lp-muted)' }}>
-                ApplyJobs is intended for college students, graduates, working professionals, and authorized recruiters who are at least 18 years of age (or have verifiable parental/lawful guardian consent where applicable). We do not knowingly collect personal data from minors below permissible digital consent age. If you believe a minor has submitted personal data without lawful authorization, contact us promptly for removal.
+                JobSpirit is intended for college students, graduates, working professionals, and authorized recruiters who are at least 18 years of age (or have verifiable parental/lawful guardian consent where applicable). We do not knowingly collect personal data from minors below permissible digital consent age. If you believe a minor has submitted personal data without lawful authorization, contact us promptly for removal.
               </p>
             </section>
 
@@ -312,7 +311,7 @@ export default function PrivacyPolicyPage() {
               </p>
               <ul style={{ marginTop: 10, paddingLeft: 20, color: 'var(--lp-muted)', display: 'grid', gap: 6 }}>
                 <li>
-                  <strong style={{ color: 'var(--lp-ink)' }}>Designation:</strong> Grievance &amp; Compliance Officer, ApplyJobs (India)
+                  <strong style={{ color: 'var(--lp-ink)' }}>Designation:</strong> Grievance &amp; Compliance Officer, JobSpirit (India)
                 </li>
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Email (Grievance &amp; Support):</strong>{' '}
@@ -323,7 +322,7 @@ export default function PrivacyPolicyPage() {
                 <li>
                   <strong style={{ color: 'var(--lp-ink)' }}>Web Submission Form:</strong>{' '}
                   <Link href="/#feedback" style={{ textDecoration: 'underline', color: 'var(--lp-ink)' }}>
-                    ApplyJobs Feedback &amp; Support Portal
+                    JobSpirit Feedback &amp; Support Portal
                   </Link>
                 </li>
                 <li>
@@ -344,7 +343,7 @@ export default function PrivacyPolicyPage() {
 
       <footer className="lp-footer">
         <div className="lp-wrap lp-footer-in">
-          <span>ApplyJobs. Candidate-directed career assistant.</span>
+          <span>JobSpirit. Candidate-directed career assistant.</span>
           <nav aria-label="Footer">
             <Link href="/">Home</Link>
             <Link href="/pricing">Pricing</Link>

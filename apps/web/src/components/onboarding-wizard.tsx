@@ -442,7 +442,7 @@ export function OnboardingWizard({
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3 text-xs">
             <div className="text-muted-foreground">
-              Tip: Pin the <strong>ApplyJobs Chrome Extension</strong> on any LinkedIn, Workday, Greenhouse, or Internshala form and click Autofill.
+              Tip: Pin the <strong>JobSpirit Chrome Extension</strong> on any LinkedIn, Workday, Greenhouse, or Internshala form and click Autofill.
             </div>
             <div className="flex gap-2">
               <Link href="/pricing">

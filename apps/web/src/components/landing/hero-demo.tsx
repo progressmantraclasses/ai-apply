@@ -190,7 +190,7 @@ export function HeroDemo() {
       <div className="lp-fly-layer" ref={layer} aria-hidden />
       <figcaption className="lp-stage-cap">
         <span className="lp-key is-empty">Empty</span>
-        <span className="lp-key is-go">Filled by ApplyJobs</span>
+        <span className="lp-key is-go">Filled by JobSpirit</span>
         <span className="lp-key is-you">Your turn</span>
         {!reduced && (
           <button type="button" onClick={() => setPlaying((p) => !p)}>

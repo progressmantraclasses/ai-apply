@@ -7,14 +7,14 @@ This guide defines the exact workflow for scraping **custom (non-ATS) company ca
 
 Outputs produced by the workflow:
 - **CSV export:** [NON_ATS_ENGINEERING_FRESHER_INTERN_JOBS.csv](./NON_ATS_ENGINEERING_FRESHER_INTERN_JOBS.csv)
-- **ApplyJobs Job Board (PostgreSQL `jobs` table):** inserted under `JobSource` **`Non-ATS Engineering Career Pages`** (`sourceType: MANUAL`, `atsPlatform: CUSTOM_CAREER_URL`, `approvalStatus: APPROVED`, `isBoardActive: true`, `applicationMode: EXTERNAL_PORTAL`) with canonical deduplication.
+- **JobSpirit Job Board (PostgreSQL `jobs` table):** inserted under `JobSource` **`Non-ATS Engineering Career Pages`** (`sourceType: MANUAL`, `atsPlatform: CUSTOM_CAREER_URL`, `approvalStatus: APPROVED`, `isBoardActive: true`, `applicationMode: EXTERNAL_PORTAL`) with canonical deduplication.
 
 ---
 
 ## 1. Mandatory Rules
 
 ### A. Ignore Every Company Using a Known ATS
-Do **not** scrape any company whose career page (either listed in the `.md` file **or** discovered at runtime via redirect / iframe / embedded script / outbound job links) runs on a known ATS platform — those are synced separately via ApplyJobs' ATS sync engine:
+Do **not** scrape any company whose career page (either listed in the `.md` file **or** discovered at runtime via redirect / iframe / embedded script / outbound job links) runs on a known ATS platform — those are synced separately via JobSpirit' ATS sync engine:
 
 - Greenhouse (`greenhouse.io`)
 - Lever (`lever.co`)

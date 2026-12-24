@@ -12,10 +12,11 @@ import type {
 } from '@applypilot/shared-types';
 import { AppGate } from '@/components/app-gate';
 import { PricingShowcase } from '@/components/landing/pricing-section';
+import { PublicPricing } from '@/components/landing/public-pricing';
 import '@/components/landing/landing.css';
 import { useAuth } from '@/components/providers';
 import { Badge, Button, Card } from '@/components/ui';
-import { ApiError, apiFetch } from '@/lib/api';
+import { ApiError, apiFetch, getStoredTokens } from '@/lib/api';
 
 interface PlansResponse {
   currency: 'INR';
@@ -54,6 +55,12 @@ declare global {
 }
 
 export default function PricingPage() {
+  const { user, isLoading } = useAuth();
+  const [hasToken, setHasToken] = useState(false);
+  useEffect(() => setHasToken(Boolean(getStoredTokens().accessToken)), []);
+
+  // Visitors and crawlers see the plans; the billing screen is for signed-in users.
+  if (!user && !(hasToken && isLoading)) return <PublicPricing />;
   return (
     <AppGate>
       <PricingContent />
@@ -132,7 +139,7 @@ function PricingContent() {
           key: order.razorpayKeyId,
           amount: order.amountPaise,
           currency: order.currency,
-          name: 'ApplyJobs',
+          name: 'JobSpirit',
           description: `${order.planCode} — ${order.billingCycle.replace(/_/g, ' ')}`,
           order_id: order.orderId,
           prefill: {

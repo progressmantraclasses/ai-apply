@@ -3,6 +3,7 @@ import { getSiteUrl } from '@/lib/seo';
 
 const ALLOW_PUBLIC = [
   '/',
+  '/features',
   '/pricing',
   '/login',
   '/privacy',
@@ -12,10 +13,13 @@ const ALLOW_PUBLIC = [
   '/favicon.ico',
   '/icon.svg',
   '/logo.svg',
+  '/manifest.webmanifest',
   '/opengraph-image',
   '/twitter-image',
 ];
 const DISALLOW_PRIVATE = [
+  '/alerts',
+  '/apply-pack',
   '/dashboard',
   '/applications',
   '/auto-apply',
@@ -23,6 +27,7 @@ const DISALLOW_PRIVATE = [
   '/cover-letters',
   '/discover',
   '/email-finder',
+  '/insights',
   '/integrations',
   '/job-board',
   '/outreach',
@@ -46,8 +51,10 @@ export default function robots(): MetadataRoute.Robots {
     'ChatGPT-User',
     'Google-Extended',
     'ClaudeBot',
-    'anthropic-ai',
+    'Claude-User',
+    'Claude-SearchBot',
     'PerplexityBot',
+    'Perplexity-User',
     'Applebot-Extended',
   ];
 

@@ -1,4 +1,4 @@
-# ApplyJobs – Response Quality & Feature Roadmap
+# JobSpirit – Response Quality & Feature Roadmap
 
 > Goal: user ko **relevant jobs bina dhundhe mile**, aur **apply karna 1-2 click ka kaam** ho jaye.
 > Yeh analysis aapke actual code (`matching.module.ts`, `job-filter.ts`, `ai/quality/*`, `auto-apply`, `extension`) padh kar likha hai, generic advice nahi.

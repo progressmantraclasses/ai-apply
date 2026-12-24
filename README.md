@@ -1,4 +1,4 @@
-# ApplyPilot
+# JobSpirit
 
 AI-powered universal job discovery, transparent resume-to-job matching, guarded ATS autofill, startup hiring portal, and standalone admin console.
 

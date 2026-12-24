@@ -1,20 +1,14 @@
-import type { Metadata } from 'next';
 import type React from 'react';
-import { SEO_KEYWORDS } from '@/lib/seo';
+import { PRICING_CATALOG } from '@applypilot/config';
+import { pageMetadata } from '@/lib/seo';
 
-export const metadata: Metadata = {
-  title: 'Pricing & Student Plans — Free Auto Apply (₹0), Starter ₹49/mo, Pro ₹199/mo, Max ₹299/mo',
-  description:
-    'Transparent Indian Rupee pricing for ApplyJobs: Free apply jobs & free auto apply daily plan (1 tailored resume job, 2 AI emails & 2 LinkedIn messages/day), Student Starter ₹49/month or ₹129 for 3 months, Pro ₹199/month, Max ₹299/month.',
-  keywords: [
-    ...SEO_KEYWORDS,
-    'ApplyJobs pricing',
-    'free auto apply pricing',
-    '49 rupees AI job assistant',
-    'student placement pass India',
-  ],
-  alternates: { canonical: '/pricing' },
-};
+const prices = PRICING_CATALOG.map((p) => `${p.name} ₹${p.monthlyInr}`).join(', ');
+
+export const metadata = pageMetadata({
+  title: `Pricing: Free Plan, Paid From ₹${PRICING_CATALOG[0].monthlyInr} a Month`,
+  description: `JobSpirit pricing in rupees. Start free at ₹0, or upgrade: ${prices} a month. Compare autofills, resumes and emails.`,
+  path: '/pricing',
+});
 
 export default function PricingLayout({ children }: { children: React.ReactNode }) {
   return children;

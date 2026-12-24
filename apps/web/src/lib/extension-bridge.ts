@@ -37,7 +37,7 @@ function sendToExtension<T>(action: string, payload?: unknown, timeoutMs = 2000)
   return new Promise<T>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       window.removeEventListener('message', handler);
-      reject(new Error('ApplyJobs Chrome Extension did not respond. Make sure it is installed and reloaded.'));
+      reject(new Error('JobSpirit Chrome Extension did not respond. Make sure it is installed and reloaded.'));
     }, timeoutMs);
 
     const handler = (event: MessageEvent) => {

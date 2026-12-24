@@ -35,7 +35,7 @@ describe('Security Hardening Regression Suite', () => {
     expect(httpUrlSchema.safeParse('javascript:alert(1)').success).toBe(false);
     expect(httpUrlSchema.safeParse('data:text/html,<script>alert(1)</script>').success).toBe(false);
     expect(httpUrlSchema.safeParse('vbscript:msgbox(1)').success).toBe(false);
-    expect(httpUrlSchema.safeParse('https://applyjobs.shivamtiwari.me/jobs').success).toBe(true);
+    expect(httpUrlSchema.safeParse('https://jobspirit.shivamtiwari.me/jobs').success).toBe(true);
 
     const cleaned = guardAiOutput('Click javascript:alert(1) or data:text/html,hi or //evil.example/x', {
       allowedUrls: ['https://github.com/user'],

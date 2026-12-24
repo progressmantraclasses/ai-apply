@@ -1270,7 +1270,7 @@ function attachFile({ field, el }: FieldPlan, resume: ResumeDto | null): Outcome
   }
   return resume
     ? { status: 'review', value: resume.fileName, reason: `Resume "${resume.fileName}" ready — attach manually if portal blocks scripted upload.` }
-    : { status: 'missing', reason: 'No resume selected. Upload or select a resume in ApplyJobs.' };
+    : { status: 'missing', reason: 'No resume selected. Upload or select a resume in JobSpirit.' };
 }
 
 export abstract class BaseATSAdapter implements ATSAdapter {

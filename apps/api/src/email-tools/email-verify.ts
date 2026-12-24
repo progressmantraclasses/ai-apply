@@ -203,7 +203,7 @@ export function pickDefaultHeloHost(osHostname: string, envHost?: string): strin
   if (h.includes('.') && !/\.(local|localdomain|lan|home|internal)$/i.test(h)) {
     return h;
   }
-  return 'applyjobs.in';
+  return 'jobspirit.shivamtiwari.me';
 }
 
 /* ------------------------------------------------------------------- SMTP */

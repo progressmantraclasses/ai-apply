@@ -94,7 +94,7 @@ const COMMON_COMPANY_LOCALS = [
   'support',
   'founders',
 ];
-const USER_AGENT = 'ApplyJobsBot/1.0 (+email lookup; respects robots.txt)';
+const USER_AGENT = 'JobSpiritBot/1.0 (+email lookup; respects robots.txt)';
 
 interface SiteSnapshot {
   origin: string | null;

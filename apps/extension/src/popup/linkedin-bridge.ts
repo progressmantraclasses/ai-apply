@@ -35,7 +35,7 @@ function bridgeFile(): string {
 
 type Method = 'readChat' | 'compose' | 'send' | 'selection' | 'page';
 
-const NO_BRIDGE = 'ApplyJobs could not attach to this LinkedIn tab. Reload the extension, refresh the LinkedIn page once, and try again.';
+const NO_BRIDGE = 'JobSpirit could not attach to this LinkedIn tab. Reload the extension, refresh the LinkedIn page once, and try again.';
 
 /** Tabs that already run this popup's version of the bridge. A page load clears it, which the call itself detects. */
 const attached = new Set<number>();
@@ -136,7 +136,7 @@ export async function gmailCompose(input: { to?: string; subject: string; body: 
     target: { tabId },
     func: async (a: { to?: string; subject: string; body: string }) => {
       const api = (window as unknown as { __apGmail?: { compose: (x: unknown) => Promise<unknown> } }).__apGmail;
-      if (!api) return { __bridgeError: 'ApplyJobs could not attach to Gmail. Reload the extension, refresh Gmail once, and try again.' };
+      if (!api) return { __bridgeError: 'JobSpirit could not attach to Gmail. Reload the extension, refresh Gmail once, and try again.' };
       try {
         return await api.compose(a);
       } catch (e) {

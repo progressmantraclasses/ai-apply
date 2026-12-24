@@ -564,7 +564,7 @@ export class JobSourcesService {
     if (upper === 'JOBICY') {
       const url = 'https://jobicy.com/api/v2/remote-jobs?count=50';
       const res = await fetch(url, {
-        headers: { 'User-Agent': 'ApplyJobs-Scraper/1.0' },
+        headers: { 'User-Agent': 'JobSpirit-Scraper/1.0' },
         signal: AbortSignal.timeout(12000),
       });
       if (!res.ok) throw new Error(`Jobicy API responded with ${res.status}`);
@@ -672,7 +672,7 @@ export class JobSourcesService {
 
     const platform = (platformOverride || meta.detectedPlatform || 'CUSTOM_CAREER_URL').toUpperCase();
     const res = await safeFetch(careerUrl.trim(), {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ApplyJobs-Scraper/1.0)' },
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; JobSpirit-Scraper/1.0)' },
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok) {
@@ -733,7 +733,7 @@ export class JobSourcesService {
 
     try {
       const res = await safeFetch(url, {
-        headers: { 'User-Agent': 'ApplyJobs-ATS-Sync/1.0' },
+        headers: { 'User-Agent': 'JobSpirit-ATS-Sync/1.0' },
         signal: AbortSignal.timeout(12000),
       });
       if (res.ok) {
@@ -1232,7 +1232,7 @@ export class JobSourcesService {
     if (sourcePlatform !== 'LINKEDIN') {
       try {
         const res = await safeFetch(url, {
-          headers: { 'User-Agent': 'ApplyJobs-JobImporter/1.0' },
+          headers: { 'User-Agent': 'JobSpirit-JobImporter/1.0' },
           signal: AbortSignal.timeout(5000),
         });
         if (res.ok) {

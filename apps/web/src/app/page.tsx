@@ -1,60 +1,30 @@
-import type { Metadata } from 'next';
 import { HomeClient } from '@/components/home-client';
+import { JsonLd } from '@/components/json-ld';
 import {
-  SEO_KEYWORDS,
   buildFaqJsonLd,
-  buildHowToJsonLd,
   buildOrganizationJsonLd,
   buildSoftwareApplicationJsonLd,
   buildWebSiteJsonLd,
   getSiteUrl,
+  pageMetadata,
 } from '@/lib/seo';
 
-const siteUrl = getSiteUrl();
-
-export const metadata: Metadata = {
-  title: 'ApplyJobs — Free Auto Apply, Free Apply Jobs & AI Resume Tailor',
+export const metadata = pageMetadata({
+  title: 'JobSpirit: Free Auto Apply for Jobs in Chrome',
+  absoluteTitle: true,
   description:
-    'Free auto apply and free apply jobs in your Chrome: discover roles, tailor your resume honestly with ATS score estimates, and autofill 1000+ company career sites (Greenhouse, Lever, Ashby, Workday, LinkedIn, Naukri, Internshala, Wellfound). Free daily plan + ₹49/mo student tier.',
-  keywords: SEO_KEYWORDS,
-  alternates: {
-    canonical: '/',
-  },
-  openGraph: {
-    title: 'ApplyJobs — Free Auto Apply & Free Apply Jobs Workspace',
-    description:
-      'Discover jobs & 12+ startup boards, tailor resumes from real experience, run free auto apply across 1000+ company career sites in Chrome, write cover letters & verify recruiter emails.',
-    url: siteUrl,
-    siteName: 'ApplyJobs',
-    type: 'website',
-    locale: 'en_IN',
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: 'ApplyJobs — Free Auto Apply Chrome Extension & ATS Resume Tailor',
-    description:
-      'Free auto apply across 1000+ company career sites & Indian job portals in Chrome, truthful resume tailoring, 12+ YC/Wellfound boards, free daily tier or ₹49/mo for students.',
-  },
-};
+    'Auto apply to jobs for free in Chrome. JobSpirit finds openings, tailors your resume, fills applications and writes to recruiters. You review and submit.',
+  path: '/',
+});
 
 export default function HomePage() {
-  const jsonLdGraphs = [
-    buildOrganizationJsonLd(siteUrl),
-    buildWebSiteJsonLd(siteUrl),
-    buildSoftwareApplicationJsonLd(siteUrl),
-    buildHowToJsonLd(siteUrl),
-    buildFaqJsonLd(),
-  ];
-
+  const siteUrl = getSiteUrl();
   return (
     <>
-      {jsonLdGraphs.map((graph, index) => (
-        <script
-          key={index}
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(graph).replace(/</g, '\\u003c') }}
-        />
-      ))}
+      <JsonLd data={buildOrganizationJsonLd(siteUrl)} />
+      <JsonLd data={buildWebSiteJsonLd(siteUrl)} />
+      <JsonLd data={buildSoftwareApplicationJsonLd(siteUrl)} />
+      <JsonLd data={buildFaqJsonLd()} />
       <HomeClient />
     </>
   );

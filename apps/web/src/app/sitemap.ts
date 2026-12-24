@@ -1,52 +1,16 @@
 import type { MetadataRoute } from 'next';
+import { FEATURE_LINKS, featurePath } from '@/lib/feature-links';
 import { getSiteUrl } from '@/lib/seo';
+
+/** Update when the public copy changes. A date that moves on every build teaches crawlers to ignore it. */
+const CONTENT_UPDATED = '2026-12-24';
+const LEGAL_UPDATED = '2026-12-20';
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const siteUrl = getSiteUrl();
-  const now = new Date();
-
+  const content = ['/', '/features', ...FEATURE_LINKS.map((f) => featurePath(f.slug)), '/pricing'];
   return [
-    {
-      url: `${siteUrl}/`,
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 1.0,
-    },
-    {
-      url: `${siteUrl}/pricing`,
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 0.9,
-    },
-    {
-      url: `${siteUrl}/login`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.7,
-    },
-    {
-      url: `${siteUrl}/privacy`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.5,
-    },
-    {
-      url: `${siteUrl}/terms`,
-      lastModified: now,
-      changeFrequency: 'monthly',
-      priority: 0.5,
-    },
-    {
-      url: `${siteUrl}/llms.txt`,
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 0.8,
-    },
-    {
-      url: `${siteUrl}/llms-full.txt`,
-      lastModified: now,
-      changeFrequency: 'weekly',
-      priority: 0.7,
-    },
+    ...content.map((path) => ({ url: `${siteUrl}${path}`, lastModified: CONTENT_UPDATED })),
+    ...['/privacy', '/terms'].map((path) => ({ url: `${siteUrl}${path}`, lastModified: LEGAL_UPDATED })),
   ];
 }

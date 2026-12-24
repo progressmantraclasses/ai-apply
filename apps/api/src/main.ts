@@ -9,7 +9,7 @@ async function bootstrap() {
   // Must exceed the load balancer idle timeout (nginx 65s / ALB 60s) to avoid sporadic 502s.
   server.keepAliveTimeout = 70_000;
   server.headersTimeout = 75_000;
-  logger.log(`ApplyJobs API listening on http://localhost:${port}/api/v1 (Swagger: /api/docs)`);
+  logger.log(`JobSpirit API listening on http://localhost:${port}/api/v1 (Swagger: /api/docs)`);
 }
 
 bootstrap();

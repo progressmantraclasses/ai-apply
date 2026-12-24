@@ -279,7 +279,7 @@ export class JobHealthService {
     try {
       const res = await safeFetch(
         job.applicationUrl,
-        { headers: { 'user-agent': 'Mozilla/5.0 (compatible; ApplyJobsLinkCheck/1.0)' }, signal: AbortSignal.timeout(8000) },
+        { headers: { 'user-agent': 'Mozilla/5.0 (compatible; JobSpiritLinkCheck/1.0)' }, signal: AbortSignal.timeout(8000) },
         { maxBytes: 2_000_000 },
       );
       const body = res.status >= 200 && res.status < 300 ? (await res.text()).slice(0, 60_000) : '';

@@ -1,4 +1,4 @@
-# Scaling ApplyPilot
+# Scaling JobSpirit
 
 ## Honest capacity model
 "1M concurrent users" is an **infrastructure** target, not a code property. The code is now stateless and

@@ -105,10 +105,10 @@ export function AdminShell({
         <div className="flex h-14 items-center justify-between border-b border-zinc-800/80 px-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-md bg-zinc-100 text-zinc-950 font-bold text-xs tracking-tight">
-              AJ
+              JS
             </div>
             <div className="leading-none">
-              <span className="text-sm font-semibold tracking-tight text-white">ApplyJobs</span>
+              <span className="text-sm font-semibold tracking-tight text-white">JobSpirit</span>
               <span className="ml-1.5 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
                 Admin
               </span>

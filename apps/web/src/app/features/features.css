@@ -1,0 +1,114 @@
+/* Public feature pages. Colours and type come from landing.css. */
+.fp-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--lp-faint);
+}
+.fp-crumbs a:hover,
+.fp-prose a:hover {
+  color: var(--lp-ink);
+}
+.lp .fp-head .lp-h1 {
+  max-width: 22ch;
+}
+.lp .fp-head .lp-lead {
+  max-width: 68ch;
+}
+.fp-free {
+  margin-top: 28px;
+  max-width: 68ch;
+  padding: 16px 20px;
+  border-radius: 14px;
+  background: var(--lp-go-soft);
+}
+.fp-prose {
+  display: grid;
+  gap: 52px;
+  max-width: 760px;
+}
+.fp-prose h2 {
+  font-size: clamp(24px, 3vw, 32px);
+  font-weight: 700;
+  line-height: 1.15;
+}
+.fp-prose p,
+.fp-prose li {
+  color: var(--lp-muted);
+}
+.fp-prose p {
+  margin-top: 12px;
+}
+.lp .fp-prose ul,
+.lp .fp-prose ol {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding-left: 22px;
+}
+.lp .fp-prose ul {
+  list-style: disc;
+}
+.lp .fp-prose ol {
+  list-style: decimal;
+}
+.fp-sample {
+  margin: 16px 0 0;
+  padding: 20px;
+  border: 1px solid var(--lp-line);
+  border-radius: 14px;
+  background: var(--lp-surface);
+  white-space: pre-line;
+}
+.fp-table {
+  overflow-x: auto;
+  margin-top: 16px;
+}
+.fp-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.fp-table :is(th, td) {
+  padding: 12px 16px 12px 0;
+  border-bottom: 1px solid var(--lp-line);
+}
+.fp-table td {
+  color: var(--lp-muted);
+}
+.fp-cards {
+  display: grid;
+  gap: 16px;
+  margin-top: 28px !important;
+}
+.fp-cards a {
+  display: block;
+  height: 100%;
+  padding: 22px;
+  border: 1px solid var(--lp-line);
+  border-radius: 14px;
+  background: var(--lp-surface);
+  transition: border-color 0.15s;
+}
+.fp-cards a:hover {
+  border-color: var(--lp-ink);
+}
+.fp-cards strong {
+  font-size: 18px;
+}
+.fp-cards p {
+  margin-top: 6px;
+  color: var(--lp-muted);
+  font-size: 15px;
+}
+@media (min-width: 720px) {
+  .fp-cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (min-width: 1040px) {
+  .fp-cards {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}

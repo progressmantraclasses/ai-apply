@@ -1,6 +1,6 @@
 /*
  * Landing page scenes. One colour rule runs through all of them:
- *   grey = empty, green (go) = filled by ApplyJobs, amber (you) = your turn.
+ *   grey = empty, green (go) = filled by JobSpirit, amber (you) = your turn.
  *
  * Scroll-driven parts use `.k`. A section sets --s (0 to 1); each `.k` element gives its own start --at and speed
  * --sp, and gets --k (0 to 1) to style with. --s defaults to 1, so everything is finished without JavaScript.

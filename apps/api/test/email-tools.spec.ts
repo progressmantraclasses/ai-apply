@@ -75,7 +75,7 @@ describe('helpers', () => {
     expect(classifySmtpBlockReason({ code: 450, text: '450 greylisted' })).toBe('greylisted');
     expect(classifySmtpBlockReason({ code: 421, text: '421 too many connections rate limit' })).toBe('rate_limited');
     expect(summarizeSmtpDiagnostic(550, '550 5.7.1 Client host blocked using Spamhaus')).toMatch(/Spamhaus/);
-    expect(pickDefaultHeloHost('DESKTOP-1234')).toBe('applyjobs.in');
+    expect(pickDefaultHeloHost('DESKTOP-1234')).toBe('jobspirit.shivamtiwari.me');
     expect(pickDefaultHeloHost('mail.example.com')).toBe('mail.example.com');
     expect(pickDefaultHeloHost('box.local', 'verify.acme.com')).toBe('verify.acme.com');
   });
@@ -236,7 +236,7 @@ describe('smtpProbe against a local fake server', () => {
     });
     await new Promise<void>((r) => policyServer.listen(0, '127.0.0.1', r));
     const pPort = (policyServer.address() as { port: number }).port;
-    const out = await smtpProbeDetailed({ host: '127.0.0.1', port: pPort, helo: 'applyjobs.in', from: 'verify@applyjobs.in', rcpts: ['a@outlook.com'] });
+    const out = await smtpProbeDetailed({ host: '127.0.0.1', port: pPort, helo: 'jobspirit.shivamtiwari.me', from: 'verify@jobspirit.shivamtiwari.me', rcpts: ['a@outlook.com'] });
     await new Promise<void>((r) => policyServer.close(() => r()));
     expect(out[0]).toMatchObject({ outcome: 'unknown', policyRejected: true, blockReason: 'ip_policy', code: 550 });
   });

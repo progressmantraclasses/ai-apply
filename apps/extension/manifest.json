@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "ApplyJobs — AI Job Application Assistant",
-  "short_name": "ApplyJobs",
+  "name": "JobSpirit — AI Job Application Assistant",
+  "short_name": "JobSpirit",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
   "description": "Detect job applications on ATS sites, check match scores, draft grounded answers, and autofill forms with your review.",
@@ -21,7 +21,7 @@
   ],
   "action": {
     "default_popup": "dist/popup.html",
-    "default_title": "ApplyJobs Assistant",
+    "default_title": "JobSpirit Assistant",
     "default_icon": {
       "16": "dist/icon-16.png",
       "48": "dist/icon-48.png",
@@ -115,9 +115,7 @@
     },
     {
       "matches": [
-        "https://applyjobs.shivamtiwari.me/*",
-        "https://applyjobs.in/*",
-        "https://www.applyjobs.in/*",
+        "https://jobspirit.shivamtiwari.me/*",
         "http://localhost:3000/*",
         "http://127.0.0.1:3000/*"
       ],

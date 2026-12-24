@@ -1016,7 +1016,7 @@ export class AuthService {
     }
     if (purpose === 'login' && !existing) {
       throw new BadRequestException(
-        `No ApplyJobs account found for ${email}. Check your email spelling or switch to Create Account.`,
+        `No JobSpirit account found for ${email}. Check your email spelling or switch to Create Account.`,
       );
     }
     if (purpose === 'register' && existing) {
@@ -1089,7 +1089,7 @@ export class AuthService {
     }
 
     if (purpose === 'login') {
-      throw new BadRequestException(`No ApplyJobs account found for ${email}. Please sign up first.`);
+      throw new BadRequestException(`No JobSpirit account found for ${email}. Please sign up first.`);
     }
 
     const cleanName = input.fullName?.trim() || email.split('@')[0];

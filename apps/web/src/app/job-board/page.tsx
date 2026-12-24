@@ -197,7 +197,7 @@ function JobBoardContent() {
       setAnswerErrors({});
       setFeedback({
         tone: 'green',
-        text: 'Applied directly on ApplyJobs with your profile, resume, and answers!',
+        text: 'Applied directly on JobSpirit with your profile, resume, and answers!',
       });
       void queryClient.invalidateQueries({ queryKey: ['applications'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
@@ -299,7 +299,7 @@ function JobBoardContent() {
               <Badge tone="green">Auto-Expires Deadlines</Badge>
             </div>
             <p className="text-sm text-muted-foreground">
-              Active openings captured automatically whenever users fill application forms via the ApplyJobs Extension—kept visible until the apply deadline passes, then auto-removed.
+              Active openings captured automatically whenever users fill application forms via the JobSpirit Extension—kept visible until the apply deadline passes, then auto-removed.
             </p>
           </div>
 
@@ -526,7 +526,7 @@ function JobBoardContent() {
           <Briefcase className="mx-auto h-8 w-8 text-muted-foreground" />
           <p className="font-semibold">No active jobs match these filters</p>
           <p className="text-sm text-muted-foreground">
-            Clear filters or fill any job form with the ApplyJobs Extension—it will appear here automatically while open!
+            Clear filters or fill any job form with the JobSpirit Extension—it will appear here automatically while open!
           </p>
           {hasFilters && (
             <div className="pt-2">
@@ -604,7 +604,7 @@ function JobBoardContent() {
                     ) : null}
                     {job.applicationMode === 'OUR_PLATFORM' ? (
                       <Badge tone="green">
-                        Apply on ApplyJobs
+                        Apply on JobSpirit
                         {Array.isArray(job.customQuestions) && job.customQuestions.length > 0
                           ? ` · ${job.customQuestions.length} Qs`
                           : ''}
@@ -668,7 +668,7 @@ function JobBoardContent() {
                         disabled={applyPlatformMutation.isPending || Boolean(appliedIds[job.id])}
                         onClick={() => handlePlatformApplyClick(job)}
                       >
-                        {appliedIds[job.id] ? 'Applied ✓' : 'Apply on ApplyJobs'}
+                        {appliedIds[job.id] ? 'Applied ✓' : 'Apply on JobSpirit'}
                       </Button>
                     ) : (
                       <a
@@ -720,7 +720,7 @@ function JobBoardContent() {
           <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6 space-y-5">
             <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
               <div>
-                <Badge tone="green" className="mb-1">Apply on ApplyJobs</Badge>
+                <Badge tone="green" className="mb-1">Apply on JobSpirit</Badge>
                 <h3 className="text-lg font-bold">{applyingJob.title}</h3>
                 <p className="text-xs text-muted-foreground">
                   {applyingJob.companyName} · Your profile and the resume you pick below will be attached.

@@ -80,7 +80,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
         <div className="flex h-16 items-center justify-between border-b border-border px-5">
           <Link href={user?.role === 'RECRUITER' ? '/recruiter' : '/dashboard'} className="flex items-center gap-2 font-semibold tracking-tight">
             <BrandMark size={32} />
-            <span>ApplyJobs</span>
+            <span>JobSpirit</span>
           </Link>
           <button className="lg:hidden" onClick={() => setMobileOpen(false)} aria-label="Close navigation">
             <X className="h-5 w-5" />
@@ -141,7 +141,7 @@ export function SidebarShell({ children }: { children: React.ReactNode }) {
           <button onClick={() => setMobileOpen(true)} aria-label="Open navigation">
             <Menu className="h-5 w-5" />
           </button>
-          <span className="font-semibold text-sm">ApplyJobs</span>
+          <span className="font-semibold text-sm">JobSpirit</span>
           <button onClick={toggleTheme} aria-label="Toggle color theme">
             {theme === 'light' ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
           </button>

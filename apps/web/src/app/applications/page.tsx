@@ -104,7 +104,7 @@ function ApplicationsTracker() {
         <Skeleton className="h-64 w-full" />
       ) : !data?.items?.length ? (
         <Card className="p-8 text-center text-sm text-muted-foreground">
-          No applications tracked yet. Save jobs from Discover Jobs or use the ApplyJobs Chrome extension.
+          No applications tracked yet. Save jobs from Discover Jobs or use the JobSpirit Chrome extension.
         </Card>
       ) : view === 'board' ? (
         <div className="overflow-x-auto pb-2">

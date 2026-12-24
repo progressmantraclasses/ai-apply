@@ -52,7 +52,7 @@ export function WaitlistPricingAndForm({
           topic: TOPIC_LABELS[topic],
           message: message.trim(),
           source,
-          _subject: `ApplyJobs Feedback (${TOPIC_LABELS[topic]})`,
+          _subject: `JobSpirit Feedback (${TOPIC_LABELS[topic]})`,
         }),
       });
 
@@ -144,7 +144,7 @@ export function WaitlistPricingAndForm({
               className="lp-form-grid"
             >
               <input type="hidden" name="source" value={source} />
-              <input type="hidden" name="_subject" value={`ApplyJobs Feedback (${TOPIC_LABELS[topic]})`} />
+              <input type="hidden" name="_subject" value={`JobSpirit Feedback (${TOPIC_LABELS[topic]})`} />
 
               <div>
                 <h3 className="lp-display" style={{ fontSize: 22, fontWeight: 700 }}>

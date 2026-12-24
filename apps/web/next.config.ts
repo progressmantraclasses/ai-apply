@@ -74,6 +74,11 @@ const nextConfig: NextConfig = {
           ...securityHeaders,
         ],
       },
+      // Public pages hold no user data. "no-store" there would only slow down visitors and the back button.
+      ...['/', '/features/:path*', '/privacy', '/terms'].map((source) => ({
+        source,
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' }],
+      })),
     ];
   },
 };

@@ -21,8 +21,8 @@ class PopupErrorBoundary extends React.Component<
         <div className="container">
           <header className="header">
             <div className="brand">
-              <span className="logo">AJ</span>
-              <span>ApplyJobs</span>
+              <span className="logo">JS</span>
+              <span>JobSpirit</span>
             </div>
           </header>
           <main className="content">

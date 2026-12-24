@@ -292,7 +292,7 @@ function SettingsContent() {
                 Use Personal API Keys Only
               </p>
               <p className="text-xs text-muted-foreground">
-                When enabled, ApplyJobs only calls providers where you saved your own API key (never falls back to shared server keys).
+                When enabled, JobSpirit only calls providers where you saved your own API key (never falls back to shared server keys).
               </p>
             </div>
           </label>
@@ -427,7 +427,7 @@ function SettingsContent() {
               <h2 className="text-base font-semibold">Danger Zone: Delete Account &amp; Profile</h2>
             </div>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Schedule permanent deletion of your ApplyJobs account, candidate profiles, uploaded and tailored resumes, applications, outreach logs, saved jobs, and encrypted AI keys.
+              Schedule permanent deletion of your JobSpirit account, candidate profiles, uploaded and tailored resumes, applications, outreach logs, saved jobs, and encrypted AI keys.
             </p>
           </div>
           <Badge tone="red">{ACCOUNT_DELETION_GRACE_DAYS}-day recovery window</Badge>

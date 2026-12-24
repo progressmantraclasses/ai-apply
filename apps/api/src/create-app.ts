@@ -58,7 +58,9 @@ export function configureNestApp(app: NestExpressApplication): NestExpressApplic
   app.useGlobalFilters(new HttpExceptionFilter());
 
   const corsOrigin = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean)
+    ? process.env.CORS_ORIGIN.split(',')
+        .map((o) => o.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
     : [
         'http://localhost:3000',
         'http://localhost:3001',
@@ -71,7 +73,7 @@ export function configureNestApp(app: NestExpressApplication): NestExpressApplic
     .map((id) => id.trim())
     .filter(Boolean);
   if (!extensionIds.length && process.env.NODE_ENV === 'production') {
-    logger.warn('EXTENSION_IDS is not set: any browser extension can call this API. Set it to the ApplyJobs extension id.');
+    logger.warn('EXTENSION_IDS is not set: any browser extension can call this API. Set it to the JobSpirit extension id.');
   }
   const isAllowedExtension = (origin: string) => {
     if (!origin.startsWith('chrome-extension://')) return false;
@@ -92,7 +94,7 @@ export function configureNestApp(app: NestExpressApplication): NestExpressApplic
 
   if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true') {
     const swaggerConfig = new DocumentBuilder()
-      .setTitle('ApplyJobs API')
+      .setTitle('JobSpirit API')
       .setDescription('AI-powered universal job discovery and application automation API')
       .setVersion('0.1.0')
       .addBearerAuth()

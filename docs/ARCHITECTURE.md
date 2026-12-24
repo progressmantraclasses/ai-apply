@@ -1,8 +1,8 @@
-# ApplyPilot — System Architecture & Technical Specification
+# JobSpirit — System Architecture & Technical Specification
 
 ## 1. High-Level System Architecture
 
-ApplyPilot uses a **modular monolith** architecture in NestJS backed by BullMQ background workers, PostgreSQL 16, Redis 7, two separate Next.js 15 web surfaces (`web` for Candidates & Recruiters on port `3000`, `admin` for Operators on port `3001`), and a Manifest V3 Chrome Extension (`extension`) sharing typed contracts via workspace packages.
+JobSpirit uses a **modular monolith** architecture in NestJS backed by BullMQ background workers, PostgreSQL 16, Redis 7, two separate Next.js 15 web surfaces (`web` for Candidates & Recruiters on port `3000`, `admin` for Operators on port `3001`), and a Manifest V3 Chrome Extension (`extension`) sharing typed contracts via workspace packages.
 
 ```mermaid
 flowchart LR
@@ -267,7 +267,7 @@ All endpoints except public auth/billing-plans/health checks require `Authorizat
 | `GET /api/v1/jobs/:id` | Auth | Job detail & source info |
 | `POST /api/v1/jobs/search` | Auth | Body-based job search |
 | `POST /api/v1/jobs/import-url` | Auth | Import job posting from public URL |
-| `POST /api/v1/jobs/:id/apply-on-platform` | Auth | 1-click ApplyPilot direct apply for `OUR_PLATFORM` jobs |
+| `POST /api/v1/jobs/:id/apply-on-platform` | Auth | 1-click JobSpirit direct apply for `OUR_PLATFORM` jobs |
 | `POST /api/v1/jobs/sync` | Auth | Sync Greenhouse / Lever / Ashby single board |
 | `POST /api/v1/matching/analyze/:jobId` | Auth | Score job against candidate profile & resume |
 | `GET /api/v1/matching/recommendations` | Auth | Ranked job recommendations with transparent skill breakdown |

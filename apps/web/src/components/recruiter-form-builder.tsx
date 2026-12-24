@@ -708,7 +708,7 @@ export function RecruiterFormBuilder({
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge tone="green">
               {previewMeta.applicationMode === 'OUR_PLATFORM'
-                ? 'Apply on ApplyJobs'
+                ? 'Apply on JobSpirit'
                 : 'External Portal'}
             </Badge>
             <Badge tone="neutral">{previewMeta.workMode || 'Hybrid'}</Badge>

@@ -2,8 +2,8 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ApplyJobs Admin — God View Console',
-  description: 'Isolated ApplyJobs Administrator God View telemetry, user access, and revenue portal.',
+  title: 'JobSpirit Admin — God View Console',
+  description: 'Isolated JobSpirit Administrator God View telemetry, user access, and revenue portal.',
 };
 
 export default function AdminRootLayout({ children }: { children: React.ReactNode }) {

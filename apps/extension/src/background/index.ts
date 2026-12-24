@@ -344,7 +344,7 @@ async function processSingleQueueItem(
   }
 
   if (prepared.isInternalPortalJob) {
-    batchState.currentStep = 'Applying directly on ApplyJobs Portal…';
+    batchState.currentStep = 'Applying directly on JobSpirit Portal…';
     await persistAndBroadcastBatch();
     try {
       const updated = await extensionApi<AutoApplyQueueItemDto>(
@@ -358,7 +358,7 @@ async function processSingleQueueItem(
         status: updated.status,
         message:
           updated.status === 'APPLIED'
-            ? 'Applied directly on ApplyJobs'
+            ? 'Applied directly on JobSpirit'
             : updated.errorMessage || 'Answer custom questions on Job Board',
       });
     } catch (err) {

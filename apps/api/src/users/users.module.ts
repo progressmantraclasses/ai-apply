@@ -184,13 +184,13 @@ export class UsersService {
 
     const formattedDate = scheduledDeletionAt.toISOString().slice(0, 10);
     if (this.mailerService?.getStatus().configured) {
-      const webUrl = (process.env.NEXT_PUBLIC_WEB_URL || 'https://applyjobs.in').replace(/\/+$/, '');
+      const webUrl = (process.env.NEXT_PUBLIC_WEB_URL || 'https://jobspirit.shivamtiwari.me').replace(/\/+$/, '');
       void this.mailerService
         .sendMail({
           to: user.email,
-          subject: `ApplyJobs account scheduled for deletion on ${formattedDate}`,
+          subject: `JobSpirit account scheduled for deletion on ${formattedDate}`,
           text: [
-            'Your ApplyJobs account deletion request has been recorded.',
+            'Your JobSpirit account deletion request has been recorded.',
             '',
             `Scheduled permanent deletion date: ${formattedDate} (${ACCOUNT_DELETION_GRACE_DAYS}-day recovery window).`,
             '',

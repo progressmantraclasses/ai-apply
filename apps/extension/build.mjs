@@ -331,12 +331,12 @@ function writeZipFromDir(sourceDir, outFile) {
 }
 
 console.log(
-  `ApplyJobs Chrome Extension built to ${OUT_DIR === 'dist' ? 'apps/extension/dist' : OUT_DIR} (${isProd ? 'production' : 'local'}: API=${API_URL}, WEB=${WEB_URL})`,
+  `JobSpirit Chrome Extension built to ${OUT_DIR === 'dist' ? 'apps/extension/dist' : OUT_DIR} (${isProd ? 'production' : 'local'}: API=${API_URL}, WEB=${WEB_URL})`,
 );
 
 if (wantZip) {
   mkdirSync('release', { recursive: true });
-  const zipPath = `release/applyjobs-extension-v${distManifest.version}.zip`;
+  const zipPath = `release/jobspirit-extension-v${distManifest.version}.zip`;
   writeZipFromDir(OUT_DIR, zipPath);
   const kb = Math.round(statSync(zipPath).size / 1024);
   console.log(`Chrome Web Store ZIP created: apps/extension/${zipPath} (${kb} KB)`);

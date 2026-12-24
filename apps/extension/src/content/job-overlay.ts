@@ -2,7 +2,7 @@ import { extractOutreachContext } from './outreach-extract';
 
 /**
  * Shows a small "match %" badge on job pages (LinkedIn, Naukri, Indeed, Internshala...).
- * The page text is sent only to the user's own ApplyJobs account, and only when they are signed in.
+ * The page text is sent only to the user's own JobSpirit account, and only when they are signed in.
  * Nothing is stored, and the badge never touches the page's own elements (it lives in a shadow root).
  */
 
@@ -65,7 +65,7 @@ function render(m: QuickMatch) {
   head.setAttribute('tabindex', '0');
   head.setAttribute('aria-expanded', 'false');
   const title = document.createElement('span');
-  title.textContent = m.excludedReason ? 'Not a fit' : `ApplyJobs match ${m.matchScore}%`;
+  title.textContent = m.excludedReason ? 'Not a fit' : `JobSpirit match ${m.matchScore}%`;
   const close = document.createElement('button');
   close.textContent = '✕';
   close.setAttribute('aria-label', 'Hide match badge');

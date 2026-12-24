@@ -249,7 +249,7 @@ export function AutoApplyPanel({ compact = false }: { compact?: boolean }) {
     if (!ping.connected) {
       setFeedback({
         tone: 'red',
-        text: 'ApplyJobs Chrome Extension is not responding on this tab. Open chrome://extensions, reload ApplyJobs, and refresh this page.',
+        text: 'JobSpirit Chrome Extension is not responding on this tab. Open chrome://extensions, reload JobSpirit, and refresh this page.',
       });
       return;
     }

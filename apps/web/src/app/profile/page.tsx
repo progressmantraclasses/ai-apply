@@ -1007,7 +1007,7 @@ function ProfileEditor() {
             Delete Entire Account &amp; Data
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Need to permanently erase your ApplyJobs account, all profile versions, and uploaded resumes? You can request deletion with a 30-day recovery window in Settings.
+            Need to permanently erase your JobSpirit account, all profile versions, and uploaded resumes? You can request deletion with a 30-day recovery window in Settings.
           </p>
         </div>
         <Link

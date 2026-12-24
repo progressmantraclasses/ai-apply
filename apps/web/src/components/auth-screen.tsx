@@ -371,7 +371,7 @@ export function AuthScreen({ initialMode = 'login' }: { initialMode?: 'login' | 
           <div className="flex justify-center">
             <BrandMark size={40} />
           </div>
-          <h1 className="text-2xl font-semibold tracking-tight">ApplyJobs</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">JobSpirit</h1>
           <p className="text-sm text-muted-foreground">
             {accountType === 'recruiter'
               ? mode === 'login'

@@ -36,9 +36,9 @@ function Header() {
   return (
     <header className="lp-header">
       <div className="lp-wrap lp-header-in">
-        <Link href="/" className="lp-brand lp-display" aria-label="ApplyJobs home">
+        <Link href="/" className="lp-brand lp-display" aria-label="JobSpirit home">
           <BrandMark size={30} />
-          ApplyJobs
+          JobSpirit
         </Link>
         <nav className="lp-nav" aria-label="Sections">
           {NAV.map((n) => (
@@ -88,7 +88,7 @@ function Hero() {
           <div className="lp-hero2-copy">
             <h1 className="lp-display">Stop retyping yourself into every application.</h1>
             <p className="lp-lead">
-              ApplyJobs finds jobs, tailors your resume and fills the forms in your Chrome. You check and press submit.
+              JobSpirit is a free auto apply extension for Chrome. It finds jobs, tailors your resume and fills the forms. You check and press submit.
             </p>
             <div className="lp-cta-row">
               <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
@@ -119,7 +119,9 @@ function Features() {
         <div className="lp-wrap">
           <div className="lp-head">
             <h2 className="lp-h2 lp-display">All {TOTAL_FEATURES} features at a glance.</h2>
-            <p className="lp-sub">The pictures tell you most of it.</p>
+            <p className="lp-sub">
+              The pictures tell you most of it. For the details, <Link href="/features" style={{ textDecoration: 'underline' }}>read about each feature</Link>.
+            </p>
           </div>
           {FEATURE_GROUPS.map((g) => (
             <div className="lp-fg" key={g.id} data-anchor={`f-${g.id}`}>

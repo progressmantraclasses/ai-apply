@@ -587,7 +587,7 @@ export interface PlanLimits {
   emailChecksPerDay: number | null;
 }
 
-/** What each plan allows. Pro runs on the user's own AI key; the others run on ApplyJobs' AI. Days are UTC days. */
+/** What each plan allows. Pro runs on the user's own AI key; the others run on JobSpirit' AI. Days are UTC days. */
 export const PLAN_LIMITS: Record<PlanCode, PlanLimits> = {
   FREE: {
     autofills: 5,

@@ -1,4 +1,4 @@
-# ApplyPilot – AI Writing Quality Plan (target: 10/10 per feature)
+# JobSpirit – AI Writing Quality Plan (target: 10/10 per feature)
 
 Scope: resume writing and ATS score, resume context for form filling, outreach emails, cover letters, and question answers.
 Goal: everything the product writes for the user reads like the user wrote it, is relevant to the job and company, and never states anything untrue.

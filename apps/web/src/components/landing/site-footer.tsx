@@ -1,34 +1,29 @@
 import React from 'react';
 import Link from 'next/link';
 import { BrandMark } from '@/components/brand-logo';
+import { FEATURE_LINKS, featurePath } from '@/lib/feature-links';
 
 const COLUMNS: Array<{ title: string; links: Array<[label: string, href: string]> }> = [
   {
     title: 'Product',
     links: [
-      ['How it works', '#how'],
-      ['Supported sites', '#sites'],
-      ['Proof', '#proof'],
-      ['Pricing', '#pricing'],
-      ['Questions', '#faq'],
+      ['How it works', '/#how'],
+      ['Supported sites', '/#sites'],
+      ['Proof', '/#proof'],
+      ['Pricing', '/pricing'],
+      ['Questions', '/#faq'],
       ['Sign in', '/login'],
     ],
   },
   {
     title: 'Features',
-    links: [
-      ['Find jobs', '#f-find'],
-      ['Prepare your resume', '#f-prepare'],
-      ['Autofill and apply', '#f-apply'],
-      ['Reach recruiters', '#f-reach'],
-      ['Track applications', '#f-track'],
-    ],
+    links: [['All features', '/features'], ...FEATURE_LINKS.map((f): [string, string] => [f.label, featurePath(f.slug)])],
   },
   { title: 'Hiring', links: [['Recruiter portal', '/recruiter']] },
   {
     title: 'Company',
     links: [
-      ['Feedback', '#feedback'],
+      ['Feedback', '/#feedback'],
       ['Contact', 'mailto:contact@codespirit.in'],
       ['Privacy policy', '/privacy'],
       ['Terms of service', '/terms'],
@@ -43,9 +38,9 @@ export function SiteFooter() {
       <div className="lp-foot-in">
         <div className="lp-foot-top">
           <div className="lp-foot-about">
-            <Link href="/" className="lp-brand lp-display" aria-label="ApplyJobs home">
+            <Link href="/" className="lp-brand lp-display" aria-label="JobSpirit home">
               <BrandMark size={28} />
-              ApplyJobs
+              JobSpirit
             </Link>
             <p>An assistant for job applications. It fills the forms, you review and submit.</p>
             <span>Web and Chrome extension</span>
@@ -54,7 +49,7 @@ export function SiteFooter() {
             <nav key={c.title} aria-label={c.title}>
               <h2>{c.title}</h2>
               {c.links.map(([label, href]) =>
-                href.startsWith('/') && !href.endsWith('.txt') ? (
+                href.startsWith('/') && !href.includes('#') && !href.endsWith('.txt') ? (
                   <Link key={label} href={href}>
                     {label}
                   </Link>
@@ -69,12 +64,12 @@ export function SiteFooter() {
         </div>
         <svg className="lp-foot-word" viewBox="0 0 1000 232" aria-hidden focusable="false">
           <text x="-6" y="182" textLength="1010" lengthAdjust="spacingAndGlyphs">
-            ApplyJobs
+            JobSpirit
           </text>
         </svg>
         <div className="lp-foot-end">
-          <span>© {new Date().getFullYear()} ApplyJobs. All rights reserved.</span>
-          <span>applyjobs.in</span>
+          <span>© {new Date().getFullYear()} JobSpirit. All rights reserved.</span>
+          <span>JobSpirit by CodeSpirit</span>
         </div>
       </div>
     </footer>

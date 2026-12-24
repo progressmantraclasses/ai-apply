@@ -1931,7 +1931,7 @@ export class AdminService {
         port: null,
         secure: false,
         userMasked: null,
-        from: 'ApplyJobs <noreply@applypilot.local>',
+        from: 'JobSpirit <noreply@applypilot.local>',
       };
     }
     return this.mailerService.getStatus();
@@ -1955,9 +1955,9 @@ export class AdminService {
         .replace(/'/g, '&#39;');
     const sent = await this.mailerService.sendMail({
       to: cleanTo,
-      subject: 'ApplyJobs SMTP Test Email',
+      subject: 'JobSpirit SMTP Test Email',
       text: `SMTP delivery test succeeded via ${verified.driver} (${verified.details}).`,
-      html: `<p><strong>ApplyJobs SMTP test succeeded</strong> via <code>${esc(verified.driver)}</code>.</p><p>${esc(verified.details)}</p>`,
+      html: `<p><strong>JobSpirit SMTP test succeeded</strong> via <code>${esc(verified.driver)}</code>.</p><p>${esc(verified.details)}</p>`,
     });
     return {
       ok: true,

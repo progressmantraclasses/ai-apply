@@ -6,6 +6,7 @@ import { Menu, Moon, Sun, X } from 'lucide-react';
 import { PLAN_LIMITS } from '@applypilot/config';
 import { BrandMark } from '@/components/brand-logo';
 import { useTheme } from '@/components/providers';
+import { featurePath, type FeatureSlug } from '@/lib/feature-links';
 import { HeroDemo } from './hero-demo';
 import { FeatureArt } from './feature-art';
 import { usePlayOnView } from './motion';
@@ -80,16 +81,32 @@ function Header() {
   );
 }
 
+const HERO_LINKS: Array<[label: string, slug: FeatureSlug]> = [
+  ['AI tailored resumes', 'ai-resume-tailor'],
+  ['ATS score', 'ats-score-checker'],
+  ['Startup job boards', 'startup-job-boards'],
+];
+
 function Hero() {
   return (
     <SlowScroll hold={0.6}>
       <section className="lp-hero2">
         <div className="lp-wrap lp-hero2-in">
           <div className="lp-hero2-copy">
+            <p className="lp-pill">
+              <i aria-hidden /> Free auto apply in your Chrome
+            </p>
             <h1 className="lp-display">Stop retyping yourself into every application.</h1>
             <p className="lp-lead">
-              JobSpirit is a free auto apply extension for Chrome. It finds jobs, tailors your resume and fills the forms. You check and press submit.
+              JobSpirit finds jobs, tailors your resume to each one and fills the forms. You check and press submit.
             </p>
+            <ul className="lp-hero2-chips">
+              {HERO_LINKS.map(([label, slug]) => (
+                <li key={slug}>
+                  <Link href={featurePath(slug)}>{label}</Link>
+                </li>
+              ))}
+            </ul>
             <div className="lp-cta-row">
               <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">
                 Start free

@@ -99,13 +99,49 @@
   text-wrap: balance;
 }
 .lp-hero2 {
+  position: relative;
+  isolation: isolate;
   padding: 36px 0 48px;
+}
+/* faint grid that fades out towards the edges */
+.lp-hero2::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(var(--lp-line) 1px, transparent 1px) 0 0 / 56px 56px, linear-gradient(90deg, var(--lp-line) 1px, transparent 1px) 0 0 / 56px 56px;
+  -webkit-mask-image: radial-gradient(ellipse 75% 75% at 50% 0, rgba(0, 0, 0, 0.75), transparent);
+  mask-image: radial-gradient(ellipse 75% 75% at 50% 0, rgba(0, 0, 0, 0.75), transparent);
+  pointer-events: none;
+}
+.lp-hero2 .lp-pill {
+  margin-bottom: 20px;
+  font-size: 14px;
+}
+.lp-hero2-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px !important;
+}
+.lp-hero2-chips a {
+  display: block;
+  padding: 6px 13px;
+  border: 1px solid var(--lp-line-strong);
+  border-radius: 999px;
+  background: var(--lp-surface);
+  font-size: 14px;
+  font-weight: 600;
+  transition: border-color 0.15s;
+}
+.lp-hero2-chips a:hover {
+  border-color: var(--lp-ink);
 }
 .lp-hero2 h1 {
   font-size: clamp(40px, 7.4vw, 72px);
   font-weight: 700;
-  line-height: 0.98;
-  letter-spacing: -0.045em;
+  line-height: 1.04;
+  letter-spacing: -0.04em;
   text-wrap: balance;
 }
 .lp-hero2 .lp-lead {
@@ -136,7 +172,7 @@
     gap: clamp(32px, 4vw, 56px);
   }
   .lp-hero2 h1 {
-    font-size: clamp(40px, min(4.1vw, 10svh), 58px);
+    font-size: clamp(36px, min(3.5vw, 9svh), 45px);
   }
   .lp-hero2 .lp-stage {
     margin-top: 0;

@@ -4,6 +4,7 @@ import { composeLinkedInMessage, sendLinkedInMessage } from './linkedin-compose'
 import { extractOutreachContext } from './outreach-extract';
 import type {
   ATSPlatform,
+  AutofillDocumentFile,
   AutomationMode,
   CandidateProfileDto,
   ResumeDto,
@@ -24,6 +25,7 @@ export type ContentRequest =
       type: 'AUTOFILL_PAGE';
       profile: CandidateProfileDto;
       resume: ResumeDto | null;
+      coverLetter?: AutofillDocumentFile | null;
       answers: Record<string, string>;
       /** First pass: use saved data and the given answers only, never ask the server to pick an option. */
       savedOnly?: boolean;
@@ -165,6 +167,7 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
           const resp = (await chrome.runtime.sendMessage({
             type: 'AI_SELECT_OPTION',
             profileId: message.profile.id,
+            resumeId: message.resume?.id,
             label,
             desiredValue: targetValue,
             options,
@@ -181,6 +184,7 @@ window.__applypilotMessageHandler = async (message, sendResponse) => {
         message.answers,
         document,
         message.savedOnly ? undefined : resolveOption,
+        { coverLetter: message.coverLetter ?? null },
       );
       safeRespond({ fillResult });
       return;

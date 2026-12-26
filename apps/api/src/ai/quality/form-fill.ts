@@ -84,9 +84,9 @@ const chunk = <T>(items: T[], size: number): T[][] => {
 
 function buildShortPrompt(batch: Pending[], ctx: FormFillContext): string {
   return [
-    'Fill each form field using ONLY the verified data below. Return JSON {"values": {"<fieldId>": string|null}, "evidence": {"<fieldId>": "<fact id>"}}.',
-    'Rules: for fields with options, return ONE option exactly as written. If a field has "known", that is the true value: pick the option closest to it. Text fields: at most one short sentence. Unknown or not in the data: null (never guess, never invent numbers, names or dates).',
-    'For Yes/No fields answer "Yes" only when one fact proves it and give that fact id in "evidence"; otherwise null. A missing skill is null, not "No".',
+    'Fill each form field using ONLY the verified data below (both FACTS and RESUME TEXT). Return JSON {"values": {"<fieldId>": string|null}, "evidence": {"<fieldId>": "<fact id or resume>"}}.',
+    'Rules: for fields with options, return ONE option exactly as written. If a field has "known", that is the true value: pick the option closest to it. For remaining unanswered options or short fields, check RESUME TEXT too and pick the closest truthful option supported by the resume. Text fields: at most one short sentence. Unknown or not in the data/resume: null (never guess, never invent numbers, names or dates).',
+    'For Yes/No fields answer "Yes" only when one fact or the resume text proves it and give that fact id (or "resume") in "evidence"; otherwise null. A missing skill is null, not "No".',
     'Do not include salary, notice period or demographic data.',
     `Fields: ${JSON.stringify(
       batch.map(({ f, known }) => ({
@@ -164,8 +164,18 @@ export async function mapFormFields(fields: FormField[], input: FormFillContext,
       const raw = values[f.id];
       let value = validateOption(typeof raw === 'string' ? raw.trim() : null, f.options);
       if (value && type === 'yes_no') {
-        const proof = ctx.bank.facts.some((x) => x.id === evidence[f.id]);
-        if (!/^\s*(yes|y|true)\b/i.test(value) || !proof) value = null;
+        const cited = String(evidence[f.id] ?? '').trim();
+        const factProof = ctx.bank.facts.some((x) => x.id === cited);
+        const labelWords = f.label
+          .toLowerCase()
+          .split(/[^a-z0-9+#.]+/)
+          .filter((w) => w.length >= 3 && !/^(are|you|your|have|has|had|ever|with|any|the|and|for|that|this|from|been|can|will|would|did|does|do|work|working|worked|experience|experienced|years?|year|months?|proficient|familiar|knowledge|skill|skills|willing|able|comfortable)$/.test(w));
+        const resumeProof =
+          cited.toLowerCase() === 'resume' &&
+          Boolean(ctx.resumeText?.trim()) &&
+          labelWords.length > 0 &&
+          labelWords.some((w) => ctx.bank.corpus.includes(w));
+        if (!/^\s*(yes|y|true)\b/i.test(value) || (!factProof && !resumeProof)) value = null;
       } else if (value && !f.options?.length) {
         // Free-text values are checked against the facts as well (numbers, skills, employers).
         const g = checkGrounding(value, ctx.bank, { allowNames: [ctx.job?.company ?? '', ctx.job?.title ?? ''], contextText: ctx.job?.description });

@@ -1,5 +1,6 @@
 import type {
   ATSPlatform,
+  AutomationMode,
   CandidateProfileDto,
   FieldFillDetail,
   FillResult,
@@ -7,9 +8,12 @@ import type {
   FormSchema,
   JobDetails,
   ResumeDto,
+  SubmissionResult,
+  ValidationResult,
 } from '@applypilot/shared-types';
 import {
   BaseATSAdapter,
+  attachDocumentToInput,
   closeDropdown,
   controlValue,
   fallbackFieldId,
@@ -22,6 +26,7 @@ import {
   setNativeControlValue,
   simulateRealClick,
   waitFor,
+  type ExtraUploadFiles,
 } from './base';
 import { validateOption } from './options';
 
@@ -44,7 +49,7 @@ const isOtherChoice = (text: string) => /^(__other_option__|other:?)$/i.test(tex
 export class GoogleFormsAdapter extends BaseATSAdapter {
   readonly platform: ATSPlatform = 'GOOGLE_FORMS';
   readonly displayName = 'Google Forms';
-  readonly supportsAutoSubmit = false;
+  readonly supportsAutoSubmit = true;
 
   async detect(url: string, _doc?: Document): Promise<boolean> {
     return url.toLowerCase().includes('docs.google.com/forms');
@@ -165,6 +170,35 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
         rememberElement(field, item);
         fields.push(field);
         customQuestions.push(field);
+        return;
+      }
+
+      // Google Forms file upload questions: native <input type="file"> (rare) or Google Drive Picker "Add file" button.
+      const fileInput = item.querySelector('input[type="file"]') as HTMLInputElement | null;
+      const addFileBtn =
+        fileInput ??
+        (Array.from(item.querySelectorAll('button, [role="button"]')).find((btn) =>
+          /^add\s+file$/i.test(
+            (btn.getAttribute('aria-label') || btn.textContent || '').replace(/\s+/g, ' ').trim(),
+          ),
+        ) as HTMLElement | undefined) ??
+        (item.querySelector('[aria-label*="Add file" i], [data-action-id*="upload" i]') as HTMLElement | null);
+
+      if (addFileBtn) {
+        addFileBtn.setAttribute('data-applypilot-gf', fieldId);
+        const semanticKey = inferSemanticKey(cleanLabel, '', 'file');
+        const field: FormField = {
+          id: fieldId,
+          name: fieldId,
+          label: cleanLabel,
+          type: 'file',
+          required,
+          semanticKey,
+          selectorHint: `[data-applypilot-gf="${fieldId}"]`,
+        };
+        rememberElement(field, addFileBtn);
+        fields.push(field);
+        if (!semanticKey) customQuestions.push(field);
       }
     });
 
@@ -179,16 +213,18 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
 
   override async fillApplication(
     profile: CandidateProfileDto,
-    _resume: ResumeDto | null,
+    resume: ResumeDto | null,
     answers: Record<string, string> = {},
     doc?: Document,
     _onResolveOption?: (label: string, targetValue: string, options: string[]) => Promise<string | null>,
+    extraFiles?: ExtraUploadFiles,
   ): Promise<FillResult> {
     const schema = await this.detectForm(doc);
     const details: FieldFillDetail[] = [];
     const missingFields: string[] = [];
     const warnings: string[] = [];
     let filledCount = 0;
+    let notedDrivePicker = false;
 
     if (schema.hasCaptcha) warnings.push('CAPTCHA detected on page. User must complete verification manually.');
 
@@ -199,6 +235,47 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
         details.push({ fieldId: field.id, label: field.label, value, status, ...(reason ? { reason } : {}) });
       };
       const kept = 'Already filled in on the page; kept as it is.';
+      if (field.type === 'file') {
+        const isNativeFile = Boolean(el && el.tagName?.toLowerCase() === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'file');
+        if (isNativeFile) {
+          const outcome = attachDocumentToInput(el, field.semanticKey, field.label, resume, extraFiles);
+          if (outcome.status === 'filled') add('FILLED', outcome.value, outcome.note);
+          else if (outcome.status === 'review') add('NEEDS_REVIEW', outcome.value, outcome.reason);
+          else if (outcome.status === 'missing') add('MISSING_DATA', '', outcome.reason);
+        } else {
+          if (!notedDrivePicker) {
+            notedDrivePicker = true;
+            warnings.push(
+              'Google Forms uses Google Drive Picker for file uploads (Chrome blocks extensions from uploading into it). Download your file from JobSpirit and click "Add file" to attach.',
+            );
+          }
+          if (field.semanticKey === 'resume') {
+            add(
+              'NEEDS_REVIEW',
+              resume?.fileName || '',
+              resume
+                ? `Google Forms requires manual upload via Google Drive Picker. Download "${resume.fileName}" below and click "Add file".`
+                : 'No resume selected. Upload or select a resume in JobSpirit, then click "Add file" in Google Forms.',
+            );
+          } else if (field.semanticKey === 'coverLetter') {
+            const cl = extraFiles?.coverLetter;
+            add(
+              'NEEDS_REVIEW',
+              cl?.fileName || '',
+              cl
+                ? `Google Forms requires manual upload via Google Drive Picker. Download "${cl.fileName}" below and click "Add file".`
+                : 'No cover letter generated for this job yet — generate one in JobSpirit or attach manually via "Add file".',
+            );
+          } else {
+            add(
+              'NEEDS_REVIEW',
+              '',
+              `Google Forms requires manual upload via Google Drive Picker — please upload "${field.label}".`,
+            );
+          }
+        }
+        continue;
+      }
       if (field.semanticKey && !isAutofillFieldEnabled(field.semanticKey, profile)) {
         add('NEEDS_REVIEW', '', 'Disabled in Fields to autofill settings.');
         continue;
@@ -284,6 +361,147 @@ export class GoogleFormsAdapter extends BaseATSAdapter {
       details,
       missingFields,
       warnings,
+    };
+  }
+
+  override async validateForm(doc?: Document): Promise<ValidationResult> {
+    const schema = await this.detectForm(doc);
+    const missingRequiredFields: string[] = [];
+    const warnings: string[] = [];
+
+    if (schema.hasCaptcha) {
+      warnings.push('CAPTCHA present — manual completion required.');
+    }
+
+    if (doc) {
+      const items = Array.from(doc.querySelectorAll('[role="listitem"]'));
+      for (const field of schema.fields) {
+        if (!field.required) continue;
+        const card = items.find((item) => {
+          const h = (item.querySelector('[role="heading"], .M7eMe')?.textContent || '')
+            .replace(/\s*\*\s*$/, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          return h === field.label;
+        });
+        if (!card) continue;
+
+        let filled = false;
+        if (field.type === 'radio' || field.type === 'checkbox') {
+          filled = Boolean(card.querySelector(`[role="${field.type}"][aria-checked="true"]`));
+        } else if (field.type === 'select') {
+          const opt = card.querySelector('[role="option"][aria-selected="true"]');
+          const txt = opt ? optionText(opt) : '';
+          filled = Boolean(txt && !/^choose$/i.test(txt));
+        } else if (field.type === 'file') {
+          const nativeFile = card.querySelector('input[type="file"]') as HTMLInputElement | null;
+          filled = Boolean(
+            (nativeFile?.files && nativeFile.files.length > 0) ||
+              card.querySelector('[aria-label*="Remove" i], [aria-label*="Delete" i]'),
+          );
+        } else {
+          const input = card.querySelector('input:not([type="hidden"]), textarea') as HTMLElement | null;
+          filled = Boolean(input && controlValue(input));
+        }
+        if (!filled) missingRequiredFields.push(field.label);
+      }
+    }
+
+    return {
+      valid: missingRequiredFields.length === 0 && !schema.hasCaptcha,
+      missingRequiredFields,
+      warnings,
+    };
+  }
+
+  override async submitApplication(
+    mode: AutomationMode,
+    explicitUserApproval: boolean,
+    doc?: Document,
+  ): Promise<SubmissionResult> {
+    const validation = await this.validateForm(doc);
+    if (!validation.valid) {
+      return {
+        submitted: false,
+        mode,
+        status: 'BLOCKED',
+        message: `Cannot submit Google Form: missing required fields (${validation.missingRequiredFields.join(', ')}) or verification gate present.`,
+      };
+    }
+
+    if (mode === 'AUTOFILL') {
+      return {
+        submitted: false,
+        mode,
+        status: 'MANUAL_REQUIRED',
+        message: 'Google Forms is configured for manual submission in Autofill mode.',
+      };
+    }
+
+    if (!explicitUserApproval) {
+      return {
+        submitted: false,
+        mode,
+        status: 'AWAITING_APPROVAL',
+        message: 'Explicit user approval is required before submitting this Google Form.',
+      };
+    }
+
+    if (mode === 'APPROVAL') {
+      return {
+        submitted: false,
+        mode,
+        status: 'AWAITING_APPROVAL',
+        message: 'Approval mode stages the Google Form for your final review click.',
+      };
+    }
+
+    if (doc) {
+      const submitBtn = Array.from(doc.querySelectorAll('div[role="button"], button, span[role="button"]')).find((el) => {
+        const label = (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^submit$/i.test(label);
+      }) as HTMLElement | undefined;
+
+      if (submitBtn) {
+        simulateRealClick(submitBtn);
+        const confirmed = await waitFor(
+          doc,
+          () => {
+            const href = (doc.location?.href || '').toLowerCase();
+            const txt = (doc.body?.textContent || '').toLowerCase();
+            const stillHasSubmit = Array.from(doc.querySelectorAll('div[role="button"], button, span[role="button"]')).some(
+              (el) => /^submit$/i.test((el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim()),
+            );
+            return (
+              href.includes('formresponse') ||
+              /your response has been recorded|response submitted|thank you/i.test(txt) ||
+              !stillHasSubmit
+            );
+          },
+          2500,
+        );
+        if (confirmed) {
+          return {
+            submitted: true,
+            mode,
+            status: 'SUBMITTED',
+            message: 'Submitted Google Form automatically after all required fields verified.',
+          };
+        }
+        return {
+          submitted: false,
+          mode,
+          status: 'MANUAL_REQUIRED',
+          message: 'Clicked Submit on Google Form, but confirmation was not detected — please verify in the open tab.',
+        };
+      }
+    }
+
+    return {
+      submitted: false,
+      mode,
+      status: 'MANUAL_REQUIRED',
+      message: 'Google Forms Submit button not found on the current page (may be on a later step).',
     };
   }
 }

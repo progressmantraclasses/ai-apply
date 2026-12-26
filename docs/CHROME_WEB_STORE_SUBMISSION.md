@@ -10,7 +10,7 @@ npm run package:cws --workspace=@applypilot/extension
 
 This creates:
 - Clean unpacked production build: `apps/extension/dist/` *(zero `.map` files, zero `localhost`, zero `"http://*/*"`, zero `"tabs"` permission)*
-- Ready-to-upload CWS zip archive: `apps/extension/release/jobspirit-extension-v0.1.0.zip` *(with `manifest.json` at the exact root of the zip)*
+- Ready-to-upload CWS zip archive: `apps/extension/release/jobspirit-extension-v0.1.1.zip` *(with `manifest.json` at the exact root of the zip)*
 
 ---
 
@@ -37,7 +37,7 @@ This creates:
 ### Permission Justifications
 - **`storage`**: Stores the signed-in user's JobSpirit access/refresh tokens locally in `chrome.storage.local`, along with locally discovered job search results and user consent state (such as opting in to read open LinkedIn chat context when drafting an outreach reply).
 - **`activeTab`**: Accesses the currently active browser tab only when the user opens the JobSpirit popup or side panel and triggers job detection, Q&A assistance, or autofill on that tab.
-- **`scripting`**: Programmatically injects bundled content scripts into active ATS job forms, background-opened queued application tabs, user-selected job board discovery tabs, or the user's open LinkedIn/Gmail compose tab when explicitly initiated by the user.
+- **`scripting`**: Programmatically injects bundled content scripts into active job application forms (including the Google Drive Picker iframe when uploading a resume on Google Forms), background-opened queued application tabs, user-selected job board discovery tabs, or the user's open LinkedIn/Gmail compose tab when explicitly initiated by the user.
 - **`sidePanel`**: Opens the JobSpirit assistant in Chrome's native side panel by default (`openPanelOnActionClick: true`) when the user clicks the extension icon so they can review matched details and edit drafted responses beside the application form.
 - **`host_permissions` (`https://*/*`)**: Required because corporate ATS career pages and startup application portals live across thousands of independent company subdomains (e.g., `careers.company.com`, `jobs.company.io`, `*.myworkdayjobs.com`, custom VC portfolio boards) rather than a fixed static domain list. Arbitrary pages are never modified automatically; content scripts only auto-run on the specific ATS/job/JobSpirit domains listed in `manifest.json`, and signed-out users send zero page data to JobSpirit servers.
 - **No Remote Code**: All JavaScript executed by the extension is bundled locally inside the zip archive. No remote scripts, `eval()`, or dynamic code execution are used.
@@ -56,7 +56,7 @@ Check the categories used strictly for user-initiated functionality:
 ### Instructions / Notes for CWS Reviewers
 Provide a reviewer note so the manual reviewer can test every screen smoothly:
 1. Create a free test account in the extension popup (Email + Password or 6-digit Email OTP) or via `https://jobspirit.shivamtiwari.me/login`.
-2. Open any supported job application form (e.g., Greenhouse / Lever / Ashby / Workday) and click **Detect job on this tab** -> **Auto-fill** / **Review fields** -> **Review before you submit** (the extension pauses on CAPTCHAs and leaves final submit to the user).
+2. Open any supported job application form and click **Detect job on this tab & Auto Fill** -> **Review fields** -> **Review before you submit** (the extension pauses on CAPTCHAs and leaves final submit to the user unless the user explicitly enables Auto-submit).
 3. All code is bundled locally with standard esbuild minification (no obfuscation, no remote code execution, no `eval`, and strict `script-src 'self'` CSP).
 
 ---

@@ -668,7 +668,12 @@ function resolveAny(q: QuestionInput, profile: CandidateProfileDto, opts: Resolv
       const kind = /Start/.test(key) ? 'start' : 'end';
       value = formatDateForControl(value, kind, { type: q.fieldType, placeholder: q.placeholder });
     }
-    if (!value) return { type, missing: q.label };
+    if (!value) {
+      if (/^(educationDegree|educationFieldOfStudy|educationSchool|highestDegree|graduationDate|currentCompany|currentDesignation|skills|city|location|state|preferredLocations)$/.test(key)) {
+        return { type, needsAi: true };
+      }
+      return { type, missing: q.label };
+    }
     const matched = validateOption(value, q.options);
     if (matched) return { type, answer: matched, confidence: 'HIGH' };
     // The closest field of study or source is a judgement a model can make; a country or a yes/no is not.

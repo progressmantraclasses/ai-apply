@@ -497,6 +497,8 @@ export class AIService {
     userId: string,
     input: {
       profileId?: string;
+      resumeId?: string;
+      jobId?: string;
       label: string;
       desiredValue: string;
       options: string[];
@@ -512,18 +514,45 @@ export class AIService {
     const direct = desired ? validateOption(desired, clean) : null;
     if (direct) return { selectedOption: asOnPage(direct), provider: 'rules', model: 'rules' };
 
-    const [provider, profile] = await Promise.all([
+    const pickResume = async () => {
+      if (!this.prisma.resume?.findFirst) return null;
+      const select = { parsedText: true } as const;
+      if (input.resumeId) {
+        return this.prisma.resume.findFirst({ where: { id: input.resumeId, userId }, select });
+      }
+      const [tailored, standard] = await Promise.all([
+        input.jobId
+          ? this.prisma.resume.findFirst({ where: { userId, jobId: input.jobId, kind: 'TAILORED' }, orderBy: { createdAt: 'desc' }, select })
+          : null,
+        this.prisma.resume.findFirst({ where: { userId, isDefault: true }, select }),
+      ]);
+      return tailored ?? standard;
+    };
+
+    const [provider, profile, resume] = await Promise.all([
       this.getProviderForUser(userId),
       input.profileId ? (this.profilesService.getById(userId, input.profileId) as unknown as Promise<CandidateProfileDto>) : undefined,
+      input.profileId || input.resumeId ? pickResume() : null,
     ]);
+    const resumeText = resume?.parsedText ?? null;
     const known = profile ? resolveField({ label, fieldType: 'select', options: clean }, profile) : null;
     if (known?.answer) return { selectedOption: asOnPage(known.answer), provider: 'rules', model: 'rules' };
     // Consent, demographics and facts we do not have are the user's to answer, whatever a model would pick.
-    if (known && !known.needsAi && (known.type === 'consent' || known.type === 'eeo' || known.type === 'yes_no' || !desired)) {
+    if (
+      known &&
+      !known.needsAi &&
+      (known.type === 'consent' || known.type === 'eeo' || known.type === 'yes_no' || (!desired && !resumeText))
+    ) {
       return { selectedOption: null, provider: 'rules', model: 'rules' };
     }
 
-    const result = await provider.selectBestOption({ label, desiredValue: desired || known?.known || '', options: clean, profile });
+    const result = await provider.selectBestOption({
+      label,
+      desiredValue: desired || known?.known || '',
+      options: clean,
+      profile,
+      resumeText,
+    });
     return { selectedOption: asOnPage(result.data.selectedOption), provider: result.provider, model: result.model };
   }
 
@@ -655,6 +684,8 @@ const fillFormSchema = z.object({
 });
 const selectOptionSchema = z.object({
   profileId: uuid.optional(),
+  resumeId: uuid.optional(),
+  jobId: uuid.optional(),
   label: z.string().max(400),
   desiredValue: z.string().max(400).default(''),
   options: z.array(clipped(300)).transform((v) => v.slice(0, 300)),
@@ -780,6 +811,8 @@ export class AIController {
     @Body(new ZodValidationPipe(selectOptionSchema))
     body: {
       profileId?: string;
+      resumeId?: string;
+      jobId?: string;
       label: string;
       desiredValue: string;
       options: string[];

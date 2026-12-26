@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JobSpirit — AI Job Application Assistant",
   "short_name": "JobSpirit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minimum_chrome_version": "116",
   "description": "Detect job applications on ATS sites, check match scores, draft grounded answers, and autofill forms with your review.",
   "icons": {

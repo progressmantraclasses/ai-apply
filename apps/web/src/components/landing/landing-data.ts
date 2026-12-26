@@ -81,6 +81,9 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
   },
 ];
 
+export const CHROME_WEB_STORE_URL =
+  'https://chromewebstore.google.com/detail/jobspirit-%E2%80%94-ai-job-applic/npimoncppkcjgjkdbbjcffbmhoaldjog';
+
 /** Sites the autofill extension is set up for (names from the product's adapter list). */
 export const SUPPORTED_SITES: string[] = [
   'Greenhouse',

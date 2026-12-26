@@ -352,11 +352,15 @@ type JsonCaller = Pick<AIProvider, 'generateJson'>;
 function formFacts(profile: CandidateProfileDto | undefined, resumeText: string | null | undefined, target: string, limit = 10): string {
   if (!profile) return '';
   const bank = buildFactBank({ profile, resumeText });
+  const excerpt = resumeText ? digestContext(dropPrivateLines(resumeText), 1500, target) : '';
   return [
     `CANDIDATE:\n${renderIdentity(bank, profile)}`,
     `FACTS:\n${renderFacts(rankFacts(bank, target, { limit }))}`,
     `Total years of experience: ${profile.experienceYears ?? 'unknown'}. Internships completed: ${countInternships(profile, resumeText)}.`,
-  ].join('\n');
+    excerpt ? `RESUME TEXT (verified):\n${excerpt}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 const jobLines = (p: { jobTitle?: string; companyName?: string; jobDescription?: string }): string =>
@@ -440,8 +444,8 @@ async function pickOptionWithJson(llm: JsonCaller, p: OptionParams): Promise<AIP
       `Field: ${JSON.stringify(p.label.slice(0, 300))}`,
       `Candidate's value: ${p.desiredValue ? JSON.stringify(p.desiredValue) : '(not given: use the facts below)'}`,
       `Options: ${JSON.stringify(p.options)}`,
-      // The value is all the model needs; facts are only sent when there is none.
-      p.desiredValue ? '' : formFacts(p.profile, p.resumeText, p.label, 8),
+      p.desiredValue && !p.resumeText ? '' : formFacts(p.profile, p.resumeText, p.label, 8),
+      'Use Candidate\'s value first; if empty or unmatched, use the resume/facts above to pick the truthful option.',
       'Pick the option that means the same or is the closest related one ("B.Tech" -> "Bachelor\'s Degree", "Information Technology" -> "Information Systems" or "Computer Science", "09" -> "September").',
       'Pick "Other" / "Not Listed" only when no related option exists. If nothing fits, return null.',
       'Return ONLY JSON: {"selectedOption": string|null}, the option copied exactly.',

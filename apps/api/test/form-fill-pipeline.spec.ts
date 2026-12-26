@@ -197,4 +197,54 @@ describe('form filling with a model', () => {
       expect(s.maxTokens).toBeLessThanOrEqual(2000);
     }
   });
+
+  it('uses resume text to resolve remaining options and resume-proven yes/no fields while keeping private lines out', async () => {
+    const resumeText = [
+      'Shivam Tiwari',
+      'shivam@example.com | +91 7065273202',
+      'Expected salary: 18 LPA | Notice period: 30 days',
+      'Skills: Docker, Kubernetes, PostgreSQL',
+      'Cloud: Google Cloud Platform (GKE)',
+      'Education: B.Tech in Computer Science, AKTU, Noida',
+    ].join('\n');
+
+    // 1. selectOption uses resumeText when desiredValue is empty (never for EEO/consent/yes_no)
+    const pOpt = new FakeProvider(() => ({ selectedOption: 'Google Cloud Platform' }));
+    const pickSpy = jest
+      .spyOn(pOpt, 'selectBestOption')
+      .mockResolvedValue({ provider: 'fake', model: 'fake-1', data: { selectedOption: 'Google Cloud Platform' } });
+    const { svc: optSvc } = service(pOpt, {
+      resume: { findFirst: async () => ({ parsedText: resumeText, parsedData: resumeData }) },
+    });
+    const pickRes = await optSvc.selectOption('u1', {
+      profileId: 'p1',
+      label: 'Primary Cloud Platform',
+      desiredValue: '',
+      options: ['AWS', 'Azure', 'Google Cloud Platform'],
+    });
+    expect(pickRes.selectedOption).toBe('Google Cloud Platform');
+    expect(pickSpy).toHaveBeenCalledWith(expect.objectContaining({ resumeText }));
+
+    // Still blocks EEO/consent/yes_no even when resumeText is present
+    expect((await optSvc.selectOption('u1', { profileId: 'p1', label: 'Gender', desiredValue: '', options: ['Male', 'Female'] })).selectedOption).toBeNull();
+    expect((await optSvc.selectOption('u1', { profileId: 'p1', label: 'Do you agree to terms?', desiredValue: '', options: ['Yes', 'No'] })).selectedOption).toBeNull();
+
+    // 2. mapFormFields includes sanitized resume excerpt even with >= 4 facts and accepts evidence: 'resume' for verified skill
+    const pFill = new FakeProvider((prompt) => {
+      expect(prompt).toContain('RESUME TEXT (verified):');
+      expect(prompt).toContain('Docker');
+      expect(prompt).not.toMatch(/7065273202|18 LPA|30 days|shivam@example\.com/i);
+      return { values: { k8s: 'Yes', ghost: 'Yes' }, evidence: { k8s: 'resume', ghost: 'resume' } };
+    });
+    const bankWithResume = buildFactBank({ profile, resumeData: resumeData as never, resumeText });
+    const filled = await mapFormFields(
+      [
+        field('k8s', 'Do you have experience with Kubernetes?', 'radio', { options: ['Yes', 'No'] }),
+        field('ghost', 'Do you have experience with Salesforce?', 'radio', { options: ['Yes', 'No'] }),
+      ],
+      { provider: pFill, bank: bankWithResume, profile, job, resumeText },
+    );
+    expect(filled.mappedValues.k8s).toBe('Yes');
+    expect(filled.mappedValues.ghost).toBeUndefined();
+  });
 });

@@ -2,7 +2,7 @@
 
 import React, { useRef, useState } from 'react';
 import Link from 'next/link';
-import { Menu, Moon, Sun, X } from 'lucide-react';
+import { Download, Menu, Moon, Sun, X } from 'lucide-react';
 import { PLAN_LIMITS } from '@applypilot/config';
 import { BrandMark } from '@/components/brand-logo';
 import { useTheme } from '@/components/providers';
@@ -16,7 +16,7 @@ import { SiteFooter } from './site-footer';
 import { SlowScroll } from './slow-scroll';
 import { Story } from './story';
 import { WaitlistPricingAndForm } from './waitlist-card';
-import { FAQ, FEATURE_GROUPS } from './landing-data';
+import { CHROME_WEB_STORE_URL, FAQ, FEATURE_GROUPS } from './landing-data';
 import './landing.css';
 import './landing-motion.css';
 
@@ -84,7 +84,6 @@ function Header() {
 const HERO_LINKS: Array<[label: string, slug: FeatureSlug]> = [
   ['AI tailored resumes', 'ai-resume-tailor'],
   ['ATS score', 'ats-score-checker'],
-  ['Startup job boards', 'startup-job-boards'],
 ];
 
 function Hero() {
@@ -106,6 +105,17 @@ function Hero() {
                   <Link href={featurePath(slug)}>{label}</Link>
                 </li>
               ))}
+              <li>
+                <a
+                  href={CHROME_WEB_STORE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="is-ext"
+                >
+                  <Download size={14} aria-hidden />
+                  Download Chrome extension
+                </a>
+              </li>
             </ul>
             <div className="lp-cta-row">
               <Link href="/login?mode=signup" className="lp-btn lp-btn-primary lp-btn-lg">

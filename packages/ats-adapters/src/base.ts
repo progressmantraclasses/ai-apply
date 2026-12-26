@@ -378,8 +378,16 @@ export function inferSemanticKey(label: string, name: string, type: string, sect
       if (/location|city/.test(combined)) return 'experienceLocation';
     }
   }
-  if (combined.includes('cover letter') || combined.includes('cover_letter')) return 'coverLetter';
-  if (type === 'file') return 'resume';
+  if (combined.includes('cover letter') || combined.includes('cover_letter') || /\b(covering letter|cover note|motivation letter|letter of (interest|motivation))\b/.test(combined)) return 'coverLetter';
+  if (type === 'file') {
+    const nonResume =
+      /\b(photo|picture|headshot|avatar|selfie|signature|sign\b|id\s*proof|aadhaar|aadhar|pan\s*card|\bpan\b|passport|voter|driver|licen[cs]e|marksheet|mark\s*sheet|transcript|certificate|degree|diploma|offer\s*letter|salary\s*slip|payslip|pay\s*slip|bank|cheque|passbook|video|audio|recording|intro\s*video|screenshot|receipt|invoice|noc|additional\s*documents?|other\s*documents?|supporting\s*documents?|extra\s*attachment|optional\s*attachment)\b/.test(
+        combined,
+      );
+    if (nonResume) return undefined;
+    if (/\b(resume|cv|curriculum\s*vitae|biodata|bio[\s-]*data|profile\s*pdf)\b/.test(combined)) return 'resume';
+    return 'resume';
+  }
 
   const plain = label
     .toLowerCase()
@@ -1005,7 +1013,7 @@ export interface FieldPlan {
 
 type ResolveOption = (label: string, targetValue: string, options: string[]) => Promise<string | null>;
 type Outcome =
-  | { status: 'filled'; value: string; note?: string }
+  | { status: 'filled'; value: string; note?: string; newlyUploaded?: boolean }
   | { status: 'missing'; reason?: string }
   | { status: 'review'; value: string; reason: string }
   /** We know the value but no option says it; the resolver may pick the closest. */
@@ -1058,11 +1066,28 @@ function writeControl({ el }: FieldPlan, value: string, doc: Document): void {
 
 function stillHolds({ el, field }: FieldPlan, value: string, doc: Document): boolean {
   if (!el || field.type === 'file' || el.isConnected === false) return true; // re-rendered or uploaded: nothing to compare
+  // Autocomplete chip inputs (e.g. Keka Skills) clear `.value` right after turning text into a chip;
+  // retrying triggers duplicate-entry alert() popups like "Skill already added".
+  if (field.semanticKey === 'skills' && isTag(el, 'input')) return true;
   if (isInput(el, 'radio')) return Boolean(checkedRadio(el, doc));
   if (isInput(el, 'checkbox')) return el.checked === /^(true|yes)$/i.test(value);
   const held = controlValue(el);
   // Some widgets show the choice in markup we do not know; only a value we can read counts as lost.
   return isCustomDropdown(el) ? !held || sameValue(held, value) : sameValue(held, value);
+}
+
+/** True when a single-line Skills autocomplete already has skill chips/tags rendered beside it. */
+function hasExistingSkillChips(el: Element): boolean {
+  let node: Element | null = el.parentElement;
+  for (let depth = 0; node && depth < 3; depth += 1, node = node.parentElement) {
+    if (typeof node.querySelectorAll !== 'function') break;
+    if (node.querySelectorAll('input:not([type="hidden"]), textarea, select').length > 2) break;
+    const chips = node.querySelectorAll(
+      '[class*="chip" i], [class*="tag" i], [class*="token" i], [class*="pill" i], [class*="badge" i], [class*="skill-item" i], [class*="selected-item" i], [aria-label*="remove" i]',
+    );
+    if (chips.length > 0) return true;
+  }
+  return false;
 }
 
 /** The value in the shape the control takes; null when it cannot take it. */
@@ -1085,7 +1110,7 @@ function shapeForControl({ el, field }: FieldPlan, value: string): string | null
   return isNumber ? numbers[0] : value;
 }
 
-function fillPlain(plan: FieldPlan, doc?: Document): Outcome {
+function fillPlain(plan: FieldPlan, doc?: Document, profile?: CandidateProfileDto, allowResumeAsk = false): Outcome {
   const { field, el, explicit } = plan;
   if (!doc || !el) {
     const r = plan.resolve();
@@ -1114,14 +1139,30 @@ function fillPlain(plan: FieldPlan, doc?: Document): Outcome {
 
     const r = plan.resolve(options);
     let choice = validateOption(explicit, options) ?? r.answer;
-    const wanted = explicit ?? r.known;
+    const isPlaceKey = /^(preferredLocations|city|location|state)$/.test(field.semanticKey ?? '');
+    const placeFallback =
+      isPlaceKey && profile
+        ? field.semanticKey === 'preferredLocations' && profile.preferences?.preferredJobLocations?.length
+          ? profile.preferences.preferredJobLocations.join(', ')
+          : profile.preferences?.address?.city || profile.location
+        : undefined;
+    const wanted = explicit ?? r.known ?? placeFallback;
     if (!choice && field.semanticKey?.endsWith('Month')) choice = matchMonth(explicit ?? plan.resolve([]).answer, options);
+    if (!choice && isPlaceKey) {
+      choice = matchPlace(wanted ?? '', options, profile) ?? undefined;
+    }
     if (choice) {
       if (current !== choice) writeControl(plan, choice, doc);
       return { status: 'filled', value: choice, note: noteFor(r, explicit) };
     }
     if (current) return { status: 'review', value: current, reason: 'Preselected by the site. Please check it.' };
-    return wanted && r.type !== 'eeo' && r.type !== 'consent' ? { status: 'ask', known: wanted, options } : why(r);
+    const canAsk =
+      options.length > 0 &&
+      r.type !== 'eeo' &&
+      r.type !== 'consent' &&
+      !/captcha/i.test(field.label) &&
+      Boolean(wanted || (allowResumeAsk && r.type !== 'yes_no'));
+    return canAsk ? { status: 'ask', known: wanted ?? '', options } : why(r);
   }
 
   const r = plan.resolve();
@@ -1134,6 +1175,11 @@ function fillPlain(plan: FieldPlan, doc?: Document): Outcome {
   }
 
   const current = controlValue(el);
+  if (field.semanticKey === 'skills' && isTag(el, 'input')) {
+    if (isOurs(el) || hasExistingSkillChips(el)) {
+      return { status: 'filled', value: current || 'Already added', note: KEPT };
+    }
+  }
   const onlyDialCode = field.semanticKey === 'phone' && /^\+?\d{1,4}$/.test(current.replace(/[\s()-]/g, ''));
   if (current && !onlyDialCode && !isOurs(el)) return { status: 'filled', value: current, note: KEPT };
   const raw = explicit ?? r.answer;
@@ -1157,30 +1203,122 @@ function matchMonth(month: string | undefined, options: string[]): string | unde
   );
 }
 
-/** Address search boxes list the same city in several countries: take the one in the saved country. */
-function matchPlace(place: string, options: string[], profile: CandidateProfileDto): string | null {
-  const city = place.split(',')[0].trim().toLowerCase();
-  const hits = options.filter((o) => o.toLowerCase().startsWith(city));
-  const country = profile.preferences?.address?.country || profile.location?.split(',').map((t) => t.trim()).filter(Boolean)[1];
-  if (!country) return hits.length === 1 ? hits[0] : null;
-  return hits.find((o) => o.toLowerCase().includes(country.toLowerCase())) ?? null;
+const CITY_ALIAS_GROUPS: string[][] = [
+  ['bengaluru', 'bangalore', 'blr'],
+  ['gurugram', 'gurgaon', 'ggn'],
+  ['new delhi', 'delhi', 'delhi ncr', 'ncr'],
+  ['noida', 'greater noida', 'delhi ncr', 'ncr'],
+  ['mumbai', 'bombay', 'navi mumbai'],
+  ['kolkata', 'calcutta'],
+  ['chennai', 'madras'],
+  ['hyderabad', 'hyd'],
+  ['pune', 'poona'],
+  ['kochi', 'cochin'],
+  ['thiruvananthapuram', 'trivandrum'],
+  ['ahmedabad', 'amdavad'],
+  ['remote', 'work from home', 'wfh', 'anywhere'],
+];
+
+function placeVariants(raw: string): string[] {
+  const clean = raw.toLowerCase().replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const cityOnly = clean.split(',')[0].trim();
+  const out = new Set<string>([cityOnly]);
+  for (const group of CITY_ALIAS_GROUPS) {
+    if (group.some((alias) => cityOnly === alias || cityOnly.includes(alias))) {
+      for (const alias of group) out.add(alias);
+    }
+  }
+  return [...out];
 }
 
-async function fillDropdown(plan: FieldPlan, doc: Document, profile: CandidateProfileDto): Promise<Outcome> {
+/**
+ * Matches a single place OR a comma-separated list of preferred locations against available options,
+ * handling common Indian city aliases (e.g. Bengaluru <-> Bangalore, Gurgaon <-> Gurugram, Delhi NCR)
+ * and preferring the user's saved country when multiple cities share a name.
+ */
+function matchPlace(place: string, options: string[], profile?: CandidateProfileDto): string | null {
+  const candidates = place
+    .split(/[\n,;|]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (candidates.length === 0 && profile) {
+    if (profile.preferences?.preferredJobLocations?.length) {
+      candidates.push(...profile.preferences.preferredJobLocations);
+    } else if (profile.preferences?.address?.city) {
+      candidates.push(profile.preferences.address.city);
+    } else if (profile.location) {
+      candidates.push(profile.location.split(',')[0].trim());
+    }
+  }
+  if (candidates.length === 0 || options.length === 0) return null;
+
+  const country = (
+    profile?.preferences?.address?.country ||
+    profile?.location?.split(',').map((t) => t.trim()).filter(Boolean)[1] ||
+    ''
+  ).toLowerCase();
+
+  const pickBest = (hits: string[]): string | null => {
+    if (hits.length === 0) return null;
+    if (hits.length === 1) return hits[0];
+    if (country) {
+      const byCountry = hits.find((o) => o.toLowerCase().includes(country));
+      if (byCountry) return byCountry;
+    }
+    return hits[0];
+  };
+
+  for (const candidate of candidates) {
+    const variants = placeVariants(candidate);
+    if (!variants.length) continue;
+    // 1. Exact match (case-insensitive)
+    const exact = pickBest(options.filter((o) => variants.includes(o.trim().toLowerCase())));
+    if (exact) return exact;
+    // 2. Prefix match (e.g. "Bangalore - HQ" or "Bengaluru, India")
+    const prefix = pickBest(
+      options.filter((o) => variants.some((v) => o.trim().toLowerCase().startsWith(v))),
+    );
+    if (prefix) return prefix;
+    // 3. Word-boundary contains match (e.g. "Hybrid - Bengaluru Office")
+    const contains = pickBest(
+      options.filter((o) =>
+        variants.some((v) => new RegExp(`\\b${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(o)),
+      ),
+    );
+    if (contains) return contains;
+  }
+  return null;
+}
+
+async function fillDropdown(plan: FieldPlan, doc: Document, profile: CandidateProfileDto, allowResumeAsk = false): Promise<Outcome> {
   const { field, el, explicit } = plan;
   if (!el) return why(plan.resolve());
   const current = controlValue(el);
   if (current && !isOurs(el)) return { status: 'filled', value: current, note: KEPT };
 
   const first = plan.resolve(field.options);
-  // Nothing saved for it: opening the list would not help. Yes/no and preference lists are worth a look.
-  if (!explicit && !first.answer && !first.known && !/^(eeo|yes_no|logistics)$/.test(first.type)) return why(first);
-  if (current && (explicit ?? first.answer) && sameValue(current, explicit ?? first.answer!)) return { status: 'filled', value: current };
-
   const key = field.semanticKey ?? '';
   const isSchool = key === 'educationSchool';
-  const isPlace = /^(city|location|state)$/.test(key);
-  const saved = explicit ?? first.answer ?? first.known ?? plan.resolve([]).answer;
+  const resumeOptionCandidate =
+    allowResumeAsk &&
+    !isSchool &&
+    !/^(eeo|consent|yes_no)$/.test(first.type) &&
+    !/captcha/i.test(field.label) &&
+    (Boolean(field.options?.length) ||
+      /preferred|location|city|state|degree|branch|major|role|designation|source|experience|skill|language|industry|year|department/i.test(field.label));
+  // Nothing saved for it: opening the list would not help unless resume/AI can review options.
+  if (!explicit && !first.answer && !first.known && !/^(eeo|yes_no|logistics)$/.test(first.type) && !resumeOptionCandidate) return why(first);
+  if (current && (explicit ?? first.answer) && sameValue(current, explicit ?? first.answer!)) return { status: 'filled', value: current };
+
+  const isPlace = /^(city|location|state|preferredLocations)$/.test(key);
+  const saved =
+    explicit ??
+    first.answer ??
+    first.known ??
+    (key === 'preferredLocations' && profile.preferences?.preferredJobLocations?.length
+      ? profile.preferences.preferredJobLocations.join(', ')
+      : plan.resolve([]).answer);
   let nodes: HTMLElement[] = [];
   let texts: string[] = [];
   let choice: string | null | undefined;
@@ -1201,9 +1339,16 @@ async function fillDropdown(plan: FieldPlan, doc: Document, profile: CandidatePr
   };
 
   if (!isSchool) await read();
-  // Search boxes only list something once a query is typed.
+  // Search boxes only list something once a query is typed (try each preferred city in order).
   if (!choice && saved && (isSchool || isPlace || !texts.length)) {
-    await read(isPlace ? saved.split(',')[0].trim() : saved);
+    const placeQueries = isPlace
+      ? saved.split(/[\n,;|]+/).map((s) => s.trim()).filter(Boolean).slice(0, 4)
+      : [saved];
+    for (const q of placeQueries) {
+      await read(q);
+      if (choice) break;
+      await closeDropdown(el, doc);
+    }
     const word = isSchool ? (schoolWords(saved)[0] ?? '') : '';
     if (!choice && word && word !== saved.toLowerCase()) {
       await closeDropdown(el, doc);
@@ -1220,7 +1365,17 @@ async function fillDropdown(plan: FieldPlan, doc: Document, profile: CandidatePr
   if (!choice || !node) {
     await closeDropdown(el, doc);
     const options = texts.filter((t) => !PLACEHOLDER_OPTION.test(t));
-    if (saved && options.length && !isPlace && !isSchool && last.type !== 'eeo' && last.type !== 'consent') return { status: 'ask', known: saved, options };
+    // Let AI review & pick the closest valid option for non-EEO fields (using saved value or resume!).
+    const canAsk =
+      options.length > 0 &&
+      !isSchool &&
+      last.type !== 'eeo' &&
+      last.type !== 'consent' &&
+      !/captcha/i.test(field.label) &&
+      Boolean(saved || (allowResumeAsk && last.type !== 'yes_no'));
+    if (canAsk) {
+      return { status: 'ask', known: saved ?? '', options };
+    }
     return saved ? { status: 'missing', reason: 'Could not select a matching dropdown option.' } : why(last);
   }
   node.scrollIntoView({ block: 'nearest' });
@@ -1237,40 +1392,215 @@ const schoolWords = (name: string): string[] =>
     .split(/[\s,.-]+/)
     .filter((w) => w.length >= 3 && !/^(university|institute|college|school|technology|engineering|of|the|and|in|other)$/.test(w));
 
-function attachFile({ field, el }: FieldPlan, resume: ResumeDto | null): Outcome {
-  if (field.semanticKey === 'coverLetter') {
-    return { status: 'review', value: '', reason: 'Optional cover letter left for manual attachment.' };
+export interface UploadFilePayload {
+  fileName: string;
+  fileType?: string;
+  fileBase64?: string;
+}
+
+export interface ExtraUploadFiles {
+  coverLetter?: UploadFilePayload | null;
+}
+
+function sanitizeUploadName(rawName: string | undefined, fallback: string): string {
+  return (
+    (rawName || fallback)
+      .replace(/^.*[\\/]/, '')
+      .replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_')
+      .slice(0, 120) || fallback
+  );
+}
+
+/** Checks whether an `<input type="file" accept="...">` allows our PDF or DOCX payload. */
+export function checkFileAccept(acceptAttr: string | null | undefined, isDocx: boolean): { ok: boolean; reason?: string } {
+  const raw = (acceptAttr || '').trim().toLowerCase();
+  if (!raw || raw.includes('*/*')) return { ok: true };
+  const tokens = raw.split(',').map((t) => t.trim()).filter(Boolean);
+  const matchesPdf = tokens.some(
+    (t) => t === '.pdf' || t === 'application/pdf' || t === 'application/*',
+  );
+  const matchesDocx = tokens.some(
+    (t) =>
+      t === '.docx' ||
+      t === '.doc' ||
+      t.includes('wordprocessingml') ||
+      t === 'application/msword' ||
+      t === 'application/*',
+  );
+  if (isDocx ? matchesDocx : matchesPdf) return { ok: true };
+  const mediaOnly = tokens.every((t) => /^(image|video|audio)\/|\.(png|jpe?g|webp|gif|svg|bmp|mp4|mov|webm|mp3|wav)$/i.test(t));
+  if (mediaOnly) {
+    return { ok: false, reason: `Field expects ${raw} — attach that file manually.` };
   }
-  if (resume?.fileBase64 && isInput(el, 'file') && typeof DataTransfer !== 'undefined') {
+  return {
+    ok: false,
+    reason: `Your ${isDocx ? 'DOCX' : 'PDF'} file doesn't match accepted types (${raw}) — attach a matching file manually.`,
+  };
+}
+
+function assignFilesToInput(el: HTMLInputElement, files: FileList): boolean {
+  try {
+    el.files = files;
+    if (el.files && el.files.length > 0) return true;
+  } catch {
+    // Fallback to prototype setter below
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+    desc?.set?.call(el, files);
+    return Boolean(el.files && el.files.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+export function attachDocumentToInput(
+  el: HTMLElement | null,
+  semanticKey: string | undefined,
+  label: string,
+  resume: ResumeDto | null,
+  extraFiles?: ExtraUploadFiles,
+): Outcome {
+  if (!semanticKey) {
+    return {
+      status: 'review',
+      value: '',
+      reason: `Upload "${label}" manually (not a resume or cover letter field).`,
+    };
+  }
+
+  const isCoverLetter = semanticKey === 'coverLetter';
+  const payload: UploadFilePayload | null = isCoverLetter
+    ? extraFiles?.coverLetter ?? null
+    : resume;
+
+  if (!payload) {
+    return isCoverLetter
+      ? {
+          status: 'review',
+          value: '',
+          reason: 'No cover letter generated for this job yet — generate one in JobSpirit or attach manually.',
+        }
+      : {
+          status: 'missing',
+          reason: 'No resume selected. Upload or select a resume in JobSpirit.',
+        };
+  }
+
+  const rawType = (payload.fileType || '').toLowerCase();
+  const isDocx =
+    rawType.includes('docx') ||
+    rawType.includes('wordprocessingml') ||
+    /\.docx$/i.test(payload.fileName || '');
+
+  if (isInput(el, 'file')) {
+    const acceptCheck = checkFileAccept(el.getAttribute('accept'), isDocx);
+    if (!acceptCheck.ok) {
+      return {
+        status: 'review',
+        value: '',
+        reason: acceptCheck.reason || 'Field requires a different file format — attach manually.',
+      };
+    }
+  }
+
+  if (payload.fileBase64 && isInput(el, 'file') && typeof DataTransfer !== 'undefined') {
     try {
-      const rawType = (resume.fileType || '').toLowerCase();
-      const isDocx = rawType.includes('docx') || rawType.includes('wordprocessingml');
-      const fallback = isDocx ? 'resume.docx' : 'resume.pdf';
-      const safeName =
-        (resume.fileName || fallback)
-          .replace(/^.*[\\/]/, '')
-          .replace(/[\u0000-\u001f\u007f"\\/:*?<>|]/g, '_')
-          .slice(0, 120) || fallback;
-      const mark = `${safeName}:${resume.fileBase64.length}`;
+      const fallback = isCoverLetter
+        ? (isDocx ? 'cover-letter.docx' : 'cover-letter.pdf')
+        : (isDocx ? 'resume.docx' : 'resume.pdf');
+      const safeName = sanitizeUploadName(payload.fileName, fallback);
+      const mark = `${safeName}:${payload.fileBase64.length}`;
       // Attached on an earlier run, or by the user: do not upload it a second time.
       if (isOurs(el, mark)) return { status: 'filled', value: safeName };
       if (el.files?.length && !el.hasAttribute(SET_MARK)) return { status: 'filled', value: el.files[0].name, note: KEPT };
-      const bytes = Uint8Array.from(atob(resume.fileBase64), (c) => c.charCodeAt(0));
-      const type = isDocx ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'application/pdf';
+      const bytes = Uint8Array.from(atob(payload.fileBase64), (c) => c.charCodeAt(0));
+      const mimeType = isDocx
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : 'application/pdf';
       const dt = new DataTransfer();
-      dt.items.add(new File([bytes], safeName, { type }));
-      el.files = dt.files;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+      dt.items.add(new File([bytes], safeName, { type: mimeType }));
+      const attached = assignFilesToInput(el, dt.files);
+      if (!attached) {
+        return {
+          status: 'review',
+          value: safeName,
+          reason: `"${safeName}" ready — portal blocked scripted upload; attach manually.`,
+        };
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
+      if (!el.files || el.files.length === 0) {
+        return {
+          status: 'review',
+          value: safeName,
+          reason: `"${safeName}" ready — portal cleared the scripted upload; attach manually.`,
+        };
+      }
       markSet(el, mark);
-      return { status: 'filled', value: safeName };
+      return { status: 'filled', value: safeName, newlyUploaded: true };
     } catch {
       // Fall through to manual attachment guidance if the payload is malformed
     }
   }
-  return resume
-    ? { status: 'review', value: resume.fileName, reason: `Resume "${resume.fileName}" ready — attach manually if portal blocks scripted upload.` }
-    : { status: 'missing', reason: 'No resume selected. Upload or select a resume in JobSpirit.' };
+
+  return {
+    status: 'review',
+    value: payload.fileName,
+    reason: isCoverLetter
+      ? `Cover letter "${payload.fileName}" ready — attach manually if portal blocks scripted upload.`
+      : `Resume "${payload.fileName}" ready — attach manually if portal blocks scripted upload.`,
+  };
+}
+
+function attachFile({ field, el }: FieldPlan, resume: ResumeDto | null, extraFiles?: ExtraUploadFiles): Outcome {
+  return attachDocumentToInput(el, field.semanticKey, field.label, resume, extraFiles);
+}
+
+function countFilledControls(plans: FieldPlan[], doc: Document): number {
+  let count = 0;
+  for (const plan of plans) {
+    if (plan.field.type === 'file') continue;
+    const el = plan.el ?? (plan.field.selectorHint ? querySelectorDeep(doc, plan.field.selectorHint) : null);
+    if (!el) continue;
+    if (isInput(el, 'radio')) {
+      if (checkedRadio(el, doc)) count += 1;
+    } else if (isInput(el, 'checkbox')) {
+      if (el.checked) count += 1;
+    } else if (controlValue(el)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Waits briefly after uploading a resume so ATS portals (Keka, Workday, Greenhouse, Lever, etc.)
+ * can finish their own resume-parser autofill before JobSpirit fills any remaining empty fields.
+ */
+async function waitForResumeAutofill(plans: FieldPlan[], doc: Document, initialFilled: number): Promise<void> {
+  if (!doc.defaultView) return;
+  const maxWaitMs = 4000;
+  const noChangeCutoffMs = 1800;
+  const settleMs = 900;
+  const start = Date.now();
+  let lastCount = initialFilled;
+  let lastChangeAt = start;
+  let sawParseActivity = false;
+
+  while (Date.now() - start < maxWaitMs) {
+    await new Promise((r) => setTimeout(r, 200));
+    const current = countFilledControls(plans, doc);
+    if (current > lastCount) {
+      lastCount = current;
+      lastChangeAt = Date.now();
+      sawParseActivity = true;
+    }
+    const elapsed = Date.now() - start;
+    const idleFor = Date.now() - lastChangeAt;
+    if (sawParseActivity && idleFor >= settleMs) break;
+    if (!sawParseActivity && elapsed >= noChangeCutoffMs) break;
+  }
 }
 
 export abstract class BaseATSAdapter implements ATSAdapter {
@@ -1283,16 +1613,35 @@ export abstract class BaseATSAdapter implements ATSAdapter {
 
   protected detectCaptchaOrAuth(doc?: Document): { hasCaptcha: boolean; requiresAuth: boolean } {
     if (!doc) return { hasCaptcha: false, requiresAuth: false };
-    const html = doc.body?.innerHTML?.toLowerCase() ?? '';
-    const hasCaptcha =
-      html.includes('g-recaptcha') ||
-      html.includes('h-captcha') ||
-      html.includes('cf-turnstile') ||
-      Boolean(
-        doc.querySelector(
-          'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], img[src*="captcha" i], canvas[id*="captcha" i], input[name*="captcha" i], input[id*="captcha" i]',
-        ),
-      );
+
+    // Only flag actual visible interactive CAPTCHA challenges — ignore scripts, comments,
+    // hidden templates, and invisible reCAPTCHA v3 badges that sites like Keka embed globally.
+    const isVisibleChallenge = (el: Element): boolean => {
+      if (typeof el.getAttribute === 'function') {
+        const size = (el.getAttribute('data-size') || '').toLowerCase();
+        const src = (el.getAttribute('src') || '').toLowerCase();
+        const cls = (el.getAttribute('class') || '').toLowerCase();
+        const style = (el.getAttribute('style') || '').toLowerCase();
+        if (size === 'invisible' || src.includes('size=invisible')) return false;
+        if (cls.includes('grecaptcha-badge')) return false;
+        if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(style)) return false;
+      }
+      if (typeof (el as HTMLElement).closest === 'function' && (el as HTMLElement).closest('.grecaptcha-badge')) {
+        return false;
+      }
+      if (typeof (el as HTMLElement).checkVisibility === 'function') {
+        return (el as HTMLElement).checkVisibility({ visibilityProperty: true });
+      }
+      return true;
+    };
+
+    const challengeNodes = Array.from(
+      doc.querySelectorAll(
+        'iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/api2/bframe"], iframe[src*="hcaptcha.com"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, img[src*="captcha" i], canvas[id*="captcha" i], input[name*="captcha" i], input[id*="captcha" i]',
+      ),
+    );
+    const hasCaptcha = challengeNodes.some(isVisibleChallenge);
+
     const requiresAuth =
       Boolean(doc.querySelector('input[type="password"]')) &&
       !Boolean(doc.querySelector('input[type="file"], textarea'));
@@ -1476,6 +1825,7 @@ export abstract class BaseATSAdapter implements ATSAdapter {
     answers: Record<string, string> = {},
     doc?: Document,
     onResolveOption?: ResolveOption,
+    extraFiles?: ExtraUploadFiles,
   ): Promise<FillResult> {
     const schema = await this.detectForm(doc);
     const warnings: string[] = [];
@@ -1486,24 +1836,81 @@ export abstract class BaseATSAdapter implements ATSAdapter {
       warnings.push('Authentication required before accessing full application form.');
     }
 
-    const plans = this.planFields(schema, profile, answers, doc);
+    let plans = this.planFields(schema, profile, answers, doc);
     const outcomes = new Map<FieldPlan, Outcome>();
+    const preservedFileOutcomes = new Map<string, Outcome>();
 
-    // 1. Plain controls: all written in one go, no waiting between them.
+    // Phase 0: Upload resume (and cover letter) FIRST so the ATS portal can run its own resume-parser autofill.
+    // Any fields the portal fills from the resume will then be preserved untouched (never overwritten).
+    let uploadedResumeFirst = false;
+    let resumeAlreadyAttached = false;
+    const rankFile = (k?: string) => (k === 'resume' ? 0 : k === 'coverLetter' ? 1 : 2);
+    const filePlans = plans
+      .filter((p) => p.field.type === 'file')
+      .sort((a, b) => rankFile(a.field.semanticKey) - rankFile(b.field.semanticKey));
+
+    const preUploadFilled = doc ? countFilledControls(plans, doc) : 0;
+    for (const plan of filePlans) {
+      const { field } = plan;
+      if (field.semanticKey && !isAutofillFieldEnabled(field.semanticKey, profile)) {
+        const out: Outcome = { status: 'review', value: '', reason: 'Disabled in Fields to autofill settings.' };
+        outcomes.set(plan, out);
+        preservedFileOutcomes.set(field.id, out);
+        continue;
+      }
+      // Never upload the same resume PDF into a second unnamed / additional-document file input.
+      if (field.semanticKey === 'resume' && resumeAlreadyAttached) {
+        const out: Outcome = {
+          status: 'review',
+          value: '',
+          reason: 'Resume already uploaded above — attach any extra document manually.',
+        };
+        outcomes.set(plan, out);
+        preservedFileOutcomes.set(field.id, out);
+        continue;
+      }
+      const out = attachFile(plan, resume, extraFiles);
+      outcomes.set(plan, out);
+      preservedFileOutcomes.set(field.id, out);
+      if (out.status === 'filled' && field.semanticKey === 'resume') {
+        resumeAlreadyAttached = true;
+        if (out.newlyUploaded) uploadedResumeFirst = true;
+      }
+    }
+
+    if (uploadedResumeFirst && doc && plans.some((p) => p.field.type !== 'file')) {
+      await waitForResumeAutofill(plans, doc, preUploadFilled);
+      // Re-detect & re-plan if the portal's resume parser re-rendered any form inputs.
+      const detached = plans.some((p) => p.el && p.el.isConnected === false);
+      if (detached) {
+        const freshSchema = await this.detectForm(doc);
+        plans = this.planFields(freshSchema, profile, answers, doc);
+        outcomes.clear();
+        for (const plan of plans) {
+          if (plan.field.type === 'file') {
+            const prev = preservedFileOutcomes.get(plan.field.id);
+            outcomes.set(plan, prev ?? attachFile(plan, resume, extraFiles));
+          }
+        }
+      }
+    }
+
+    // Phase 1: Plain controls — fill ONLY empty fields; preserve anything filled by the resume parser or user.
+    const allowResumeAsk = Boolean(onResolveOption && resume);
     const dropdowns: FieldPlan[] = [];
     for (const plan of plans) {
       const { field, el } = plan;
+      if (field.type === 'file' || outcomes.has(plan)) continue;
       if (field.semanticKey && !isAutofillFieldEnabled(field.semanticKey, profile)) {
         outcomes.set(plan, { status: 'review', value: '', reason: 'Disabled in Fields to autofill settings.' });
-      } else if (field.type === 'file') outcomes.set(plan, attachFile(plan, resume));
-      else if (doc && el && isCustomDropdown(el)) dropdowns.push(plan);
-      else outcomes.set(plan, fillPlain(plan, doc));
+      } else if (doc && el && isCustomDropdown(el)) dropdowns.push(plan);
+      else outcomes.set(plan, fillPlain(plan, doc, profile, allowResumeAsk));
     }
 
-    // 2. Custom dropdowns have to be opened one at a time.
-    for (const plan of dropdowns) outcomes.set(plan, await fillDropdown(plan, doc!, profile));
+    // Phase 2: Custom dropdowns have to be opened one at a time (also keeps existing non-empty values).
+    for (const plan of dropdowns) outcomes.set(plan, await fillDropdown(plan, doc!, profile, allowResumeAsk));
 
-    // 3. Known values no option spells out: ask for the closest option, all questions at once.
+    // Phase 3: Known values no option spells out: ask for the closest option, all questions at once.
     const asks = [...outcomes].filter((e): e is [FieldPlan, Extract<Outcome, { status: 'ask' }>] => e[1].status === 'ask');
     const picks = await Promise.all(
       asks.map(([{ field }, ask]) => (onResolveOption ? onResolveOption(field.label, ask.known, ask.options).catch(() => null) : null)),
@@ -1514,13 +1921,15 @@ export abstract class BaseATSAdapter implements ATSAdapter {
       const choice = validateOption(picks[i], ask.options) ?? other;
       if (!choice) outcomes.set(plan, { status: 'missing', reason: 'Could not match your saved value to one of the options.' });
       else if (plan.el && isCustomDropdown(plan.el)) outcomes.set(plan, await fillDropdown({ ...plan, explicit: choice }, doc!, profile));
-      else outcomes.set(plan, fillPlain({ ...plan, explicit: choice }, doc));
+      else outcomes.set(plan, fillPlain({ ...plan, explicit: choice }, doc, profile));
     }
 
-    // 4. Frameworks can throw a value away again: look once more, retry once, and say so if it still did not stay.
+    // Phase 4: Frameworks can throw a value away again: look once more, retry once (never touch KEPT/parsed values).
     if (doc) {
       await nextTask();
-      const lost = [...outcomes].filter(([plan, o]) => o.status === 'filled' && !stillHolds(plan, o.value, doc));
+      const lost = [...outcomes].filter(
+        ([plan, o]) => o.status === 'filled' && o.note !== KEPT && !stillHolds(plan, o.value, doc),
+      );
       for (const [plan, o] of lost) if (o.status === 'filled' && plan.el && !isCustomDropdown(plan.el)) writeControl(plan, o.value, doc);
       if (lost.length) await nextTask();
       for (const [plan, o] of lost) {

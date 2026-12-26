@@ -1,4 +1,6 @@
 import {
+  attachDocumentToInput,
+  checkFileAccept,
   detectATSAdapter,
   getAdapterByPlatform,
   inferSemanticKey,
@@ -433,5 +435,535 @@ describe('ATSAdapters', () => {
     // Disabled toggles skip autofilling cleanly
     expect(mapSemanticValue('birthday', profile)).toBeUndefined();
     expect(mapSemanticValue('twitterUrl', profile)).toBeUndefined();
+  });
+
+  it('classifies file inputs accurately and validates accepted formats before uploading', () => {
+    expect(inferSemanticKey('Upload Resume / CV', 'resume', 'file')).toBe('resume');
+    expect(inferSemanticKey('Cover Letter PDF', 'cover', 'file')).toBe('coverLetter');
+    expect(inferSemanticKey('Upload your covering letter', 'doc', 'file')).toBe('coverLetter');
+    expect(inferSemanticKey('Passport Size Photo', 'photo', 'file')).toBeUndefined();
+    expect(inferSemanticKey('Aadhaar / ID Proof', 'id', 'file')).toBeUndefined();
+    expect(inferSemanticKey('Additional Documents', 'extra', 'file')).toBeUndefined();
+    expect(inferSemanticKey('College Transcript / Marksheet', 'marks', 'file')).toBeUndefined();
+    expect(inferSemanticKey('Intro Video', 'vid', 'file')).toBeUndefined();
+
+    expect(checkFileAccept('.pdf,.doc,.docx', false).ok).toBe(true);
+    expect(checkFileAccept('application/pdf', true).ok).toBe(false);
+    expect(checkFileAccept('image/*', false)).toMatchObject({ ok: false });
+    expect(checkFileAccept('image/png,.jpg', false).reason).toMatch(/image\/png/i);
+    expect(checkFileAccept('', false).ok).toBe(true);
+  });
+
+  it('detects Google Forms Add file upload questions and warns honestly instead of silently skipping', async () => {
+    const gf = getAdapterByPlatform('GOOGLE_FORMS')!;
+    const makeBtn = (label: string) => {
+      const attrs = new Map<string, string>();
+      return {
+        tagName: 'DIV',
+        textContent: label,
+        getAttribute: (a: string) => (a === 'role' ? 'button' : a === 'aria-label' ? label : attrs.get(a) ?? null),
+        setAttribute: (a: string, v: string) => attrs.set(a, v),
+      };
+    };
+    const makeItem = (headingText: string, btnLabel: string) => {
+      const btn = makeBtn(btnLabel);
+      return {
+        setAttribute: () => undefined,
+        querySelector: (sel: string) => {
+          if (sel.includes('[role="heading"]')) return { textContent: headingText };
+          if (sel.includes('[aria-label*="Required"')) return headingText.includes('*') ? {} : null;
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === 'button, [role="button"]') return [btn];
+          return [];
+        },
+      };
+    };
+    const doc = {
+      body: { innerHTML: '', textContent: '' },
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => {
+        if (sel === '[role="listitem"]') {
+          return [
+            makeItem('Upload your Resume *', 'Add file'),
+            makeItem('Cover Letter (Optional)', 'Add file'),
+            makeItem('Passport Photo', 'Add file'),
+          ];
+        }
+        return [];
+      },
+    } as unknown as Document;
+
+    const schema = await gf.detectForm(doc);
+    expect(schema.fields).toHaveLength(3);
+    expect(schema.fields.map((f) => [f.type, f.semanticKey])).toEqual([
+      ['file', 'resume'],
+      ['file', 'coverLetter'],
+      ['file', undefined],
+    ]);
+
+    const res = await gf.fillApplication(
+      { id: 'p1', userId: 'u1', fullName: 'Arjun', isDefault: true, skills: [] },
+      { id: 'r1', userId: 'u1', fileName: 'Arjun_Resume.pdf', fileType: 'pdf', fileSize: 1000, parseStatus: 'COMPLETED', isDefault: true, createdAt: '', updatedAt: '' },
+      {},
+      doc,
+      undefined,
+      { coverLetter: { fileName: 'Cover_Letter_Acme.pdf', fileType: 'pdf', fileBase64: 'JVBERi0=' } },
+    );
+    expect(res.warnings[0]).toMatch(/Google Drive Picker/i);
+    expect(res.details[0]).toMatchObject({ status: 'NEEDS_REVIEW', value: 'Arjun_Resume.pdf' });
+    expect(res.details[1]).toMatchObject({ status: 'NEEDS_REVIEW', value: 'Cover_Letter_Acme.pdf' });
+    expect(res.details[2]).toMatchObject({ status: 'NEEDS_REVIEW', value: '' });
+  });
+
+  it('refuses to stuff a resume PDF into non-resume or incompatible file inputs and guides cover letter uploads', () => {
+    const fakePhotoInput = {
+      tagName: 'INPUT',
+      getAttribute: (a: string) => (a === 'type' ? 'file' : a === 'accept' ? 'image/*' : null),
+    } as unknown as HTMLElement;
+    const resume = { id: 'r1', userId: 'u1', fileName: 'Arjun.pdf', fileType: 'pdf', fileSize: 100, fileBase64: 'JVBERi0=', parseStatus: 'COMPLETED' as const, isDefault: true, createdAt: '', updatedAt: '' };
+    expect(attachDocumentToInput(fakePhotoInput, undefined, 'Profile Photo', resume)).toMatchObject({
+      status: 'review',
+      value: '',
+    });
+    expect(attachDocumentToInput(fakePhotoInput, 'resume', 'Upload', resume)).toMatchObject({
+      status: 'review',
+      value: '',
+    });
+    expect(attachDocumentToInput(null, 'coverLetter', 'Cover Letter', resume)).toMatchObject({
+      status: 'review',
+      value: '',
+    });
+  });
+
+  it('guards Google Forms auto-submit behind approval, required fields, uploads, and CAPTCHA checks', async () => {
+    const gf = getAdapterByPlatform('GOOGLE_FORMS')!;
+    expect(gf.supportsAutoSubmit).toBe(true);
+
+    let clicked = false;
+    let submitted = false;
+    const submitBtn = {
+      tagName: 'DIV',
+      textContent: 'Submit',
+      getAttribute: (a: string) => (a === 'role' ? 'button' : a === 'aria-label' ? 'Submit' : null),
+      getBoundingClientRect: () => ({ width: 96, height: 36 }),
+      scrollIntoView: () => undefined,
+      dispatchEvent: () => true,
+      click: () => {
+        clicked = true;
+        submitted = true;
+      },
+    };
+    const makeDoc = (opts: { nameVal: string; hasResumeChip: boolean }) => {
+      const cardName = {
+        querySelector: (sel: string) => {
+          if (sel.includes('[role="heading"]')) return { textContent: 'Full Name *' };
+          if (sel.includes('input:not([type="hidden"])'))
+            return { value: opts.nameVal, tagName: 'INPUT', getAttribute: () => 'text', setAttribute: () => undefined };
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      const cardResume = {
+        querySelector: (sel: string) => {
+          if (sel.includes('[role="heading"]')) return { textContent: 'Upload Resume *' };
+          if (sel.includes('Remove') && opts.hasResumeChip) return {};
+          return null;
+        },
+        querySelectorAll: (sel: string) =>
+          sel === 'button, [role="button"]' && !opts.hasResumeChip
+            ? [{ tagName: 'DIV', textContent: 'Add File', getAttribute: (a: string) => (a === 'role' ? 'button' : null), setAttribute: () => undefined }]
+            : [],
+      };
+      return {
+        location: { href: submitted ? 'https://docs.google.com/forms/d/e/1/formResponse' : 'https://docs.google.com/forms/d/e/1/viewform' },
+        body: { innerHTML: '', textContent: submitted ? 'Your response has been recorded.' : '' },
+        querySelector: () => null,
+        querySelectorAll: (sel: string) => {
+          if (sel === '[role="listitem"]') return [cardName, cardResume];
+          if (sel === 'div[role="button"], button, span[role="button"]') return submitted ? [] : [submitBtn];
+          return [];
+        },
+      } as unknown as Document;
+    };
+
+    // Blocks when required resume isn't uploaded
+    const blocked = await gf.submitApplication('RESTRICTED_AUTOMATION', true, makeDoc({ nameVal: 'Arjun', hasResumeChip: false }));
+    expect(blocked.status).toBe('BLOCKED');
+    expect(clicked).toBe(false);
+
+    // Blocks in APPROVAL mode even when valid
+    const staged = await gf.submitApplication('APPROVAL', true, makeDoc({ nameVal: 'Arjun', hasResumeChip: true }));
+    expect(staged.status).toBe('AWAITING_APPROVAL');
+    expect(clicked).toBe(false);
+
+    // Submits cleanly in RESTRICTED_AUTOMATION with explicit approval and all required fields complete
+    const res = await gf.submitApplication('RESTRICTED_AUTOMATION', true, makeDoc({ nameVal: 'Arjun', hasResumeChip: true }));
+    expect(res.submitted).toBe(true);
+    expect(res.status).toBe('SUBMITTED');
+    expect(clicked).toBe(true);
+  });
+
+  it('ignores invisible reCAPTCHA scripts/badges on Keka forms while still flagging visible CAPTCHA widgets', async () => {
+    const keka = getAdapterByPlatform('KEKA')!;
+
+    const invisibleBadge = {
+      getAttribute: (a: string) =>
+        a === 'class' ? 'g-recaptcha grecaptcha-badge' : a === 'data-size' ? 'invisible' : null,
+      closest: () => ({}),
+    };
+    const invisibleIframe = {
+      getAttribute: (a: string) => (a === 'src' ? 'https://www.google.com/recaptcha/api2/anchor?size=invisible' : null),
+      closest: () => null,
+    };
+    const visibleCaptchaInput = {
+      getAttribute: (a: string) => (a === 'name' ? 'captchaCode' : a === 'type' ? 'text' : null),
+      closest: () => null,
+      checkVisibility: () => true,
+    };
+
+    const makeKekaDoc = (nodes: unknown[]) => ({
+      body: {
+        innerHTML: '<script>/* g-recaptcha h-captcha cf-turnstile */</script>',
+        innerText: 'First Name',
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      },
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('recaptcha/api2/anchor')) return nodes;
+        return [];
+      },
+    }) as unknown as Document;
+
+    // Invisible scripts/badges must NOT block autofilling Keka's 26 fields
+    expect((await keka.detectForm(makeKekaDoc([invisibleBadge, invisibleIframe]))).hasCaptcha).toBe(false);
+    // Real visible CAPTCHA challenge MUST still be flagged so Next/Submit pauses for the user
+    expect((await keka.detectForm(makeKekaDoc([visibleCaptchaInput]))).hasCaptcha).toBe(true);
+  });
+
+  it('uploads the resume before filling fields, preserves resume-parsed values, and fills only remaining empty fields', async () => {
+    const adapter = getAdapterByPlatform('KEKA')!;
+    const events: string[] = [];
+
+    const makeTextEl = (id: string, label: string, initialValue = '') => {
+      const attrs = new Map<string, string>([['id', id], ['type', 'text'], ['name', id]]);
+      const el: Record<string, unknown> = {
+        tagName: 'INPUT',
+        type: 'text',
+        value: initialValue,
+        isConnected: true,
+        getAttribute: (a: string) => attrs.get(a) ?? null,
+        setAttribute: (a: string, v: string) => {
+          attrs.set(a, v);
+        },
+        hasAttribute: (a: string) => attrs.has(a),
+        closest: () => null,
+        dispatchEvent: () => true,
+        focus: () => undefined,
+        blur: () => undefined,
+      };
+      // Track writes to verify resume-parsed values are never overwritten
+      Object.defineProperty(el, 'value', {
+        get: () => initialValue,
+        set: (v: string) => {
+          events.push(`set:${id}=${v}`);
+          initialValue = v;
+        },
+      });
+      return { el, label };
+    };
+
+    const nameField = makeTextEl('firstName', 'First Name');
+    const githubField = makeTextEl('github', 'GitHub URL');
+
+    // Resume sits AFTER text inputs in DOM order, yet MUST upload FIRST.
+    const fileAttrs = new Map<string, string>([['id', 'resume'], ['type', 'file'], ['name', 'resume']]);
+    const fileEl: Record<string, unknown> = {
+      tagName: 'INPUT',
+      type: 'file',
+      files: [],
+      isConnected: true,
+      getAttribute: (a: string) => fileAttrs.get(a) ?? null,
+      setAttribute: (a: string, v: string) => {
+        fileAttrs.set(a, v);
+      },
+      hasAttribute: (a: string) => fileAttrs.has(a),
+      closest: () => null,
+      dispatchEvent: (ev: { type?: string }) => {
+        if (ev?.type === 'change') {
+          events.push('upload:resume');
+          // Simulate ATS resume parser auto-populating First Name!
+          (nameField.el as { value: string }).value = 'ParsedFirstName';
+        }
+        return true;
+      },
+    };
+    const origDT = (globalThis as { DataTransfer?: unknown }).DataTransfer;
+    const origFile = (globalThis as { File?: unknown }).File;
+    (globalThis as { File?: unknown }).File = class {
+      name: string;
+      type: string;
+      constructor(_b: unknown[], n: string, opts?: { type?: string }) {
+        this.name = n;
+        this.type = opts?.type || '';
+      }
+    };
+    (globalThis as { DataTransfer?: unknown }).DataTransfer = class {
+      private list: unknown[] = [];
+      items = { add: (f: unknown) => this.list.push(f) };
+      get files() {
+        return this.list;
+      }
+    };
+
+    try {
+      const form = {
+        getAttribute: () => null,
+        querySelectorAll: (sel: string) => {
+          if (sel.includes('input')) return [nameField.el, githubField.el, fileEl];
+          return [];
+        },
+      };
+      const doc = {
+        defaultView: {},
+        body: { innerHTML: '', innerText: 'First Name GitHub URL Resume', querySelector: () => null, querySelectorAll: () => [] },
+        querySelector: (sel: string) => {
+          if (sel === 'label[for="firstName"]') return { textContent: nameField.label };
+          if (sel === 'label[for="github"]') return { textContent: githubField.label };
+          if (sel === 'label[for="resume"]') return { textContent: 'Upload Resume' };
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === 'form') return [form];
+          if (sel.includes('input')) return [nameField.el, githubField.el, fileEl];
+          return [];
+        },
+      } as unknown as Document;
+
+      const res = await adapter.fillApplication(
+        {
+          id: 'p1',
+          userId: 'u1',
+          fullName: 'ProfileFirstName Last',
+          githubUrl: 'https://github.com/shivam',
+          isDefault: true,
+          skills: [],
+        },
+        {
+          id: 'r1',
+          userId: 'u1',
+          fileName: 'Shivam.pdf',
+          fileType: 'pdf',
+          fileSize: 100,
+          fileBase64: 'JVBERi0=',
+          parseStatus: 'COMPLETED',
+          isDefault: true,
+          createdAt: '',
+          updatedAt: '',
+        },
+        {},
+        doc,
+      );
+
+      // Upload MUST fire before any field fills
+      expect(events[0]).toBe('upload:resume');
+      // Resume-parsed First Name MUST be preserved (never overwritten by ProfileFirstName!)
+      expect((nameField.el as { value: string }).value).toBe('ParsedFirstName');
+      expect(res.details.find((d) => d.fieldId === 'firstName')).toMatchObject({
+        status: 'FILLED',
+        value: 'ParsedFirstName',
+        reason: 'Already filled in on the page; kept as it is.',
+      });
+      // Empty GitHub field MUST be added from profile
+      expect((githubField.el as { value: string }).value).toBe('https://github.com/shivam');
+    } finally {
+      (globalThis as { DataTransfer?: unknown }).DataTransfer = origDT;
+      (globalThis as { File?: unknown }).File = origFile;
+    }
+  });
+
+  it('skips single-line skills autocomplete when chips already exist and avoids uploading resume into a second file input', async () => {
+    const keka = getAdapterByPlatform('KEKA')!;
+    let skillsWrites = 0;
+
+    const skillsWrapper = {
+      querySelectorAll: (sel: string) => {
+        if (sel.includes('chip')) return [{}]; // existing parsed skill chip!
+        return [];
+      },
+    };
+    const skillsEl: Record<string, unknown> = {
+      tagName: 'INPUT',
+      type: 'text',
+      isConnected: true,
+      parentElement: skillsWrapper,
+      getAttribute: (a: string) => (a === 'id' ? 'skills' : a === 'type' ? 'text' : a === 'name' ? 'skills' : null),
+      setAttribute: () => undefined,
+      hasAttribute: () => false,
+      closest: () => null,
+      dispatchEvent: () => true,
+    };
+    Object.defineProperty(skillsEl, 'value', {
+      get: () => '',
+      set: () => {
+        skillsWrites += 1;
+      },
+    });
+
+    const mkFile = (id: string) => {
+      const attrs = new Map<string, string>([['id', id], ['type', 'file'], ['name', id]]);
+      return {
+        tagName: 'INPUT',
+        type: 'file',
+        files: [] as unknown[],
+        isConnected: true,
+        getAttribute: (a: string) => attrs.get(a) ?? null,
+        setAttribute: (a: string, v: string) => attrs.set(a, v),
+        hasAttribute: (a: string) => attrs.has(a),
+        closest: () => null,
+        dispatchEvent: () => true,
+      };
+    };
+    const file1 = mkFile('resume1');
+    const file2 = mkFile('resume2');
+
+    const origDT = (globalThis as { DataTransfer?: unknown }).DataTransfer;
+    const origFile = (globalThis as { File?: unknown }).File;
+    (globalThis as { File?: unknown }).File = class { constructor(public _b: unknown[], public name: string) {} };
+    (globalThis as { DataTransfer?: unknown }).DataTransfer = class {
+      private list: unknown[] = [];
+      items = { add: (f: unknown) => this.list.push(f) };
+      get files() { return this.list; }
+    };
+
+    try {
+      const form = { getAttribute: () => null, querySelectorAll: (sel: string) => (sel.includes('input') ? [file1, file2, skillsEl] : []) };
+      const doc = {
+        body: { innerHTML: '', innerText: 'Resume Skills', querySelector: () => null, querySelectorAll: () => [] },
+        querySelector: (sel: string) => (sel === 'label[for="skills"]' ? { textContent: 'Skills' } : null),
+        querySelectorAll: (sel: string) => (sel === 'form' ? [form] : sel.includes('input') ? [file1, file2, skillsEl] : []),
+      } as unknown as Document;
+
+      const res = await keka.fillApplication(
+        { id: 'p1', userId: 'u1', fullName: 'Shivam Tiwari', isDefault: true, skills: [{ name: 'React' }, { name: 'Node' }] },
+        { id: 'r1', userId: 'u1', fileName: 'Shivam.pdf', fileType: 'pdf', fileSize: 100, fileBase64: 'JVBERi0=', parseStatus: 'COMPLETED', isDefault: true, createdAt: '', updatedAt: '' },
+        {},
+        doc,
+      );
+
+      expect(skillsWrites).toBe(0);
+      expect(file1.files.length).toBe(1);
+      expect(file2.files.length).toBe(0);
+      expect(res.details.find((d) => d.fieldId === 'resume2')?.status).toBe('NEEDS_REVIEW');
+    } finally {
+      (globalThis as { DataTransfer?: unknown }).DataTransfer = origDT;
+      (globalThis as { File?: unknown }).File = origFile;
+    }
+  });
+
+  it('matches preferred locations from available dropdown options using city aliases and asks AI when no alias matches', async () => {
+    const keka = getAdapterByPlatform('KEKA')!;
+
+    const makeSelect = (id: string, optTexts: string[]) => {
+      const attrs = new Map<string, string>([['id', id], ['name', id]]);
+      const opts = optTexts.map((t) => ({ value: t, text: t, defaultSelected: false }));
+      const el: Record<string, unknown> = {
+        tagName: 'SELECT',
+        options: opts,
+        selectedIndex: 0,
+        value: '',
+        isConnected: true,
+        getAttribute: (a: string) => attrs.get(a) ?? null,
+        setAttribute: (a: string, v: string) => attrs.set(a, v),
+        hasAttribute: (a: string) => attrs.has(a),
+        closest: () => null,
+        dispatchEvent: () => true,
+      };
+      return el;
+    };
+    const origHTMLSelect = (globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement;
+    (globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = class {};
+    const origProto = (globalThis as unknown as { HTMLSelectElement: { prototype: Record<string, unknown> } }).HTMLSelectElement.prototype;
+    Object.defineProperty(origProto, 'value', {
+      configurable: true,
+      set(this: { value: string; selectedIndex: number; options: Array<{ value: string }> }, v: string) {
+        Object.defineProperty(this, 'value', { value: v, writable: true, configurable: true });
+        this.selectedIndex = Math.max(0, this.options.findIndex((o) => o.value === v));
+      },
+    });
+
+    try {
+      const selAlias = makeSelect('preferredLocation', ['Select location', 'Mumbai', 'Pune', 'Bangalore (HQ)']);
+      const selAi = makeSelect('officeLocation', ['Select office', 'Chennai Office', 'Kochi Office']);
+      const form = { getAttribute: () => null, querySelectorAll: (sel: string) => (sel.includes('select') ? [selAlias, selAi] : []) };
+      const doc = {
+        body: { innerHTML: '', innerText: 'Preferred Location Office Location', querySelector: () => null, querySelectorAll: () => [] },
+        querySelector: (sel: string) => {
+          if (sel === 'label[for="preferredLocation"]') return { textContent: 'Preferred Location' };
+          if (sel === 'label[for="officeLocation"]') return { textContent: 'Preferred Office Location' };
+          return null;
+        },
+        querySelectorAll: (sel: string) => (sel === 'form' ? [form] : sel.includes('select') ? [selAlias, selAi] : []),
+      } as unknown as Document;
+
+      const askedOptions: string[][] = [];
+      const res = await keka.fillApplication(
+        {
+          id: 'p1',
+          userId: 'u1',
+          fullName: 'Shivam Tiwari',
+          location: 'Bengaluru, India',
+          isDefault: true,
+          skills: [],
+          preferences: {
+            preferredJobLocations: ['Delhi', 'Bengaluru', 'Noida'],
+          },
+        },
+        null,
+        {},
+        doc,
+        async (_label, _wanted, opts) => {
+          askedOptions.push(opts);
+          return 'Chennai Office';
+        },
+      );
+
+      expect(res.details.find((d) => d.fieldId === 'preferredLocation')?.value).toBe('Bangalore (HQ)');
+      expect(askedOptions[0]).toEqual(['Chennai Office', 'Kochi Office']);
+      expect(res.details.find((d) => d.fieldId === 'officeLocation')?.value).toBe('Chennai Office');
+
+      // When profile has no value for a non-EEO/non-consent select but resume + onResolveOption are present,
+      // Phase 3 still asks AI to pick from the available options using the resume.
+      const selResumeOnly = makeSelect('specialization', ['Select branch', 'Mechanical', 'Computer Science']);
+      const doc2 = {
+        body: { innerHTML: '', innerText: 'Specialization', querySelector: () => null, querySelectorAll: () => [] },
+        querySelector: (sel: string) =>
+          sel === 'label[for="specialization"]' ? { textContent: 'Specialization' } : null,
+        querySelectorAll: (sel: string) =>
+          sel === 'form'
+            ? [{ getAttribute: () => null, querySelectorAll: (s: string) => (s.includes('select') ? [selResumeOnly] : []) }]
+            : sel.includes('select')
+              ? [selResumeOnly]
+              : [],
+      } as unknown as Document;
+      const resumeAskOpts: string[][] = [];
+      const res2 = await keka.fillApplication(
+        { id: 'p1', userId: 'u1', fullName: 'Shivam Tiwari', isDefault: true, skills: [] },
+        { id: 'r1', userId: 'u1', fileName: 'Shivam.pdf', fileType: 'pdf', fileSize: 100, parseStatus: 'COMPLETED', isDefault: true, createdAt: '', updatedAt: '' },
+        {},
+        doc2,
+        async (_label, wanted, opts) => {
+          resumeAskOpts.push(opts);
+          expect(wanted).toBe('');
+          return 'Computer Science';
+        },
+      );
+      expect(resumeAskOpts[0]).toEqual(['Mechanical', 'Computer Science']);
+      expect(res2.details.find((d) => d.fieldId === 'specialization')?.value).toBe('Computer Science');
+    } finally {
+      (globalThis as { HTMLSelectElement?: unknown }).HTMLSelectElement = origHTMLSelect;
+    }
   });
 });

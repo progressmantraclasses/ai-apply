@@ -133,14 +133,25 @@ function askedPrivateFacts(label: string, profile: CandidateProfileDto): string 
 }
 
 /** Contact lines do not help an answer; keep them out of the prompt. */
-const resumeExcerpt = (text?: string | null): string =>
-  sanitizeUntrusted((text || '').split(/\r?\n/).filter((l) => !/@|\+?\d[\d\s-]{8,}|\b(address|date of birth|dob|gender|marital|passport|salary|ctc)\b/i.test(l)).join('\n'), 3000).text;
+const resumeExcerpt = (text?: string | null, maxChars = 3000): string =>
+  sanitizeUntrusted(
+    (text || '')
+      .split(/\r?\n/)
+      .filter(
+        (l) =>
+          !/@|\+?\d[\d\s-]{8,}|\b(address|date of birth|dob|gender|marital|passport|aadhaa?r|pan\s*(?:no|card)|salary|expected\s*salary|current\s*salary|ctc|notice\s*period)\b/i.test(
+            l,
+          ),
+      )
+      .join('\n'),
+    maxChars,
+  ).text;
 
-/** The candidate block shared by every AI call of the form: facts ranked for this job, never the whole profile. */
+/** The candidate block shared by every AI call of the form: facts ranked for this job, plus a compact resume excerpt for details not parsed into structured fields. */
 export function candidateBlock(ctx: AnswerContext, questions: string[], limit = 9): string {
   const target = [ctx.job?.title, ctx.job?.company, compactJd(ctx.job?.description, 1500), ...questions].filter(Boolean).join(' ');
   const facts = rankFacts(ctx.bank, target, { limit, perTypeLimit: { experience: 5, project: 3, education: 1, certification: 1, achievement: 2, summary: 1 } });
-  const excerpt = ctx.bank.facts.length < 4 ? resumeExcerpt(ctx.resumeText) : '';
+  const excerpt = ctx.resumeText ? resumeExcerpt(ctx.resumeText, ctx.bank.facts.length < 4 ? 3000 : 2200) : '';
   return [
     `CANDIDATE (verified):\n${renderIdentity(ctx.bank, ctx.profile)}`,
     `FACTS (cite only these; each line starts with its id):\n${renderFacts(facts)}`,

@@ -31,7 +31,7 @@ const MODES: Array<{
     mode: 'RESTRICTED_AUTOMATION',
     title: 'Restricted Automation Mode',
     description:
-      'Permits automated submission ONLY on explicitly authorized ATS platforms (Greenhouse, Lever) when no CAPTCHA/MFA gate is present.',
+      'Permits automated submission ONLY on explicitly authorized platforms (Greenhouse, Lever, Google Forms) when all required fields & files are complete and no CAPTCHA/MFA gate is present.',
     badge: 'Guarded',
   },
 ];

@@ -630,6 +630,16 @@ export interface TriggerActionResult {
   error?: string;
 }
 
+export interface AutofillDocumentFile {
+  fileName: string;
+  fileType?: string;
+  fileBase64: string;
+}
+
+export interface AutofillExtraFiles {
+  coverLetter?: AutofillDocumentFile | null;
+}
+
 export interface ATSAdapter {
   readonly platform: ATSPlatform;
   readonly displayName: string;
@@ -647,6 +657,7 @@ export interface ATSAdapter {
     answers?: Record<string, string>,
     doc?: Document,
     onResolveOption?: (label: string, targetValue: string, options: string[]) => Promise<string | null>,
+    extraFiles?: AutofillExtraFiles,
   ): Promise<FillResult>;
   advanceToNextStep?(doc?: Document): Promise<StepAdvanceResult>;
   validateForm(doc?: Document): Promise<ValidationResult>;

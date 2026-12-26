@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type {
   ATSPlatform,
   AuthTokensResponse,
+  AutofillDocumentFile,
   AutofillQuotaDto,
   AutomationMode,
   CandidateProfileDto,
@@ -39,6 +40,7 @@ import {
   withTimeout,
 } from '../lib/wait';
 import { linkedInCall, linkedInTabId } from './linkedin-bridge';
+import { tryUploadGoogleFormFiles } from '../lib/google-forms-upload';
 import { OutreachScreen, type ChatInfo, type ComposeOutcome } from './OutreachScreen';
 
 type Screen =
@@ -138,6 +140,31 @@ export function App() {
   const intentionalLogoutRef = useRef(false);
   const workspaceLoadRef = useRef<{ promise: Promise<Workspace | null> | null; at: number }>({ promise: null, at: 0 });
   const resumeFileRef = useRef<{ key: string; file: Promise<ResumeDto> } | null>(null);
+  const coverLetterFileRef = useRef<{ key: string; file: Promise<AutofillDocumentFile | null> } | null>(null);
+  const [downloadingDoc, setDownloadingDoc] = useState<'resume' | 'cover' | null>(null);
+  const [autoSubmitEnabled, setAutoSubmitEnabled] = useState(false);
+  const [autoSubmitNeedsReview, setAutoSubmitNeedsReview] = useState(true);
+
+  useEffect(() => {
+    chrome.storage?.local?.get(['jobspirit:autoSubmit', 'jobspirit:autoSubmitNeedsReview'], (res) => {
+      if (res && typeof res['jobspirit:autoSubmit'] === 'boolean') {
+        setAutoSubmitEnabled(res['jobspirit:autoSubmit']);
+      }
+      if (res && typeof res['jobspirit:autoSubmitNeedsReview'] === 'boolean') {
+        setAutoSubmitNeedsReview(res['jobspirit:autoSubmitNeedsReview']);
+      }
+    });
+  }, []);
+
+  const toggleAutoSubmit = (next: boolean) => {
+    setAutoSubmitEnabled(next);
+    void chrome.storage?.local?.set({ 'jobspirit:autoSubmit': next }).catch(() => undefined);
+  };
+
+  const toggleAutoSubmitNeedsReview = (next: boolean) => {
+    setAutoSubmitNeedsReview(next);
+    void chrome.storage?.local?.set({ 'jobspirit:autoSubmitNeedsReview': next }).catch(() => undefined);
+  };
   const runRef = useRef<AbortController | null>(null);
   /** Goes up when the account changes; an answer that was asked for before that is dropped. */
   const sessionRef = useRef(0);
@@ -221,6 +248,7 @@ export function App() {
     setSavingJob(false);
     workspaceLoadRef.current = { promise: null, at: 0 };
     resumeFileRef.current = null;
+    coverLetterFileRef.current = null;
     setUser(null);
     setSettings(null);
     setProfiles([]);
@@ -734,6 +762,102 @@ export function App() {
     return resumeFileRef.current!.file.catch(() => selectedResume);
   };
 
+  /** Fetches the latest exported cover letter PDF for a job (if one exists) so cover-letter file inputs auto-attach. */
+  const fetchCoverLetterPayload = (jobId?: string | null): Promise<AutofillDocumentFile | null> => {
+    if (!jobId) return Promise.resolve(null);
+    if (coverLetterFileRef.current?.key !== jobId) {
+      const file = (async (): Promise<AutofillDocumentFile | null> => {
+        const letters = await extensionApi<Array<{ id: string; companyName?: string; updatedAt?: string }>>(
+          `/cover-letters?jobId=${encodeURIComponent(jobId)}`,
+        );
+        const latest = Array.isArray(letters) ? letters[0] : null;
+        if (!latest?.id) return null;
+        const pdfRes = await extensionFetchRaw(`/cover-letters/${encodeURIComponent(latest.id)}/export?format=pdf`);
+        if (!pdfRes.ok) return null;
+        const buf = await pdfRes.arrayBuffer();
+        if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) return null;
+        const bytes = new Uint8Array(buf);
+        const parts: string[] = [];
+        const chunkSize = 0x8000;
+        for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+          parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+        }
+        const safeCo = (latest.companyName || 'job').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'job';
+        return {
+          fileName: `Cover_Letter_${safeCo}.pdf`,
+          fileType: 'pdf',
+          fileBase64: btoa(parts.join('')),
+        };
+      })().catch(() => null);
+      const entry = { key: jobId, file };
+      coverLetterFileRef.current = entry;
+      file.then((v) => {
+        if (!v && coverLetterFileRef.current === entry) coverLetterFileRef.current = null;
+      });
+    }
+    return coverLetterFileRef.current!.file.catch(() => null);
+  };
+
+  /** Triggers a browser download so users can attach files manually on portals like Google Drive Picker. */
+  const triggerLocalDownload = (docFile: AutofillDocumentFile) => {
+    const rawType = (docFile.fileType || '').toLowerCase();
+    const isDocx = rawType.includes('docx') || rawType.includes('wordprocessingml') || /\.docx$/i.test(docFile.fileName);
+    const mime = isDocx
+      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      : 'application/pdf';
+    const bytes = Uint8Array.from(atob(docFile.fileBase64), (c) => c.charCodeAt(0));
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = docFile.fileName || (isDocx ? 'resume.docx' : 'resume.pdf');
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  };
+
+  const handleDownloadResume = async () => {
+    const selectedResume = resumes.find((r) => r.id === selectedResumeId) ?? null;
+    if (!selectedResume) {
+      setError('Select or upload a resume first.');
+      return;
+    }
+    setDownloadingDoc('resume');
+    setError(null);
+    try {
+      const payload = await fetchResumePayload(selectedResume);
+      if (!payload?.fileBase64) throw new Error('Could not download resume file. Please retry.');
+      triggerLocalDownload({
+        fileName: payload.fileName,
+        fileType: payload.fileType,
+        fileBase64: payload.fileBase64,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Resume download failed');
+    } finally {
+      setDownloadingDoc(null);
+    }
+  };
+
+  const handleDownloadCoverLetter = async () => {
+    if (!savedJob?.id) {
+      setError('No saved job selected for cover letter download.');
+      return;
+    }
+    setDownloadingDoc('cover');
+    setError(null);
+    try {
+      const payload = await fetchCoverLetterPayload(savedJob.id);
+      if (!payload?.fileBase64) throw new Error('No cover letter generated for this job yet.');
+      triggerLocalDownload(payload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cover letter download failed');
+    } finally {
+      setDownloadingDoc(null);
+    }
+  };
+
   const ensureFormOpenAndReady = async (tabId: number, platform?: ATSPlatform, signal?: AbortSignal): Promise<void> => {
     const res = await openApplicationForm(tabId, {
       platform,
@@ -799,7 +923,12 @@ export function App() {
         f.type !== 'file' &&
         f.label &&
         f.label.trim().length >= 2 &&
-        (!f.semanticKey || (f.options && f.options.length > 0)),
+        !/captcha/i.test(`${f.label} ${f.name || ''} ${f.id || ''}`) &&
+        (!f.semanticKey ||
+          (f.options && f.options.length > 0) ||
+          /^(preferredLocations|location|city|state|highestDegree|educationDegree|educationFieldOfStudy|educationSchool|graduationDate|currentCompany|currentDesignation|skills|experienceYears|headline|defaultSource)$/.test(
+            f.semanticKey,
+          )),
     );
 
     const nextAnswers = { ...seedAnswers };
@@ -869,6 +998,7 @@ export function App() {
     }
     // Downloads alongside the checks and AI mapping below; it is only needed when the form is filled.
     const resumePayloadPromise = fetchResumePayload(selectedResume);
+    const coverLetterPromise = fetchCoverLetterPayload(savedJob?.id);
     // One free autofill is used per job, however many steps and passes it takes, and also when it is cut short.
     let filledSoFar = 0;
     let usageRecorded = false;
@@ -927,12 +1057,12 @@ export function App() {
           selectedResume?.id,
           signal,
           // Saved details go in at once, while the AI works on the rest. The full pass below keeps what is filled.
-          async (screen) => {
-            if (screen.hasCaptcha) return;
+          async (_screen) => {
             const res = await sendTabMessage<{ fillResult?: FillResult }>(tabId, {
               type: 'AUTOFILL_PAGE',
               profile,
               resume: await readyWithin(resumePayloadPromise, 150),
+              coverLetter: await readyWithin(coverLetterPromise, 150),
               // Answers the person already reviewed belong to the first screen and win over saved data.
               answers: step === 1 ? answers : {},
               savedOnly: true,
@@ -943,24 +1073,20 @@ export function App() {
         signal.throwIfAborted();
         rollingAnswers = mappedAnswers;
 
-        if (schema.hasCaptcha) {
-          if (!combinedFill) {
+        if (schema.fields.length === 0 && step === 1) {
+          if (schema.hasCaptcha) {
             combinedFill = {
               platform: inspected?.platform ?? 'UNKNOWN',
               filledCount: 0,
-              totalFields: schema.fields.length,
+              totalFields: 0,
               details: [],
               missingFields: [],
-              warnings: [],
+              warnings: [
+                'CAPTCHA / verification detected — please complete it yourself in the tab before continuing.',
+              ],
             };
+            break;
           }
-          combinedFill.warnings.push(
-            'CAPTCHA / verification detected — please complete it yourself in the tab before continuing.',
-          );
-          break;
-        }
-
-        if (schema.fields.length === 0 && step === 1) {
           throw new Error('No active form or Easy Apply modal found on this page. Click Apply/Easy Apply first.');
         }
 
@@ -970,27 +1096,50 @@ export function App() {
             type: 'AUTOFILL_PAGE',
             profile,
             resume: await resumePayloadPromise,
+            coverLetter: await coverLetterPromise,
             answers: rollingAnswers,
           });
           signal.throwIfAborted();
           if (res.error) throw new Error(res.error);
           if (res.fillResult) {
+            let stepFill = res.fillResult;
+            if (stepFill.platform === 'GOOGLE_FORMS') {
+              const resPayload = await resumePayloadPromise;
+              const clPayload = await coverLetterPromise;
+              stepFill = await tryUploadGoogleFormFiles(tab.id, stepFill, {
+                resume: resPayload?.fileBase64
+                  ? { fileName: resPayload.fileName, fileType: resPayload.fileType, fileBase64: resPayload.fileBase64 }
+                  : null,
+                coverLetter: clPayload,
+                onStatus: (msg) => setStatusLog(msg),
+                signal,
+              });
+            }
             if (!combinedFill) {
               combinedFill = {
-                ...res.fillResult,
-                details: [...res.fillResult.details],
-                missingFields: [...res.fillResult.missingFields],
-                warnings: [...res.fillResult.warnings],
+                ...stepFill,
+                details: [...stepFill.details],
+                missingFields: [...stepFill.missingFields],
+                warnings: [...stepFill.warnings],
               };
             } else {
-              combinedFill.filledCount += res.fillResult.filledCount;
-              combinedFill.totalFields += res.fillResult.totalFields;
-              combinedFill.details.push(...res.fillResult.details);
-              combinedFill.missingFields.push(...res.fillResult.missingFields);
-              combinedFill.warnings.push(...res.fillResult.warnings);
+              combinedFill.filledCount += stepFill.filledCount;
+              combinedFill.totalFields += stepFill.totalFields;
+              combinedFill.details.push(...stepFill.details);
+              combinedFill.missingFields.push(...stepFill.missingFields);
+              combinedFill.warnings.push(...stepFill.warnings);
             }
             filledSoFar = combinedFill.filledCount;
           }
+        }
+
+        if (schema.hasCaptcha) {
+          if (combinedFill && !combinedFill.warnings.some((w) => /captcha|verification detected/i.test(w))) {
+            combinedFill.warnings.push(
+              'CAPTCHA / verification detected — fields filled; complete it yourself before clicking Next or Submit.',
+            );
+          }
+          break;
         }
 
         if (aiError) {
@@ -1059,6 +1208,73 @@ export function App() {
             filledCount: combinedFill.filledCount,
           }),
         }).catch(() => undefined);
+      }
+
+      const wantsAutoSubmit = autoSubmitEnabled || settings?.automationMode === 'RESTRICTED_AUTOMATION';
+      const hasCaptchaWarning = Boolean(combinedFill?.warnings.some((w) => /captcha|verification detected/i.test(w)));
+      const allowNeedsReviewSubmit = autoSubmitNeedsReview || settings?.automationMode === 'RESTRICTED_AUTOMATION';
+      const missingDataLabels = new Set(
+        (combinedFill?.details ?? [])
+          .filter((d) => d.status === 'MISSING_DATA')
+          .map((d) => d.label),
+      );
+      const effectiveMissing = allowNeedsReviewSubmit
+        ? (combinedFill?.missingFields ?? []).filter((lbl) => missingDataLabels.has(lbl))
+        : (combinedFill?.missingFields ?? []);
+      const hasBlockingUpload = Boolean(
+        combinedFill?.details.some((d) => {
+          if (d.status === 'FILLED') return false;
+          const reason = d.reason || '';
+          if (/resume already uploaded above|not a resume or cover letter field/i.test(reason)) return false;
+          const isUploadIssue = /drive picker|add file|attach manually|scripted upload|no resume|no cover letter/i.test(reason);
+          if (!isUploadIssue) return false;
+          if (!allowNeedsReviewSubmit) return true;
+          return d.status === 'MISSING_DATA' || missingDataLabels.has(d.label) || Boolean(combinedFill?.missingFields.includes(d.label));
+        }),
+      );
+      if (
+        wantsAutoSubmit &&
+        combinedFill &&
+        inspected?.supportsAutoSubmit &&
+        savedJob?.id &&
+        combinedFill.filledCount > 0 &&
+        effectiveMissing.length === 0 &&
+        !hasCaptchaWarning &&
+        !hasBlockingUpload
+      ) {
+        setStatusLog('All required fields verified — submitting form…');
+        const sub = await sendTabMessage<{ submission?: { submitted?: boolean; message?: string; reason?: string } }>(
+          tab.id,
+          {
+            type: 'SUBMIT_PAGE',
+            mode: 'RESTRICTED_AUTOMATION',
+            explicitUserApproval: true,
+          },
+        ).catch(() => null);
+        if (sub?.submission?.submitted) {
+          await extensionApi('/ats/submit', {
+            method: 'POST',
+            body: JSON.stringify({
+              jobId: savedJob.id,
+              profileId: selectedProfileId,
+              resumeId: selectedResume?.id || null,
+              platform: inspected?.platform ?? 'UNKNOWN',
+              explicitUserApproval: true,
+            }),
+          }).catch(() => undefined);
+          setFillResult(combinedFill);
+          setSubmissionMessage(
+            sub.submission.message || 'Form auto-submitted after verifying all required fields.',
+          );
+          setStatusLog('');
+          setScreen('COMPLETED');
+          return;
+        }
+        if (sub?.submission?.message || sub?.submission?.reason) {
+          combinedFill.warnings.push(
+            sub.submission.message || sub.submission.reason || 'Auto-submit did not confirm — please submit manually.',
+          );
+        }
       }
 
       setFillResult(combinedFill);
@@ -1216,8 +1432,9 @@ export function App() {
     setBusy(true);
     setError(null);
     try {
-      const [resumePayload, [tab]] = await Promise.all([
+      const [resumePayload, coverLetterPayload, [tab]] = await Promise.all([
         fetchResumePayload(selectedResume),
+        fetchCoverLetterPayload(savedJob?.id),
         chrome.tabs.query({ active: true, currentWindow: true }),
       ]);
       if (!tab?.id) throw new Error('No active tab');
@@ -1225,10 +1442,21 @@ export function App() {
         type: 'AUTOFILL_PAGE',
         profile,
         resume: resumePayload,
+        coverLetter: coverLetterPayload,
         answers,
       });
       if (res.error) throw new Error(res.error);
-      if (res.fillResult && res.fillResult.filledCount > 0 && tab.url) {
+      let finalFill = res.fillResult ?? null;
+      if (finalFill && finalFill.platform === 'GOOGLE_FORMS') {
+        finalFill = await tryUploadGoogleFormFiles(tab.id, finalFill, {
+          resume: resumePayload?.fileBase64
+            ? { fileName: resumePayload.fileName, fileType: resumePayload.fileType, fileBase64: resumePayload.fileBase64 }
+            : null,
+          coverLetter: coverLetterPayload,
+          onStatus: (msg) => setStatusLog(msg),
+        });
+      }
+      if (finalFill && finalFill.filledCount > 0 && tab.url) {
         void extensionApi('/jobs/record-extension-fill', {
           method: 'POST',
           body: JSON.stringify({
@@ -1242,11 +1470,11 @@ export function App() {
             workMode: inspected?.jobDetails?.workMode ?? null,
             atsPlatform: inspected?.platform ?? null,
             expiresAt: inspected?.jobDetails?.expiresAt ?? null,
-            filledCount: res.fillResult.filledCount,
+            filledCount: finalFill.filledCount,
           }),
         }).catch(() => undefined);
       }
-      setFillResult(res.fillResult ?? null);
+      setFillResult(finalFill);
       setScreen('REVIEW');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Autofill failed');
@@ -1261,16 +1489,22 @@ export function App() {
     setError(null);
     try {
       if (markSubmitted) {
-        const mode: AutomationMode = settings?.automationMode ?? 'APPROVAL';
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        if (tab?.id && mode === 'RESTRICTED_AUTOMATION' && inspected?.supportsAutoSubmit) {
-          const sub = await sendTabMessage<{ submission?: { submitted?: boolean; reason?: string } }>(tab.id, {
-            type: 'SUBMIT_PAGE',
-            mode,
-            explicitUserApproval: true,
-          });
+        if (tab?.id && inspected?.supportsAutoSubmit) {
+          const sub = await sendTabMessage<{ submission?: { submitted?: boolean; message?: string; reason?: string } }>(
+            tab.id,
+            {
+              type: 'SUBMIT_PAGE',
+              mode: 'RESTRICTED_AUTOMATION',
+              explicitUserApproval: true,
+            },
+          );
           if (sub && sub.submission && sub.submission.submitted === false) {
-            setError(sub.submission.reason || 'Submission was not completed in the page. Please review and submit manually.');
+            setError(
+              sub.submission.message ||
+                sub.submission.reason ||
+                'Submission was not completed in the page. Please review and submit manually.',
+            );
             return;
           }
         }
@@ -2364,6 +2598,57 @@ export function App() {
                   </div>
                 </div>
               )}
+              {inspected?.supportsAutoSubmit && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      fontSize: 12,
+                      color: 'var(--text-2)',
+                      cursor: 'pointer',
+                      userSelect: 'none',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoSubmitEnabled}
+                      onChange={(e) => toggleAutoSubmit(e.target.checked)}
+                      style={{ marginTop: 2 }}
+                    />
+                    <span>
+                      <strong style={{ color: 'var(--text-1)' }}>Auto-submit when complete</strong> — submits when no
+                      required fields are missing and no CAPTCHA is present.
+                    </span>
+                  </label>
+                  {autoSubmitEnabled && (
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        fontSize: 11,
+                        color: 'var(--text-2)',
+                        cursor: 'pointer',
+                        marginLeft: 20,
+                        userSelect: 'none',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={autoSubmitNeedsReview}
+                        onChange={(e) => toggleAutoSubmitNeedsReview(e.target.checked)}
+                        style={{ marginTop: 1 }}
+                      />
+                      <span>
+                        Also auto-submit <strong style={{ color: 'var(--text-1)' }}>NEEDS_REVIEW</strong> items (never
+                        bypasses CAPTCHA or missing required fields).
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* 3. Tools & Outreach */}
@@ -2587,8 +2872,42 @@ export function App() {
                 Needs manual input: {fillResult?.missingFields.join(', ')}
               </span>
             )}
+            {Boolean(
+              fillResult?.details?.some(
+                (d) =>
+                  d.status !== 'FILLED' &&
+                  /drive picker|add file|attach manually|scripted upload|download/i.test(d.reason || ''),
+              ),
+            ) && (
+              <div className="action-row">
+                <button
+                  className="btn secondary"
+                  type="button"
+                  onClick={() => void handleDownloadResume()}
+                  disabled={busy || downloadingDoc !== null || !selectedResumeId}
+                >
+                  {downloadingDoc === 'resume' ? <span className="spinner" /> : <Icon name="file" size={14} />} Download resume
+                </button>
+                {savedJob?.id &&
+                  fillResult?.details?.some(
+                    (d) =>
+                      d.status !== 'FILLED' &&
+                      /cover/i.test(`${d.label} ${d.reason || ''}`),
+                  ) && (
+                    <button
+                      className="btn secondary"
+                      type="button"
+                      onClick={() => void handleDownloadCoverLetter()}
+                      disabled={busy || downloadingDoc !== null}
+                    >
+                      {downloadingDoc === 'cover' ? <span className="spinner" /> : <Icon name="file" size={14} />} Download cover letter
+                    </button>
+                  )}
+              </div>
+            )}
             <button className="btn success block" onClick={() => confirmAndRecordSubmission(true)} disabled={busy}>
-              {busy ? <span className="spinner" /> : <Icon name="check-circle" />} Approve & mark applied
+              {busy ? <span className="spinner" /> : <Icon name="check-circle" />}{' '}
+              {inspected?.supportsAutoSubmit ? 'Submit form & mark applied' : 'Approve & mark applied'}
             </button>
             <button
               className="btn secondary block"

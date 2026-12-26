@@ -1,6 +1,7 @@
 import type {
   ATSPlatform,
   AutoApplyQueueItemDto,
+  AutofillDocumentFile,
   AutomationMode,
   CandidateProfileDto,
   FillResult,
@@ -11,6 +12,7 @@ import type {
   UserSummary,
 } from '@applypilot/shared-types';
 import { extensionApi, extensionFetchRaw, getTokens, saveTokens, tokenUserId } from '../lib/api';
+import { tryUploadGoogleFormFiles } from '../lib/google-forms-upload';
 import {
   delay,
   injectContentScript,
@@ -264,6 +266,34 @@ async function fetchResumePayload(resume: ResumeDto | null): Promise<ResumeDto |
   return resume;
 }
 
+async function fetchCoverLetterPayload(jobId?: string | null): Promise<AutofillDocumentFile | null> {
+  if (!jobId) return null;
+  try {
+    const letters = await extensionApi<Array<{ id: string; companyName?: string }>>(
+      `/cover-letters?jobId=${encodeURIComponent(jobId)}`,
+    );
+    const latest = Array.isArray(letters) ? letters[0] : null;
+    if (!latest?.id) return null;
+    const res = await extensionFetchRaw(`/cover-letters/${encodeURIComponent(latest.id)}/export?format=pdf`);
+    if (!res.ok) return null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('pdf') && !ct.includes('octet-stream')) return null;
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > 10 * 1024 * 1024) return null;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) return null;
+    const safeCo =
+      (latest.companyName || 'job').replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'job';
+    return {
+      fileName: `Cover_Letter_${safeCo}.pdf`,
+      fileType: 'pdf',
+      fileBase64: arrayBufferToBase64(buf),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function sendToTab<T>(tabId: number, payload: unknown, timeoutMs = 45000): Promise<T> {
   const callOnce = () =>
     withTimeout(
@@ -397,6 +427,7 @@ async function processSingleQueueItem(
 
   // The file downloads while the page opens; it is only needed once the form is ready to fill.
   const resumePayloadPromise = fetchResumePayload(prepared.resume);
+  const coverLetterPromise = fetchCoverLetterPayload(item.jobId);
   batchState.currentStep = `Opening ${targetUrl} in Chrome…`;
   await persistAndBroadcastBatch();
 
@@ -489,7 +520,12 @@ async function processSingleQueueItem(
           f.type !== 'file' &&
           f.label &&
           f.label.trim().length >= 2 &&
-          (!f.semanticKey || (f.options && f.options.length > 0)),
+          !/captcha/i.test(`${f.label} ${f.name || ''} ${f.id || ''}`) &&
+          (!f.semanticKey ||
+            (f.options && f.options.length > 0) ||
+            /^(preferredLocations|location|city|state|highestDegree|educationDegree|educationFieldOfStudy|educationSchool|graduationDate|currentCompany|currentDesignation|skills|experienceYears|headline|defaultSource)$/.test(
+              f.semanticKey,
+            )),
       );
 
       if (targetFields.length > 0) {
@@ -502,6 +538,7 @@ async function processSingleQueueItem(
             type: 'AUTOFILL_PAGE',
             profile: prepared.profile,
             resume: await readyWithin(resumePayloadPromise, 150),
+            coverLetter: await readyWithin(coverLetterPromise, 150),
             answers: {},
             savedOnly: true,
           }, 120_000))().catch(() => undefined);
@@ -533,6 +570,7 @@ async function processSingleQueueItem(
         type: 'AUTOFILL_PAGE',
         profile: prepared.profile,
         resume: await resumePayloadPromise,
+        coverLetter: await coverLetterPromise,
         answers: rollingAnswers,
       }, 120_000).catch((e) => ({ error: e instanceof Error ? e.message : 'Autofill failed' }) as { fillResult?: FillResult; error?: string });
 
@@ -541,19 +579,34 @@ async function processSingleQueueItem(
       }
 
       if (fillResp?.fillResult) {
+        let stepFill = fillResp.fillResult;
+        if (stepFill.platform === 'GOOGLE_FORMS') {
+          const resPayload = await resumePayloadPromise;
+          const clPayload = await coverLetterPromise;
+          stepFill = await tryUploadGoogleFormFiles(tab.id, stepFill, {
+            resume: resPayload?.fileBase64
+              ? { fileName: resPayload.fileName, fileType: resPayload.fileType, fileBase64: resPayload.fileBase64 }
+              : null,
+            coverLetter: clPayload,
+            onStatus: (msg) => {
+              batchState.currentStep = msg;
+              void persistAndBroadcastBatch();
+            },
+          });
+        }
         if (!combinedFill) {
           combinedFill = {
-            ...fillResp.fillResult,
-            details: [...fillResp.fillResult.details],
-            missingFields: [...fillResp.fillResult.missingFields],
-            warnings: [...fillResp.fillResult.warnings],
+            ...stepFill,
+            details: [...stepFill.details],
+            missingFields: [...stepFill.missingFields],
+            warnings: [...stepFill.warnings],
           };
         } else {
-          combinedFill.filledCount += fillResp.fillResult.filledCount;
-          combinedFill.totalFields += fillResp.fillResult.totalFields;
-          combinedFill.details.push(...fillResp.fillResult.details);
-          combinedFill.missingFields.push(...fillResp.fillResult.missingFields);
-          combinedFill.warnings.push(...fillResp.fillResult.warnings);
+          combinedFill.filledCount += stepFill.filledCount;
+          combinedFill.totalFields += stepFill.totalFields;
+          combinedFill.details.push(...stepFill.details);
+          combinedFill.missingFields.push(...stepFill.missingFields);
+          combinedFill.warnings.push(...stepFill.warnings);
         }
       }
 
@@ -603,6 +656,21 @@ async function processSingleQueueItem(
     let finalStatus: 'FILLED' | 'NEEDS_USER' | 'APPLIED' | 'FAILED' = 'NEEDS_USER';
     let errorMsg: string | null = null;
 
+    const missingDataLabels = new Set(
+      (combinedFill?.details ?? [])
+        .filter((d) => d.status === 'MISSING_DATA')
+        .map((d) => d.label),
+    );
+    const hardMissing = uniqueMissing.filter((lbl) => missingDataLabels.has(lbl));
+    const hasBlockingUpload = Boolean(
+      combinedFill?.details.some((d) => {
+        if (d.status === 'FILLED') return false;
+        const reason = d.reason || '';
+        if (/resume already uploaded above|not a resume or cover letter field/i.test(reason)) return false;
+        const isUploadIssue = /drive picker|add file|attach manually|scripted upload|no resume|no cover letter/i.test(reason);
+        return isUploadIssue && (d.status === 'MISSING_DATA' || missingDataLabels.has(d.label) || uniqueMissing.includes(d.label));
+      }),
+    );
     if (captchaHit) {
       finalStatus = 'NEEDS_USER';
       errorMsg =
@@ -613,7 +681,8 @@ async function processSingleQueueItem(
       if (
         automationMode === 'RESTRICTED_AUTOMATION' &&
         latestSupportsAutoSubmit &&
-        uniqueMissing.length === 0
+        hardMissing.length === 0 &&
+        !hasBlockingUpload
       ) {
         const sub = await sendToTab<{ submission?: { submitted?: boolean } }>(tab.id, {
           type: 'SUBMIT_PAGE',
@@ -622,7 +691,7 @@ async function processSingleQueueItem(
         }).catch(() => null);
         finalStatus = sub?.submission?.submitted ? 'APPLIED' : 'FILLED';
       } else {
-        finalStatus = uniqueMissing.length > 0 ? 'NEEDS_USER' : 'FILLED';
+        finalStatus = hardMissing.length > 0 || hasBlockingUpload ? 'NEEDS_USER' : 'FILLED';
       }
     } else {
       finalStatus = 'NEEDS_USER';
@@ -949,6 +1018,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       method: 'POST',
       body: JSON.stringify({
         profileId: typeof message.profileId === 'string' ? message.profileId : undefined,
+        resumeId: typeof message.resumeId === 'string' ? message.resumeId : undefined,
         label: String(message.label ?? '').slice(0, 400),
         desiredValue: String(message.desiredValue ?? '').slice(0, 400),
         options: safeOptions,
